@@ -18,6 +18,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
     var state by remember { mutableStateOf<TradeState?>(null) }
     var mode by remember { mutableStateOf(if(initialBill.isNotBlank()) "invoice" else if(request==null) "list" else "new") }
     var party by remember { mutableStateOf<Party?>(null) }
+    var advance by remember {mutableStateOf("")}
     var bill by remember { mutableStateOf(initialBill) }
     var role by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -50,6 +51,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
             "list"->close()
             "invoice"->if(initialBill.isNotEmpty() && bill==initialBill) close() else mode="list"
             "payment","update"->mode="invoice"
+            "allocate","advance"->mode="payments"
             "party"->mode="contacts"
             else->mode="list"
         }
@@ -64,6 +66,11 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
             val h=data.latest.firstOrNull { it.id==bill }
             val invoice=h?.let(data::invoice)
             when(mode) {
+                "payments"-> SupplierPayments(s,{mode="advance"}) {advance=it;mode="allocate"}
+                "advance"->NewAdvance(s) {id,p->write("allocate") {advance=db.supplierAdvance(id,p)}}
+                "allocate"->AllocatePayment(s,advance,busy,
+                    {old,parts->write("payments") {db.distributeSupplierPayment(advance,old,parts)}},
+                    {link->write("payments") {db.unlinkAdvance(link)}})
                 "contacts" -> {
                     Text("Контрагенты",style=MaterialTheme.typography.titleLarge)
                     Button({party=Party(uid(),"");mode="party"}) {Text("Новый контакт")}
@@ -150,6 +157,9 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                         if(kind=="Доставка" && h.carrier!=null) Text(s.name(h.carrier))
                         Text("Осталось оплатить "+display(remaining)+" ₽")
                         if(remaining>0L) Button({role=kind;mode="payment"}) {Text("Внести платёж")}
+                        for(part in data.shares.filter {it.bill==bill && it.role==kind}) {
+                            Text("Зачтено из аванса "+part.document.take(8)+" · "+rubles(part.amount))
+                        }
                         for(link in data.links.filter { it.bill==bill && it.role==kind }) {
                             val row=s.book.live.firstOrNull {it.revision.document==link.document} ?: continue
                             Text(dateLabel(row.revision.day)+" · "+s.book.wallets.first { it.id==row.wallet }.name+" · "+display(-row.amount))
@@ -178,6 +188,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                 "compare" -> Comparison(s)
                 else -> {
                     Text("Закупки",style=MaterialTheme.typography.headlineSmall)
+                    Button({mode="payments"}) {Text("Авансы и общие платежи")}
                     Button({mode="new"}) {Text("Новая закупка")}
                     TextButton({mode="contacts"}) {Text("Контрагенты")}
                     TextButton({mode="compare"}) {Text("Сравнить методы оценки")}

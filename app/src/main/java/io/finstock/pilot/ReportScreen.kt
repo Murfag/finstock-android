@@ -296,6 +296,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     Text("Текущие долги вне фильтра дат")
                     metric("Покупатели",s.data.deals.filter {a.results.getValue(it.id).due>0}.map {Figure(it.day,s.trade.name(it.customer),a.results.getValue(it.id).due,it.id)})
                     metric("Поставщикам и перевозчикам",a.supplierDues)
+                    metric("Авансы поставщикам",a.supplierAdvances)
                 }
             }
         }

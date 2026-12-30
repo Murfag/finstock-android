@@ -166,7 +166,7 @@ class TransferDbTest {
         }
     }
 
-    @Test fun migrateEncryptedVersion12()=runBlocking {
+    @Test fun migrateEncryptedVersions12And13()=runBlocking {
         fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         val snapshot=fresh().withDatabase { db->
             val j=db.journal()
@@ -175,8 +175,8 @@ class TransferDbTest {
             db.tradeDao().saveParty(Party("client","Проверка",note="Длинная запись ".repeat(120)))
             db.exportAll()
         }
-        // Recreate the 47-table contract independently of the current backup writer.
-        val workbook=Exchange.write(snapshot.copy(sheets=snapshot.sheets.filterNot {it.name=="SourceRow"}))
+        for(version in listOf(12,13)) {
+        val workbook=Exchange.write(snapshot.copy(sheets=snapshot.sheets.filterNot {it.name=="SupplierShare" || (version==12 && it.name=="SourceRow")}))
         val old=java.io.ByteArrayOutputStream()
         java.util.zip.ZipOutputStream(old).use {zip->
             java.util.zip.ZipInputStream(workbook.inputStream()).use {source->
@@ -184,7 +184,7 @@ class TransferDbTest {
                     val entry=source.nextEntry ?: break
                     zip.putNextEntry(java.util.zip.ZipEntry(entry.name))
                     if(entry.name=="xl/worksheets/sheet1.xml")
-                        zip.write(source.readBytes().decodeToString().replace("FinStock-13.1","FinStock-12.1").toByteArray())
+                        zip.write(source.readBytes().decodeToString().replace("FinStock-14.1","FinStock-$version.1").toByteArray())
                     else source.copyTo(zip)
                     zip.closeEntry()
                 }
@@ -202,6 +202,7 @@ class TransferDbTest {
             target.replace(target.inspect(migrated))
             check(target.exportAll().sheets==snapshot.sheets)
             check(target.journal().ledger().balances["card"]==998401L)
+        }
         }
     }
     @Test fun rejectChangedReceiptAndFreightAcrossVersions()=runBlocking {

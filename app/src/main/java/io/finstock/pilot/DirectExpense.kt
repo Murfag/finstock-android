@@ -28,6 +28,7 @@ fun SalesState.costTargets():List<CostTarget> {
 }
 
 fun SalesState.checkTradeLinks(taxDocs:Set<String>) {
+    trade.checkSupplierShares()
     val contracts=trade.book.settlements.map {it.document}.toSet()
     val rub=trade.book.wallets.filter {it.currency=="RUB"}.map {it.id}.toSet()
     val bills=trade.data.latest.associateBy {it.id}
@@ -42,6 +43,7 @@ fun SalesState.checkTradeLinks(taxDocs:Set<String>) {
             Math.addExact(sum,if(role==CLIENT_PAYMENT) row.amount else Math.negateExact(row.amount))
         }
         when(role) {
+            SUPPLIER_CASH->require(links.single().document==id && paid>0)
             CLIENT_PAYMENT->require(links.single().document==id && paid>0)
             OUTBOUND_FREIGHT-> {
                 val d=sales.getValue(id)
@@ -50,7 +52,7 @@ fun SalesState.checkTradeLinks(taxDocs:Set<String>) {
             "Товар","Доставка"-> {
                 val bill=bills.getValue(id)
                 require(links.all {it.party==if(role=="Товар") bill.supplier else bill.carrier})
-                require(paid<=trade.data.invoice(bill).amount(role))
+                require(Math.addExact(paid,trade.data.assigned(id,role))<=trade.data.invoice(bill).amount(role))
             }
             in directRoles->require(targets.getValue(pair).left>=0)
             else->throw ImportIssue("TradeLink · неизвестная роль")

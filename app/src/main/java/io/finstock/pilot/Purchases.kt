@@ -30,13 +30,13 @@ data class Invoice(val header:Purchase,val lines:List<PurchaseLine>) {
     fun amount(role:String)=if(role=="Товар") lines.fold(0L) { total,row->Math.addExact(total,row.total) } else header.freight
 }
 
-data class Trading(val directory:List<Party>,val purchases:List<Purchase>,val lines:List<PurchaseLine>,val links:List<TradeLink>) {
+data class Trading(val directory:List<Party>,val purchases:List<Purchase>,val lines:List<PurchaseLine>,val links:List<TradeLink>,val shares:List<SupplierShare>) {
     val latest=purchases.distinctBy { it.id }
     private val details by lazy {lines.groupBy {it.bill to it.version}}
     fun invoice(bill:Purchase)=Invoice(bill,details[bill.id to bill.version].orEmpty())
     fun paid(id:String,role:String,book:Ledger):Long {
         val selected=links.filter { it.bill==id && it.role==role }.map { it.document }.toSet()
-        return book.live.filter { it.revision.document in selected }.fold(0L) { a,r -> Math.addExact(a,kotlin.math.abs(r.amount)) }
+        return book.live.filter { it.revision.document in selected }.fold(assigned(id,role)) { a,r -> Math.addExact(a,Math.negateExact(r.amount)) }
     }
 }
 
@@ -46,7 +46,10 @@ abstract class TradeDao {
     @Query("SELECT * FROM Purchase ORDER BY version DESC,rowid DESC") abstract suspend fun purchases():List<Purchase>
     @Query("SELECT * FROM PurchaseLine ORDER BY position") abstract suspend fun lines():List<PurchaseLine>
     @Query("SELECT * FROM TradeLink") abstract suspend fun links():List<TradeLink>
-    @Transaction open suspend fun trading()=Trading(parties(),purchases(),lines(),links())
+    @Query("SELECT * FROM SupplierShare ORDER BY rowid") abstract suspend fun shares():List<SupplierShare>
+    @Query("DELETE FROM SupplierShare WHERE document=:id") abstract suspend fun clearShares(id:String)
+    @Insert abstract suspend fun allocate(rows:List<SupplierShare>)
+    @Transaction open suspend fun trading()=Trading(parties(),purchases(),lines(),links(),shares())
     @Upsert protected abstract suspend fun save(row:Party)
     @Transaction open suspend fun saveParty(row:Party) {
         require(row.name.isNotBlank() && (row.supplier || row.customer))
@@ -122,7 +125,7 @@ class Purchases(private val db:PilotDb) {
         val old=data.invoice(data.latest.first { it.id==bill })
         check(expectedVersion==old.header.version && prices.size==old.lines.size && weights.size==prices.size)
         require(reason.isNotBlank() && (freight==0L || carrier!=null))
-        if(carrier!=old.header.carrier) require(data.links.none {it.bill==bill && it.role=="Доставка"})
+        if(carrier!=old.header.carrier) require(data.links.none {it.bill==bill && it.role=="Доставка"} && data.assigned(bill,"Доставка")==0L)
         val day=receivedOn ?: old.header.day
         require(LocalDate.parse(day).toString()==day && day.length==10)
         val next=old.header.copy(day=day,version=expectedVersion+1,freight=freight,carrier=carrier,reason=reason)

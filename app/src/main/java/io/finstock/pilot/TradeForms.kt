@@ -169,12 +169,12 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
 
 @Composable
 fun PaymentEditor(state:TradeState,role:String,due:Long,save:(SettlementInput)->Unit) {
-    Text(role+" · остаток "+display(due)+" ₽")
+    if(role==SUPPLIER_CASH) Text("Общий платёж или аванс") else Text(role+" · остаток "+display(due)+" ₽")
     val valid=state.availablePayments(due)
     val options=state.accounts
     if(options.isEmpty()) {Text("Нужен рублёвый кошелёк");return}
     var day by remember {mutableStateOf(dateLabel(LocalDate.now().toString()))}
-    var value by remember {mutableStateOf(display(due))}
+    var value by remember {mutableStateOf(if(role==SUPPLIER_CASH) "" else display(due))}
     var account by remember {mutableStateOf(options.first())}
     var error by remember {mutableStateOf(false)}
     Choice("Кошелёк",account,options,{it.name}) {account=it}

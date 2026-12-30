@@ -68,6 +68,10 @@ fun PurchaseDetails(a:Analytics,row:Figure) {
     for(line in invoice.lines) Text(t.item(line.variant).name+" · "+rubles(line.total)+" · доставка "+rubles(line.shipping))
     Text("Оплаты по статье «"+row.purchaseRole+"»")
     val payments=t.data.links.filter {it.bill==bill.id && it.role==row.purchaseRole}.mapNotNull {a.sales.cash[it.document]}
+    for(part in t.data.shares.filter {it.bill==bill.id && it.role==row.purchaseRole}) {
+        val p=a.sales.cash.getValue(part.document)
+        Text(dateLabel(p.revision.day)+" · зачтено из аванса "+part.document.take(8)+" · "+rubles(part.amount))
+    }
     ReportPage(payments) {p->Text(dateLabel(p.revision.day)+" · "+t.book.wallets.first {it.id==p.wallet}.name+" · "+rubles(p.amount))}
 }
 

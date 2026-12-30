@@ -7,7 +7,7 @@ import xlsxwriter
 OUT = Path(__file__).resolve().parents[1] / 'app/src/test/resources/editor'
 OUT.mkdir(exist_ok=True, parents=True)
 data = {
-    'Описание': [['FinStock-13.1', '2026-12-30', 'Строк'], ['2', 'Sample', '2']],
+    'Описание': [['FinStock-14.1', '2026-12-30', 'Строк'], ['2', 'Sample', '2']],
     'Sample': [['id', 'value', 'third', 'last'], ['001', None, 'Пример & <A>', None], ['002', 'А\nБ', 12550, '']],
 }
 wb = openpyxl.Workbook()

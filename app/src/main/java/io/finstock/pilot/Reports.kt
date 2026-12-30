@@ -116,13 +116,20 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
     val book=sales.trade.book
     val allocated=sales.trade.data.links.map {it.document}.toSet()+tax.payments.map {it.document}
     private val places by lazy {sales.stock.places.associateBy {it.id}}
+    val supplierAdvances by lazy {
+        sales.trade.data.links.filter {it.role==SUPPLIER_CASH}.mapNotNull {l->
+            val remaining=sales.trade.remaining(l.document)
+            if(remaining==0L) null else Figure(sales.cash.getValue(l.document).revision.day,
+                sales.trade.name(l.party)+" · аванс "+l.document.take(8),remaining,l.document)
+        }
+    }
     val supplierDues by lazy {
         val trade=sales.trade.data
         val paid=trade.links.groupBy {it.bill to it.role}
         trade.latest.flatMap {h->
             val invoice=trade.invoice(h)
             listOf("Товар","Доставка").mapNotNull {k->
-                val total=paid[h.id to k].orEmpty().fold(0L) {n,l->
+                val total=paid[h.id to k].orEmpty().fold(trade.assigned(h.id,k)) {n,l->
                     val amount=sales.cash[l.document]?.amount ?: 0L
                     Math.addExact(n,if(amount<0) Math.negateExact(amount) else amount)
                 }

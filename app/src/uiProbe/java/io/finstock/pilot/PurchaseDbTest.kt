@@ -13,6 +13,66 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class PurchaseDbTest {
+    @Test fun splitSupplierPaymentBeforeGoodsWithoutDoubleCounting()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        fresh().withDatabase { db->
+            val day="2026-03-01"
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.tradeDao().saveParty(Party("p","Поставщик"))
+            db.tradeDao().saveParty(Party("q","Другой"))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Скотч","20","шт"),emptyMap())
+            db.stockDao().savePlace(Place("s","Ангар"))
+            val entry=SettlementInput(SUPPLIER_CASH,"2026-02-20",85000,"card")
+            val id=db.supplierAdvance("p",entry)
+            check(runCatching {db.supplierAdvance("p",entry.copy(existing=id))}.isFailure)
+            val a=db.analytics()
+            check(a.supplierAdvances.sumKnown()==85000L && a.supplierDues.isEmpty())
+            check(a.report("2026-02-01",day,methods.first()).common.isEmpty())
+            check(db.stockDao().items().isEmpty())
+            for(b in listOf("A","B","C")) {
+                val party=if(b=="C") "q" else "p"
+                val h=Purchase(b,1,party,party,"s",day,5000L)
+                Purchases(db).receive(h,listOf(PurchasePart("v",listOf("100"),40000L)))
+            }
+            val goods=SupplierShare(id,"A","Товар",40000)
+            val freight=SupplierShare(id,"A","Доставка",5000)
+            val second=goods.copy(bill="B",amount=35000)
+            val rows=listOf(goods,freight,second)
+            val original=db.exportAll()
+            suspend fun apply(parts:List<SupplierShare>)=db.distributeSupplierPayment(id,emptyList(),parts)
+            for(bad in listOf(listOf(goods.copy(bill="C")),listOf(goods,goods),listOf(goods.copy(amount=40001)),
+                rows+freight.copy(bill="B")+goods.copy(bill="B"),listOf(second.copy(amount=0)),
+                listOf(goods,freight,goods.copy(bill="B"),freight.copy(bill="B")))) {
+                check(runCatching {apply(bad)}.isFailure)
+                check(db.exportAll().sheets==original.sheets)
+            }
+            apply(rows)
+            val result=db.analytics()
+            check(result.supplierDues.sumKnown()==55000L && result.supplierAdvances.sumKnown()==5000L)
+            check(result.book.live.size==1 && result.book.balances.getValue("card")==915000L)
+            check(runCatching {apply(emptyList())}.isFailure)
+            check(runCatching {Purchases(db).pay("A",SettlementInput("Товар",day,1,"card"))}.isFailure)
+            val saved=db.exportAll()
+            fresh().withDatabase {target->
+                val snapshot=Exchange.read(Exchange.write(saved))
+                target.replace(target.inspect(snapshot))
+                check(target.exportAll().sheets==saved.sheets && target.tradingState().remaining(id)==5000L)
+                val bad=snapshot.copy(sheets=snapshot.sheets.map {t->
+                    if(t.name!="SupplierShare") t else t.copy(rows=t.rows.map {it.dropLast(1)+"999999"})
+                })
+                check(runCatching {target.inspect(bad)}.isFailure && target.exportAll().sheets==saved.sheets)
+            }
+            val link=result.sales.trade.data.links.single()
+            check(runCatching {db.unlinkAdvance(link)}.isFailure)
+            db.distributeSupplierPayment(id,rows,emptyList())
+            check(db.analytics().supplierAdvances.sumKnown()==85000L)
+            db.unlinkAdvance(link)
+            check(db.analytics().supplierAdvances.isEmpty() && db.journal().ledger().live.size==1)
+            check(db.supplierAdvance("p",entry.copy(existing=id))==id && db.journal().ledger().live.size==1)
+        }
+    }
+
     @Test fun unknownWeightsThenCorrectedFreightConservesCentsAndJournal()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {
