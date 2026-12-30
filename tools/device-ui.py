@@ -72,6 +72,22 @@ def credentials(first):
 def start(first_install=False):
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     adb("shell", "wm", "dismiss-keyguard")
+    if first_install and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
+        # BOOT_COMPLETED can precede the first launcher's final focus change.
+        # Observe three consecutive samples before launching the old schema APK.
+        settled = 0
+        for _ in range(45):
+            focus = [line for line in adb("shell", "dumpsys", "window").splitlines()
+                     if "mCurrentFocus" in line]
+            if any("launcher" in line.lower() for line in focus):
+                settled += 1
+                if settled == 3:
+                    break
+            else:
+                settled = 0
+            time.sleep(1)
+        else:
+            raise RuntimeError("Cold emulator never settled on its home screen")
     for attempt in range(4):
         retry_flags = ["--activity-clear-top", "--activity-single-top"] if first_install and attempt >= 2 else []
         result = adb("shell", "am", "start", "-W", *retry_flags, "-a", "android.intent.action.MAIN",

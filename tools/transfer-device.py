@@ -172,6 +172,15 @@ def workshop_path():
             panels = [bounds(n) for n in nodes if n.get("scrollable") == "true"]
             match = next((n for n in nodes if label in (n.get("text"), n.get("hint"),
                                                          n.get("content-desc"))), None)
+            # Android versions expose an empty text field's label as text,
+            # hint, or a child. Use the known quantity and field order when
+            # the label isn't present in this synthetic one-output form.
+            if not match and label == "Прямые затраты выхода, ₽":
+                fields = [n for n in nodes if n.get("class") == "android.widget.EditText"]
+                for i, n in enumerate(fields):
+                    if n.get("text") == "1" and i + 2 < len(fields):
+                        match = fields[i + 2]
+                        break
             if not panels:
                 if match:
                     return match
@@ -210,6 +219,7 @@ def workshop_path():
     toggle("Использовать")
     reveal("Расход 2 · остаток 0 шт")
     ui.tap(reveal("Прямые затраты выхода, ₽"))
+    time.sleep(.5)
     adb("shell", "input", "text", "7.50")
     ui.text("7.50")
     ui.hide_keyboard()
