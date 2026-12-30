@@ -76,6 +76,10 @@ def inventory(nodes):
     if ui.find(nodes, "Actions"):
         nodes = ui.action(nodes, "Actions", "actions")
     nodes = ui.action(nodes, "Stock Out|Sell|Sale|New Sale|Record Sale|Add Sale", "stock-out")
+    if ui.find(nodes,"No sales yet") and ui.find(nodes,"Add Sale"):
+        icon = next((n for n in nodes if n["label"]=="Add Sale" and n["widget"]=="View"), None)
+        if icon:
+            nodes=ui.tap(icon, "sale-icon")
     if ui.find(nodes, "Select Product|Choose product|Select a product"):
         nodes = ui.action(nodes, "Select Product|Choose product|Select a product", "choose-product")
         ui.action(nodes, "Film", "film-out")
@@ -109,7 +113,17 @@ def create_payee(nodes):
             form = ui.action(form, "PilotShop", "select-new-payee")
         if ui.find(form, "New transaction") and ui.find(form, "PilotShop") and ui.find(form, r"[$] ?500[.,]00"):
             form = ui.action(form, "Save", "deposit-retry")
-            if not ui.find(form, "New transaction|Attention"):
+            if ui.find(form,"Category is required"):
+                form = ui.action(form,"OK","category-required")
+                form = ui.action(form,"Category","category-list")
+                if ui.find(form,"Income|Salary|Other Income"):
+                    form = ui.action(form,"Income|Salary|Other Income","category-choice")
+                    if ui.find(form,"Salary") and not ui.find(form,"New transaction"):
+                        form = ui.action(form,"Salary","income-category")
+                    if (ui.find(form, "New transaction") and ui.find(form, "PilotShop")
+                            and ui.find(form, r"[$] ?500[.,]00") and not ui.find(form,"Category")):
+                        form = ui.action(form,"Save","deposit-posted")
+            if not ui.find(form, "New transaction|Attention") and not ui.find(form,"Select Category|Categories"):
                 launch("deposit-reopened")
 
 
@@ -231,10 +245,16 @@ def finance(nodes):
                                         save = next((p for p in form if p["id"] == "fab" and "Save" in p["label"]), None)
                                         if save:
                                             second = ui.tap(save, "second-ready")
-                                            if ui.find(second, "Transfer|New Transaction"):
+                                            if ui.find(second, "New Transfer|Transfer|New Transaction"):
                                                 amount = next((n for n in second if n["id"] == "AmountEditText"), None)
                                                 if amount:
-                                                    preview_input(amount, "100", "transfer-preview")
+                                                    preview = preview_input(amount, "100", "transfer-preview")
+                                                    save = next((p for p in preview if p["id"]=="fab" and "Save" in p["label"]), None)
+                                                    if (save and ui.find(preview,"Budget Book") and ui.find(preview,"Pilot")
+                                                            and ui.find(preview,r"100([.,]00)?")):
+                                                        ui.tap(save,"transfer-saved")
+                                                        reopened=launch("transfer-reopen")
+                                                        ui.action(reopened,"Open navigation drawer|Navigate up","transfer-accounts")
 
 
 if __name__ == "__main__":
