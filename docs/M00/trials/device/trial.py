@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import sys
+import re
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lab"))
@@ -27,6 +28,12 @@ def launch(label):
     time.sleep(6)
     print("Foreground", [line[:180] for line in ui.shell("dumpsys", "window").splitlines()
                          if "mCurrentFocus" in line], flush=True)
+    if label=="deposit-reopened":
+        # Dismiss the optional Android permission dialog without granting it.
+        focus=next((x for x in ui.shell("dumpsys","window").splitlines() if "mCurrentFocus" in x),"")
+        if "permissioncontroller" in focus and "GrantPermissionsActivity" in focus:
+            ui.shell("input","keyevent","KEYCODE_BACK")
+            time.sleep(2)
     return ui.snapshot(label)
 
 
@@ -80,6 +87,7 @@ def inventory(nodes):
         icon = next((n for n in nodes if n["label"]=="Add Sale" and n["widget"]=="View"), None)
         if icon:
             nodes=ui.tap(icon, "sale-icon")
+            print("Sale screen controls", [n["label"][:56] for n in nodes if n["label"]][:18],flush=True)
     if ui.find(nodes, "Select Product|Choose product|Select a product"):
         nodes = ui.action(nodes, "Select Product|Choose product|Select a product", "choose-product")
         ui.action(nodes, "Film", "film-out")
@@ -124,7 +132,13 @@ def create_payee(nodes):
                             and ui.find(form, r"[$] ?500[.,]00") and not ui.find(form,"Category")):
                         form = ui.action(form,"Save","deposit-posted")
             if not ui.find(form, "New transaction|Attention") and not ui.find(form,"Select Category|Categories"):
-                launch("deposit-reopened")
+                if ui.find(form,"PilotShop") and ui.find(form,"Income:Salary") and ui.find(form,r"[$] ?500[.,]00"):
+                    print("MMEX deposit 500 posted with payee and category",flush=True)
+                    reopened=launch("deposit-reopened")
+                    if ui.find(reopened,"Pilot") and not ui.find(reopened,"PilotShop"):
+                        reopened=ui.action(reopened,"Pilot","deposit-account")
+                    print("MMEX payee after restart",bool(ui.find(reopened,"PilotShop")),flush=True)
+                    print("MMEX 500 after restart",bool(ui.find(reopened,r"[$] ?500[.,]00")),flush=True)
 
 
 def finance(nodes):
@@ -254,6 +268,10 @@ def finance(nodes):
                                                             and ui.find(preview,r"100([.,]00)?")):
                                                         ui.tap(save,"transfer-saved")
                                                         reopened=launch("transfer-reopen")
+                                                        for value in (500,100,400):
+                                                            hits=sum(bool(re.search(r"(?<![0-9])"+str(value)+r"(?:[.,]00)?(?![0-9])",n["label"])) for n in reopened)
+                                                            print("My Expenses visible amount after restart",value,"matches",hits,flush=True)
+                                                        print("Transfer destination visible",bool(ui.find(reopened,".*Pilot.*")),flush=True)
                                                         ui.action(reopened,"Open navigation drawer|Navigate up","transfer-accounts")
 
 
