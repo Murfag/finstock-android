@@ -29,3 +29,14 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
+      - name: Run journal on a clean Android 14 emulator
+        timeout-minutes: 12
+        run: tools/ci-device.sh
+      - name: Save synthetic test screens
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: FinStock-API34
+          path: evidence/*.png
+          retention-days: 7
+          if-no-files-found: warn
