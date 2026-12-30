@@ -72,7 +72,7 @@ if __name__ == '__main__':
     for i in range(4):
         if any(n['widget']=='EditText' for n in nodes):
             break
-        n = find(nodes,'Добавить счёт|Добавить счет|Добавить кошел[её]к|Add account|Создать кошел[её]к|Create account|Далее|Next')
+        n = find(nodes,'Начать учёт|Get started|Start tracking|Добавить счёт|Добавить счет|Добавить кошел[её]к|Add account|Создать кошел[её]к|Create account|Далее|Next')
         if not n:
             break
         nodes = tap(n, 'onboarding-' + str(i))
@@ -88,7 +88,7 @@ if __name__ == '__main__':
         if 'mInputShown=true' in shell('dumpsys','input_method'):
             shell('input','keyevent',4)
         nodes = snapshot('before-save')
-        save = find(nodes, 'Сохранить|Save|Создать|Create|Готово|Done')
+        save = find(nodes, 'Сохранить|Save|Создать|Create|Готово|Done|Добавить|Add|Продолжить|Continue|Начать учёт|Start tracking')
         if save:
             nodes = tap(save, 'save-wallet')
     for pattern in ['Меню|Menu|Open navigation drawer|Открыть панель навигации','Отчеты|Отчёты|Reports']:

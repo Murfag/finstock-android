@@ -23,7 +23,8 @@ OLD = 'https://pool.apk.aptoide.com/apps/com-finperssaver-208-70177396-8a374dc40
 
 
 def download(url):
-    if urlparse(url).hostname not in ("finance-manager.apk.cafe", "apk.cafe", "pool.apk.aptoide.com"):
+    if urlparse(url).hostname not in ("finance-manager.apk.cafe", "apk.cafe", "pool.apk.aptoide.com",
+                                     "finance-manager.apkcafe.fr", "apkcafe.fr"):
         raise ValueError("Unexpected link")
     return subprocess.check_output(["curl", "-fsSL", "--proto", "=https", "--max-time", "50",
                                     "--max-filesize", "40000000", "--retry", "1", url])
@@ -55,18 +56,23 @@ def extract(root, raw):
 if __name__ == "__main__":
     root = Path(sys.argv[1])
     root.mkdir(mode=0o700)
-    try:
-        page = download("https://finance-manager.apk.cafe/download/latest").decode()
-        match = re.search(r'href="(https://apk\.cafe/go/\?file_id=3567728[^"]+)"', page)
-        if not match:
-            raise OSError("Version unavailable")
-        raw = download(html.unescape(match[1]))
-        if not raw.startswith(b"PK"):
-            raise OSError("Not an archive")
-    except (OSError, subprocess.CalledProcessError):
-        print("::warning::4.1.3 unavailable on this host")
-    else:
+    for site in ("finance-manager.apk.cafe", "finance-manager.apkcafe.fr"):
+        try:
+            print("Reading version listing", site, flush=True)
+            page = download("https://" + site + "/download/latest").decode()
+            match = re.search(r'href="(https://[^/]+/go/\?file_id=3567728[^"]+)"', page)
+            if not match:
+                raise OSError("Version unavailable")
+            print("Downloading verified edition from link", flush=True)
+            raw = download(html.unescape(match[1]))
+            if not raw.startswith(b"PK"):
+                raise OSError("Not an archive")
+        except (OSError, subprocess.CalledProcessError):
+            continue
         extract(root, raw)
+        break
+    else:
+        print("::warning::4.1.3 unavailable on this host")
     try:
         old = download(OLD)
     except subprocess.CalledProcessError:

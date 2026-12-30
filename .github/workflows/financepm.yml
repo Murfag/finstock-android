@@ -40,4 +40,4 @@ jobs:
           sudo systemctl stop clamav-freshclam || true
           sudo freshclam --quiet
           clamscan --version
-          clamscan --max-scansize=512M --max-filesize=96M "$RUNNER_TEMP"/checked/*.apk
+          clamscan --bytecode-timeout=30000 --max-scansize=512M --max-filesize=96M "$RUNNER_TEMP"/checked/*.apk
