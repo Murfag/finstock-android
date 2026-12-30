@@ -322,6 +322,38 @@ class JournalScreenTest {
         click("Шнур")
         awaitText("Длина · 2,5 м")
     }
+    @Test fun catalogPagesKeepPositionOnReturnAndResetOnSearch() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.catalogDao()
+            dao.seed()
+            for(i in 1..32) {
+                val code=i.toString().padStart(2,'0')
+                dao.createVariant(Variant(code,"film",1,"Серия "+code,"","кг"),
+                    mapOf("material" to "ПВД","width" to i.toString(),"gauge" to "80"))
+            }
+        }
+        fun tap(label:String) {
+            awaitText(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Каталог")
+        awaitText("Найдено · 32")
+        ui.onNodeWithText("Серия 31").assertDoesNotExist()
+        tap("Далее")
+        tap("Серия 31")
+        awaitText("В архив")
+        tap("Назад")
+        awaitText("31–32 из 32")
+        ui.onNodeWithText("Серия 31").assertExists()
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("Серия 01")
+        awaitText("Найдено · 1")
+        ui.onNodeWithText("Серия 01").assertExists()
+        ui.onNodeWithText("Серия 31").assertDoesNotExist()
+        ui.onAllNodes(hasSetTextAction())[0].performTextClearance()
+        awaitText("1–30 из 32")
+    }
+
     @Test fun annualChartOpensRecognizedMonthAndServiceTime() {
         val db=(ui.activity.application as PilotApplication).db
         val day=java.time.LocalDate.now().toString()

@@ -146,20 +146,36 @@ data class Catalog(val units:List<Measure>,val types:List<ItemType>,val fields:L
     fun template(type:ItemType)=Template(type,fields.filter { it.type==type.id && it.version==type.version }.sortedBy { it.position })
     fun typeOf(v:Variant)=types.first { it.id==v.type && it.version==v.version }
     fun search(id:String,query:String,filters:Map<String,String>,sort:String,archived:Boolean=false):List<Variant> {
-        val numeric=fields.filter { it.type==id && it.format in listOf("Число","Расчёт") }.map { it.key }.toSet()
+        val properties=fields.filter {it.type==id}.groupBy {it.key}.mapValues {(_,versions)->versions.maxBy {it.version}.format}
+        val numeric=properties.filterValues {it=="Число" || it=="Расчёт"}.keys
+        val term=query.trim()
+        val terms=filters.filterValues {it.isNotBlank()}.mapValues {it.value.trim()}
+        // Parse each requested decimal only once. An unfinished number never
+        // matches a blank attribute. Choice values are complete labels, not text fragments.
+        val decimals=terms.filterKeys {it in numeric}.mapValues {(_,value)->
+            runCatching {number(value,12)}.getOrNull() ?: return emptyList()
+        }
+        fun decimal(raw:String)=raw.trim().replace(',','.').toBigDecimalOrNull()
         val rows=variants.filter { v->
+            if(v.type!=id || v.archived!=archived) return@filter false
             val row=values[v.id].orEmpty()
-            v.type==id && v.archived==archived && (v.name.contains(query.trim(),true) || row.values.any { it.contains(query.trim(),true) }) &&
-                filters.all { (key,expected)->
+            (term.isEmpty() || v.name.contains(term,true) || row.values.any {it.contains(term,true)}) &&
+                terms.all { (key,expected)->
                     val actual=row[key].orEmpty()
-                    when {
-                        expected.isBlank() -> true
-                        key in numeric -> runCatching { number(actual).compareTo(number(expected))==0 }.getOrDefault(false)
-                        else -> actual.contains(expected.trim(),true)
+                    when(properties[key]) {
+                        "Число","Расчёт" -> decimal(actual)?.compareTo(decimals.getValue(key))==0
+                        "Выбор","Признак" -> actual.equals(expected,true)
+                        else -> actual.contains(expected,true)
                     }
                 }
         }
-        return if(sort in numeric) rows.sortedBy { v -> values[v.id]?.get(sort)?.replace(',','.')?.toBigDecimalOrNull() }
-        else rows.sortedBy { if(sort.isEmpty()) it.name.lowercase() else values[it.id]?.get(sort)?.lowercase() }
+        // Sorting used to parse the same value on both sides of every comparison.
+        if(sort in numeric) return rows.map {it to decimal(values[it.id]?.get(sort).orEmpty())}
+            .sortedBy {it.second}.map {it.first}
+        if(properties[sort]=="Дата") return rows.map {v->
+            v to values[v.id]?.get(sort)?.takeIf {it.isNotBlank()}?.let {raw->runCatching {parseDate(raw)}.getOrNull()}
+        }.sortedBy {it.second}.map {it.first}
+        return rows.map {it to (if(sort.isEmpty()) it.name else values[it.id]?.get(sort))?.lowercase()}
+            .sortedBy {it.second}.map {it.first}
     }
 }
