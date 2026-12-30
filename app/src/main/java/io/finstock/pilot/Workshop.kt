@@ -111,6 +111,38 @@ fun costsByOutput(total:Long,used:List<Usage>,events:List<StockMove>,basis:List<
     return splitFinal(shared,basis).mapIndexed {i,value->Math.addExact(value,direct[i])}
 }
 
+// Use only the principal material. Packaging and other consumables have no
+// bearing on cut length. Any missing reel measurement disables the suggestion.
+internal fun mainSpan(target:Target,active:List<OnHand>,consumed:Map<String,String>):String? {
+    if(target.baseUnit !in listOf("кг","м")) return null
+    val selected=active.filter {it.item.variant==target.variant && it.item.id in consumed}
+    if(selected.isEmpty()) return null
+    return runCatching {
+        var sum=BigDecimal.ZERO
+        for(x in selected) {
+            val value=number(consumed.getValue(x.item.id))
+            require(value.signum()>0 && value<=x.quantity)
+            if(target.baseUnit=="м") sum+=value
+            else {
+                val length=number(x.item.measured.ifBlank {x.item.estimated})
+                val start=number(x.item.initial)
+                require(length.signum()>0 && x.quantity<=start)
+                fun remaining(kg:BigDecimal)=(kg*length).divide(start,8,RoundingMode.HALF_UP)
+                sum+=remaining(x.quantity)-remaining(x.quantity-value)
+            }
+        }
+        require(sum.signum()>0)
+        sum.label()
+    }.getOrNull()
+}
+
+internal data class CutSummary(val finished:String,val allowance:String,val waste:String)
+internal fun summarizeCut(span:String,parts:List<OutputPart>):CutSummary {
+    val finished=parts.fold(BigDecimal.ZERO) {s,p->s+number(p.quantity)*number(p.length)}
+    val used=parts.fold(BigDecimal.ZERO) {s,p->s+p.basis()}
+    return CutSummary(finished.label(),(used-finished).label(),lengthLoss(span,parts))
+}
+
 fun lengthLoss(span:String,out:List<OutputPart>):String {
     if(span.isBlank()) return ""
     val consumed=number(span)

@@ -1,6 +1,7 @@
 package io.finstock.pilot
 
 import androidx.room.*
+import java.time.LocalDate
 
 @Entity
 data class Entry(

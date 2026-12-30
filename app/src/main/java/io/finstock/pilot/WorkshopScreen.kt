@@ -46,7 +46,7 @@ fun TimeForm(ref:String,logs:List<WorkLog>,save:(WorkLog)->Unit) {
 private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,submit:(Completion,List<Usage>,List<OutputPart>)->Unit) {
     val outputs=targets.filter {it.role==OUTPUT}
     var parts by remember {mutableStateOf(outputs.map { OutputPart(it.variant,it.base) })}
-    val active=s.active().filter {it.item.place in listOf(b.fromSite,b.toSite)}
+    val active=remember(s,b) {s.active().filter {it.item.place in listOf(b.fromSite,b.toSite)}}
     val planned=targets.filter {it.role==INPUT}.map {it.variant}
     var day by remember {mutableStateOf(todayLabel())}
     var consumed by remember {mutableStateOf(emptyMap<String,String>())}
@@ -55,6 +55,7 @@ private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,submit:(Com
     var direct by remember {mutableStateOf("")}
     var note by remember {mutableStateOf("")}
     var estimate by remember {mutableStateOf(false)}
+    var fromRolls by remember {mutableStateOf(false)}
     var totalLoss by remember {mutableStateOf(false)}
     var error by remember {mutableStateOf("")}
     var confirm by remember {mutableStateOf(false)}
@@ -98,7 +99,7 @@ private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,submit:(Com
         fun edit(v:OutputPart) {parts=parts.toMutableList().apply { set(i,v) }}
         Text(name(p.variant)+" · план "+outputs[i].base+" "+outputs[i].baseUnit)
         Field(p.quantity,"Выпущено") {edit(p.copy(quantity=it))}
-        Field(p.length,"Длина изделия, м · при нарезке") {edit(p.copy(length=it))}
+        Field(p.length,"Длина изделия, м · при нарезке") {edit(p.copy(length=it,allowance=if(it.isBlank()) "" else p.allowance))}
         if(p.length.isNotBlank()) Field(p.allowance,"Припуск, м") {edit(p.copy(allowance=it))}
         if(parts.size>1) {
             if(p.length.isBlank()) Field(p.weight,"База затрат · по умолчанию количество") {edit(p.copy(weight=it))}
@@ -110,19 +111,39 @@ private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,submit:(Com
             edit(p.copy(direct=runCatching {moneyOrZero(it)}.getOrDefault(-1L)))
         }
     }
-    if(!totalLoss && parts.any {it.length.isNotBlank()} && targets.first {it.role==INPUT}.baseUnit!="м") {
-        Field(span,"Израсходовано метров всего") {span=it}
-        ToggleLabel("Метраж оценочный",estimate) {estimate=it}
+    val primary=targets.first {it.role==INPUT}
+    val cutting=!totalLoss && parts.any {it.length.isNotBlank()}
+    val candidate=if(cutting) mainSpan(primary,active,consumed) else null
+    val automatic=primary.baseUnit=="м" || (primary.baseUnit=="кг" && fromRolls)
+    if(cutting && primary.baseUnit!="м") {
+        if(primary.baseUnit=="кг") {
+            ToggleLabel("Оценить метраж по расходу каждого рулона",fromRolls) {fromRolls=it}
+            if(fromRolls) Text(candidate?.let {"Расход ≈ "+it+" м. Расчёт пропорционален весу."}
+                ?: "Проверьте расход и длину всех выбранных рулонов или введите метраж вручную.")
+        }
+        if(!automatic) {
+            Field(span,"Израсходовано метров всего") {span=it}
+            ToggleLabel("Метраж оценочный",estimate) {estimate=it}
+        }
     }
+    val actual=if(!cutting) "" else if(automatic) candidate.orEmpty() else span
+    val approximate=actual.isNotEmpty() && if(automatic) primary.baseUnit=="кг" else estimate
+    val summary=if(cutting) runCatching {summarizeCut(actual,parts)}.getOrNull() else null
+    val invalid=cutting && (summary==null || (automatic && candidate==null))
+    if(summary!=null) {
+        Text("Изделия · "+summary.finished+" м · припуски · "+summary.allowance+" м")
+        if(summary.waste.isNotBlank()) Text("Потери · "+(if(approximate) "≈ " else "")+summary.waste+" м")
+        else Text("Без метража расхода потери не определены")
+    } else if(cutting) Text("Проверьте длину, припуск, количество и общий расход",color=MaterialTheme.colorScheme.error)
     Field(direct,"Дополнительные затраты этапа, ₽") {direct=it}
     Field(note,"Фактические настройки или причина потерь") {note=it}
-    Button({confirm=true}) {Text("Проверить и провести")}
+    Button({confirm=true},enabled=!invalid && consumed.isNotEmpty()) {Text("Проверить и провести")}
     if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text(if(totalLoss) "Списать без выпуска?" else "Подтвердить движения?")},
         text={Text("Входов "+consumed.size+" · "+if(totalLoss) "полная потеря" else parts.joinToString {name(it.variant)+" × "+it.quantity})},
         confirmButton={TextButton({
             confirm=false
             try {
-                val c=Completion(uid(),b.id,b.stage,parseDate(day),moneyOrZero(direct),note,if(totalLoss) "" else span,estimate,totalLoss=totalLoss)
+                val c=Completion(uid(),b.id,b.stage,parseDate(day),moneyOrZero(direct),note,actual,approximate,totalLoss=totalLoss)
                 submit(c,consumed.map { (id,q)->Usage(c.id,id,q,if(totalLoss) -1 else destination[id] ?: -1) },if(totalLoss) emptyList() else parts)
             } catch(_:Exception) {error="Проверьте дату и затраты"}
         }) {Text("Провести")}},dismissButton={TextButton({confirm=false}) {Text("Вернуться")}})

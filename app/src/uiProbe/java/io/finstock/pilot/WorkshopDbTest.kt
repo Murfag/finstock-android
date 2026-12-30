@@ -13,6 +13,24 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class WorkshopDbTest {
+    @Test fun estimateMixedRollsByWeightAndKeepAllowanceSeparate() {
+        val target=Target("b",0,1,INPUT,"v","270","м","15","кг")
+        fun roll(id:String,kg:String,m:String,left:String=kg,variant:String="v")=OnHand(
+            StockItem(id,variant,"s","",kg,null,START_STOCK,kg,measured=m),number(left),null,emptyList())
+        val active=listOf(roll("a","10","200","8"),roll("b","5","90"),roll("t","1","","1","tape"))
+        val picked=mapOf("a" to "6","b" to "5","t" to "1")
+        check(mainSpan(target,active,picked)=="210")
+        check(mainSpan(target,active,picked+("a" to "9"))==null)
+        check(mainSpan(target,active+roll("c","4",""),picked+("c" to "1"))==null)
+        val mixed=listOf(OutputPart("A","200","0,48","0,02"),OutputPart("B","250","0,38","0,02"))
+        check(summarizeCut("210",mixed)==CutSummary("191","9","10"))
+        check(runCatching {summarizeCut("199",mixed)}.isFailure)
+        check(summarizeCut("",mixed).waste.isEmpty())
+        val pieces=listOf("3","2","1").map {left->number(requireNotNull(
+            mainSpan(target,listOf(roll("c","3","10",left)),mapOf("c" to "1"))))}
+        check(pieces.reduce {a,b->a+b}.label()=="10")
+    }
+
     @Test fun splitTimeAndMoney() {
         val parts=listOf(OutputPart("A","293","0.5"),OutputPart("B","489","0.40"))
         val weights=parts.map { it.basis() }
