@@ -64,7 +64,12 @@ if __name__ == "__main__":
             if not match:
                 raise OSError("Version unavailable")
             print("Downloading verified edition from link", flush=True)
-            raw = download(html.unescape(match[1]))
+            link = html.unescape(match[1])
+            try:
+                raw = download(link)
+            except subprocess.CalledProcessError:
+                print("Download unavailable for", urlparse(link).hostname, flush=True)
+                raise
             if not raw.startswith(b"PK"):
                 raise OSError("Not an archive")
         except (OSError, subprocess.CalledProcessError):

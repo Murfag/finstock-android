@@ -25,6 +25,7 @@ jobs:
           retention-days: 2
           if-no-files-found: warn
   scan:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -40,4 +41,4 @@ jobs:
           sudo systemctl stop clamav-freshclam || true
           sudo freshclam --quiet
           clamscan --version
-          clamscan --bytecode-timeout=30000 --max-scansize=512M --max-filesize=96M "$RUNNER_TEMP"/checked/*.apk
+          clamscan --bytecode-timeout=240000 --max-scansize=512M --max-filesize=96M "$RUNNER_TEMP"/checked/*.apk

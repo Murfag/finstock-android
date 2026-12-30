@@ -17,10 +17,10 @@ def shell(*args):
 
 def snapshot(label):
     time.sleep(.8)
-    for _ in range(4):
-        raw = shell('uiautomator', 'dump', '/dev/tty')
+    for _ in range(6):
+        raw = subprocess.check_output(['adb', 'exec-out', 'uiautomator', 'dump', '/dev/tty'], timeout=35).decode()
         if '</hierarchy>' in raw:
-            root = ET.fromstring(raw[raw.index('<?xml'):raw.index('</hierarchy>') + 12])
+            root = ET.fromstring(raw[raw.index('<hierarchy'):raw.index('</hierarchy>') + 12])
             nodes = []
             for n in root.iter('node'):
                 a = n.attrib
@@ -39,6 +39,9 @@ def snapshot(label):
                 print("Observed", label, len(nodes), flush=True)
                 return nodes
         time.sleep(1)
+    print("UI unavailable", raw[:120], flush=True)
+    print([x[:150] for x in shell("dumpsys", "window").splitlines() if "mCurrentFocus" in x][:2])
+    print(shell("logcat", "-d", "-b", "crash")[-1100:])
     raise RuntimeError("Reference view did not appear")
 
 
@@ -56,7 +59,7 @@ def start():
         raise RuntimeError("Requires disposable emulator")
     if shell('settings','get','global','airplane_mode_on') != '1':
         raise RuntimeError("Offline only")
-    shell("am","start","-W","-n",PKG+"/.vers2.ui.settings2.SplashScreenActivity")
+    print(shell("am","start","-W","-n",PKG+"/.vers2.ui.settings2.SplashScreenActivity"),flush=True)
     time.sleep(4)
     nodes = snapshot('launch')
     for i in range(6):
