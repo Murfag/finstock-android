@@ -372,6 +372,9 @@ class JournalScreenTest {
         tap("Добавить строку")
         tap("Сохранить заказ")
         tap("Запланировать 16 шт")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("Подобран процесс по позиции заказа").fetchSemanticsNodes().size==1}
+        tap("Выбрать другой процесс")
+        ui.onNodeWithText("Выпускают позицию заказа").assertExists()
         tap("Сборка набора · версия 1")
         ui.waitUntil(15000) {ui.onAllNodesWithText("Проверить потребность").fetchSemanticsNodes().size==1}
         ui.onAllNodes(hasSetTextAction())[2].performTextReplacement("15")

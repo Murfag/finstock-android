@@ -112,6 +112,13 @@ fun processExamples():List<ProcessPlan> {
 @Dao
 abstract class RecipeDao {
     @Query("SELECT * FROM Recipe ORDER BY version DESC,rowid DESC") abstract suspend fun versions():List<Recipe>
+    @Query("""SELECT r.* FROM Recipe r
+        WHERE r.draft=0 AND r.version>0 AND NOT EXISTS (
+            SELECT 1 FROM Recipe n WHERE n.id=r.id AND n.draft=0 AND n.version>r.version)
+        AND EXISTS (SELECT 1 FROM Rule t WHERE t.recipe=r.id AND t.version=r.version
+            AND t.role=:role AND t.variant=:variant)
+        ORDER BY r.name,r.id""")
+    abstract suspend fun matching(variant:String,role:String=OUTPUT):List<Recipe>
     @Query("SELECT * FROM Rule WHERE recipe=:id AND version=:version ORDER BY position")
     abstract suspend fun rules(id:String,version:Int):List<Rule>
     @Insert protected abstract suspend fun addRecipe(row:Recipe)

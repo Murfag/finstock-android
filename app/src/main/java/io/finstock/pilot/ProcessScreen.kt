@@ -53,6 +53,8 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
     val scope=journalScope()
     var stock by remember { mutableStateOf<Stock?>(null) }
     var versions by remember {mutableStateOf(emptyList<Recipe>())}
+    var suggested by remember {mutableStateOf(emptyList<Recipe>())}
+    var automatic by remember {mutableStateOf(false)}
     var plan by remember {mutableStateOf<ProcessPlan?>(null)}
     var qty by remember {mutableStateOf(amount)}
     var order by remember {mutableStateOf(orderId)}
@@ -67,12 +69,27 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
     var exit by remember {mutableStateOf(false)}
     var dirty by remember {mutableStateOf(false)}
     fun update(next:ProcessPlan) {plan=next;rows=emptyList();problem="";dirty=true}
-    suspend fun reload() {
+    suspend fun reload(firstOpen:Boolean=false) {
         versions=dao.versions()
+        suggested=if(requestedVariant.isBlank()) emptyList() else dao.matching(requestedVariant)
         val snapshot=db.stockDao().snapshot(db.catalogDao().catalog())
         stock=snapshot
         val valid=snapshot.places.filterNot {it.archived}
         if(valid.none {it.id==place}) place=valid.firstOrNull()?.id.orEmpty()
+        val only=suggested.singleOrNull()
+        if(firstOpen && only!=null && place.isNotBlank()) {
+            val candidate=ProcessPlan(only,dao.rules(only.id,only.version))
+            val projection=runCatching {candidate.evaluate(amount,snapshot,place)}.getOrNull()
+            if(projection!=null) {
+                val net=projection.filter {it.rule.variant==requestedVariant}.fold(java.math.BigDecimal.ZERO) {sum,r->
+                    if(r.rule.role==OUTPUT) sum+r.base else sum-r.base
+                }
+                if(net.compareTo(number(amount))==0) {
+                    automatic=true
+                    plan=candidate
+                }
+            }
+        }
     }
     fun perform(block:suspend ()->Unit) {
         if(busy) return
@@ -84,7 +101,7 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
         }
     }
     DisposableEffect(Unit) {
-        val job=scope.launch {try {reload()} catch(_:Exception) {problem="Ошибка чтения шаблонов"}}
+        val job=scope.launch {try {reload(firstOpen=true)} catch(_:Exception) {problem="Ошибка чтения шаблонов"}}
         onDispose {job.cancel()}
     }
     val selectedBatch=batch
@@ -97,7 +114,7 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
         TradeScreen(db,purchase) {request=null;rows=emptyList();perform {reload()}}
         return
     }
-    fun leave() {plan=null;rows=emptyList();exit=false;dirty=false;order=orderId;qty=amount;problem=""}
+    fun leave() {automatic=false;plan=null;rows=emptyList();exit=false;dirty=false;order=orderId;qty=amount;problem=""}
     fun back() {
         if(busy) return
         when {
@@ -126,14 +143,20 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
             }
             if(p==null) {
                 Text("Производство",style=MaterialTheme.typography.headlineSmall)
+                if(suggested.isNotEmpty()) {
+                    Text("Выпускают позицию заказа",style=MaterialTheme.typography.titleMedium)
+                    for(v in suggested) TextButton({perform {plan=ProcessPlan(v,dao.rules(v.id,v.version))}}) {
+                        Text(v.name+" · версия "+v.version)
+                    }
+                } else if(requested!=null) Text("Нет сохранённых процессов с таким выходом")
                 Button({batch=""}) {Text("Работы и выпуск")}
                 Button({update(ProcessPlan(Recipe(uid(),0,""),emptyList()))}) {Text("Новый процесс")}
                 Text("Стартовые шаблоны",style=MaterialTheme.typography.titleMedium)
                 processExamples().forEach { example->
                     OutlinedButton({update(example.copy(template=example.template.copy(id=uid(),version=0)))}) {Text(example.template.name)}
                 }
-                if(versions.isNotEmpty()) Text("Мои версии",style=MaterialTheme.typography.titleMedium)
-                for(v in versions) {
+                if(versions.any {it !in suggested}) Text("Мои версии",style=MaterialTheme.typography.titleMedium)
+                for(v in versions.filterNot {it in suggested}) {
                     TextButton({perform {plan=ProcessPlan(v,dao.rules(v.id,v.version))}}) {
                         Text(v.name+" · "+if(v.draft) "черновик" else "версия "+v.version)
                     }
@@ -185,6 +208,10 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
                     }
                 }
                 return@Sheet
+            }
+            if(automatic && !dirty) {
+                Text("Подобран процесс по позиции заказа")
+                TextButton({leave()}) {Text("Выбрать другой процесс")}
             }
             val h=p.template
             Text(if(h.version==0) "Шаблон" else "Версия "+h.version,style=MaterialTheme.typography.titleLarge)

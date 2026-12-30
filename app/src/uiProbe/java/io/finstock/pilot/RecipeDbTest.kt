@@ -42,6 +42,31 @@ class RecipeDbTest {
         } finally { db.close() }
     }
 
+    @Test fun suggestOnlyLatestPublishedOutputWithoutDiscardingPreviousRecipes()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val dao=db.recipeDao()
+            val p=example("cut")
+            val target=p.rules.first {it.role==OUTPUT}.variant
+            check(target=="шт")
+            dao.save(p,stock,"s","20",true)
+            check(dao.matching(target).isEmpty())
+            dao.save(p,stock,"s","20",false)
+            val first=dao.matching(target).single()
+            check(first.id=="cut" && dao.matching("м").isEmpty())
+            val second=p.copy(template=p.template.copy(id="other",name="Запасной"))
+            dao.save(second,stock,"s","20",false)
+            check(dao.matching(target).size==2)
+            val updated=p.copy(template=first,rules=p.rules.map {if(it.role==OUTPUT) it.copy(variant="тара") else it})
+            dao.save(updated,stock,"s","20",true)
+            check(dao.matching(target).size==2)
+            dao.save(updated,stock,"s","20",false)
+            check(dao.matching(target).single().id=="other")
+            check(dao.matching("тара").single().version==2)
+            check(dao.versions().contains(first))
+        } finally {db.close()}
+    }
+
     @Test fun kitsAndIntermediate() {
         val kit=example("set")
         val plan=kit.copy(rules=kit.rules.map { if(it.name=="Деталь") it.copy(once="1",lot="6") else it })
