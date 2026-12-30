@@ -1,0 +1,67 @@
+package io.finstock.pilot
+
+import android.content.Context
+import androidx.room.Room
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
+internal data class MigrationCheck(val before:Int,val after:Int,val tables:Int,val archived:Int) {
+    fun summary()=listOf(
+        "Повтор и возврат проверены",
+        "Строк в таблицах · до "+before+" · после "+after+" · после возврата "+before,
+        "В архиве источника · "+archived+" · таблиц проверено "+tables,
+        "Повтор того же файла не изменил данные. Исходные таблицы и итоги восстановлены.",
+        "Проверка выполнена в памяти. Файл копии не сохранялся. Сверьте остатки отдельно."
+    ).joinToString("\n")
+}
+
+// Only the two read-only comparisons access the live database. All writes,
+// including both restore operations, are confined to a disposable Room DB.
+internal suspend fun PilotDb.checkMigration(context:Context,migration:MigrationTrial,
+    raw:String,finance:Boolean,options:Cutover):MigrationCheck=withContext(Dispatchers.IO) {
+    val live=this@checkMigration
+    val trial=migration.trial
+    val original=trial.original
+    val proposed=trial.next
+    fun verify(ok:Boolean,message:String) {
+        if(!ok) throw ImportIssue(message+" Загрузка не выполнена.")
+    }
+    suspend fun unchanged() {
+        verify(live.exportAll().sheets==original.sheets,"Журнал изменился. Откройте файл заново.")
+    }
+    verify(!trial.same && migration.cutoff==options.day,"Проверьте файл и дату среза заново.")
+    unchanged()
+    ensureActive()
+    val code=JournalBackup.recoveryCode()
+    val backup=FullBackup.seal(original,code)
+    val sandbox=Room.inMemoryDatabaseBuilder(context.applicationContext,PilotDb::class.java).build()
+    try {
+        sandbox.replace(sandbox.inspect(original))
+        val before=sandbox.controlTotals()
+        ensureActive()
+        sandbox.replace(trial)
+        verify(sandbox.exportAll().sheets==proposed.sheets,"Не совпали таблицы после пробного переноса.")
+        val after=sandbox.controlTotals()
+        verify(migration.totals==listOf("До переноса")+before+"После переноса"+after,
+            "Итоги отличаются от предварительной ведомости.")
+        ensureActive()
+        // Reselect the original file without re-entering any optional overrides.
+        // Accepted edits, exclusions and currency valuations must be preserved.
+        val fresh=Cutover(options.day,options.year,options.place,options.zone,options.currencies)
+        val repeat=sandbox.migrate(context,raw,finance,fresh)
+        verify(repeat.trial.same && repeat.changes.isEmpty() && repeat.trial.next.sheets==proposed.sheets,
+            "Повторная загрузка меняет журнал.")
+        sandbox.replace(repeat.trial)
+        verify(sandbox.exportAll().sheets==proposed.sheets && sandbox.controlTotals()==after,
+            "После повтора изменились таблицы или итоги.")
+        ensureActive()
+        val recovered=FullBackup.open(backup,code)
+        verify(recovered==original,"Копия исходного журнала отличается от оригинала.")
+        sandbox.replace(sandbox.inspect(recovered))
+        verify(sandbox.exportAll().sheets==original.sheets && sandbox.controlTotals()==before,
+            "После возврата изменились таблицы или итоги.")
+        unchanged()
+        MigrationCheck(original.size(),proposed.size(),original.sheets.size,migration.archive.size)
+    } finally {sandbox.close()}
+}

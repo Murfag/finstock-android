@@ -27,6 +27,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
     var transferCheck by remember {mutableStateOf<PmTransferReview?>(null)}
     var comparison by remember {mutableStateOf<PmComparison?>(null)}
     var controls by remember {mutableStateOf<List<String>?>(null)}
+    var checkFailed by remember {mutableStateOf(false)}
     var counting by remember {mutableStateOf(false)}
     var cancelPreview by remember {mutableStateOf(false)}
     var busy by remember {mutableStateOf(false)}
@@ -67,6 +68,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         form.pendingRub=false
         form.retry=false
         form.result=migration
+        checkFailed=false
         preview=migration.trial
         return if(migration.trial.same) "Этот файл уже загружен" else "Пробный перенос. Данные не изменены."
     }
@@ -187,6 +189,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         text={Text("Введённые уточнения и контрольные значения будут удалены. Текущий журнал сохранится.")},
         confirmButton={TextButton({
             cancelPreview=false
+            checkFailed=false
             counting=false
             preview=null
             replace=false
@@ -221,6 +224,19 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         Text("Обмен файлами",style=MaterialTheme.typography.headlineSmall)
         if(status.isNotBlank()) Text(status)
         if(busy) {LinearProgressIndicator();return@Sheet}
+        val prepared=form.result
+        if(prepared!=null && !prepared.trial.same && !form.retry) {
+            OutlinedButton({task {
+                checkFailed=true
+                replace=false
+                form.approved=false
+                val result=db.checkMigration(context,prepared,form.raw,form.pm,form.options())
+                checkFailed=false
+                result.summary()
+            }},enabled=!form.pendingRub) {Text("Проверить повтор и возврат")}
+            if(checkFailed) Text("Проверка не завершена. Повторите её или закройте сверку и откройте файл заново.",
+                color=MaterialTheme.colorScheme.error)
+        }
         if(countTrial!=null) Button({counting=true}) {Text("Сверить наличие по строкам")}
         val trial=preview
         if(form.retry && trial==null) {
@@ -264,7 +280,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                         "Загружено записей · "+trial.next.size()+
                             if(issues==0) "" else ". Проверьте напоминания. Не удалось обновить в Android · "+issues
                     }
-                },enabled=!scheduled && replace && safe && (form.result==null || form.readyToApply())) {Text("Подтвердить замену")}
+                },enabled=!scheduled && replace && safe && (form.result==null || (!checkFailed && form.readyToApply()))) {Text("Подтвердить замену")}
             }
             TextButton({leave()}) {Text("Закрыть сверку")}
         }

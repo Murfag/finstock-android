@@ -816,4 +816,57 @@ class MigrationDbTest {
         check(nextCountLine(listOf(12),0) {it==12}==0)
         check(nextCountLine(listOf(12),0) {false}==null)
     }
+
+    @Test fun rehearseFinanceThenRollsAndReturnWithoutTouchingLiveTables()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val original=db.exportAll()
+            val money=db.migrate(context,sample,true,opts)
+            val first=db.checkMigration(context,money,sample,true,opts)
+            check(first.before==original.size() && first.after==money.trial.next.size())
+            check(first.tables==original.sheets.size && first.archived==money.archive.size)
+            check(db.exportAll().sheets==original.sheets)
+            db.replace(money.trial)
+            val before=db.exportAll()
+            val raw="ПНД / ПВД\n11см45мк 305р/кг 4кг;4кг\n18см60мк 300р/кг 3кг"
+            val choices=opts.copy(edits=mapOf(1 to "ПНД"),ignored=setOf(3))
+            val stock=db.migrate(context,raw,false,choices)
+            check(stock.counts.getValue(2).amounts==listOf("4","4"))
+            val second=db.checkMigration(context,stock,raw,false,choices)
+            check(second.before==first.after && second.after>second.before)
+            check("Повтор и возврат проверены" in second.summary())
+            check("ПНД" !in second.summary() && "Поездки" !in second.summary())
+            check(db.exportAll().sheets==before.sheets)
+            check(db.journal().ledger().balances==mapOf("pm-11" to 144900L,"pm-12" to 10000L))
+            check(db.stockDao().items().isEmpty())
+            db.replace(stock.trial)
+            check(db.stockDao().items().size==2)
+            check(db.migrate(context,raw,false,opts).trial.same)
+        } finally {db.close()}
+    }
+
+    @Test fun rehearseRejectsDifferentSourceAndMismatchingControlTotals()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val before=db.exportAll()
+            val migration=db.migrate(context,sample,true,opts)
+            val other=sample.replace("125.5","125.6")
+            check(runCatching {db.checkMigration(context,migration,other,true,opts)}.exceptionOrNull() is ImportIssue)
+            val inconsistent=migration.copy(totals=migration.totals.dropLast(1))
+            check(runCatching {db.checkMigration(context,inconsistent,sample,true,opts)}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll().sheets==before.sheets)
+        } finally {db.close()}
+    }
+
+    @Test fun rehearsalNeverRestoresOverNewLiveEntries()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val migration=db.migrate(context,sample,true,opts)
+            db.journal().setup(Profile(),legacyWallets[0])
+            val changed=db.exportAll()
+            val error=runCatching {db.checkMigration(context,migration,sample,true,opts)}.exceptionOrNull()
+            check(error is ImportIssue && "Журнал изменился" in error.detail)
+            check(db.exportAll().sheets==changed.sheets && db.sourceDao().rows().isEmpty())
+        } finally {db.close()}
+    }
 }
