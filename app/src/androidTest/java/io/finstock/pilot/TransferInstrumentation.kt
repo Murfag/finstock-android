@@ -171,10 +171,16 @@ class TransferInstrumentation : Instrumentation() {
                     plan.enable(scheduleKey,"","")
                     try {
                         plan.create()
+                        check(plan.label(plan.files().single())=="Только на устройстве")
                         val weekly=plan.files().single().readBytes()
                         check(FullBackup.open(weekly,scheduleKey).sheets==original.sheets)
                         plan.create()
                         check(plan.files().single().readBytes().contentEquals(weekly))
+                        plan.disable()
+                        plan.enable(JournalBackup.recoveryCode(),"","")
+                        plan.create()
+                        check(plan.currentWeekExists && plan.files().single().readBytes().contentEquals(weekly))
+                        check(FullBackup.open(plan.files().single().readBytes(),scheduleKey).sheets==original.sheets)
                     } finally {plan.disable()}
                     check(!plan.active && !plan.deliver() && db.exportAll().sheets==original.sheets)
                 } else {

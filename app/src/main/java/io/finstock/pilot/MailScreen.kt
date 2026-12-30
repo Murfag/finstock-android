@@ -24,7 +24,22 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
     var consent by remember {mutableStateOf(false)}
     var online by remember {mutableStateOf(false)}
     var busy by remember {mutableStateOf(false)}
-    var files by remember {mutableStateOf(plan.files())}
+    fun snapshot()=plan.files().map {it to plan.label(it)}
+    var files by remember {mutableStateOf(snapshot())}
+    DisposableEffect(plan,visible) {
+        val change=android.content.SharedPreferences.OnSharedPreferenceChangeListener {_,_->
+            active=plan.active
+            status=plan.summary
+            files=snapshot()
+        }
+        if(visible) {
+            plan.observe(change)
+            active=plan.active
+            files=snapshot()
+            status=plan.summary
+        }
+        onDispose {plan.forget(change)}
+    }
     val choose=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {result->
         val name=result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
         if(result.resultCode==Activity.RESULT_OK && !name.isNullOrBlank()) {
@@ -48,7 +63,7 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
         scope.launch {
             try {withContext(Dispatchers.IO) {block()};status=plan.summary}
             catch(_:Exception){status="Проверьте доступ, размер копии и свободное место"}
-            finally {busy=false;active=plan.active;files=plan.files()}
+            finally {busy=false;active=plan.active;files=snapshot()}
         }
     }
     if(!visible) return
@@ -57,7 +72,8 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
     if(active) {
         if(plan.recipient.isNotBlank()) Text("Из "+plan.sender+" в "+plan.recipient)
         Button({task {plan.create()}},enabled=!busy) {Text("Проверить копию этой недели")}
-        OutlinedButton({task {plan.disable()}},enabled=!busy) {Text("Выключить расписание")}
+        Text("При отключении ключ расписания удаляется. Сохраните ключ отдельно. Отправленный запрос отозвать нельзя.")
+        OutlinedButton({consent=false;online=false;sender="";email="";repeat="";task {plan.disable()}},enabled=!busy) {Text("Выключить расписание")}
     } else {
         Text("Для расписания создайте ключ выше и сохраните отдельно. На устройстве ключ защищается Android Keystore. Локальные копии могут быть утеряны вместе с телефоном.")
         ToggleLabel("Отправлять зашифрованные файлы через Gmail",online) {online=it;consent=false}
@@ -73,11 +89,16 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
         Button({
             val to=if(online) email else ""
             val account=if(online) sender else ""
+            consent=false
             task {plan.enable(code,to,account);plan.create()}
         },enabled=stored && code.isNotBlank() && !busy && (!online || (consent && validMail(email) && email==repeat && sender.isNotBlank()))) {
             Text(if(plan.currentWeekExists) "Включить со следующей недели" else if(online) "Включить и отправить копию" else "Включить локальные копии")
         }
     }
     Text("Одна копия за календарную неделю. Повторное включение не заменяет файл той же недели.")
-    for(f in files) TextButton({export(f)},enabled=!busy) {Text("Выгрузить "+f.name+" · "+f.length()+" байт")}
+    for((f,label) in files) {
+        HorizontalDivider()
+        TextButton({export(f)},enabled=!busy) {Text("Выгрузить "+f.name+" · "+f.length()+" байт")}
+        Text(label)
+    }
 }

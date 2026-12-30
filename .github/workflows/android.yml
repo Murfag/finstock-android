@@ -88,6 +88,12 @@ jobs:
           ./gradlew --no-daemon -PuiProbe -PexcelProbe -PandroidTestJars="$RUNNER_TEMP/robo-sdk" :app:testDebugUnitTest
           python3 docs/M15/verification.py
           cat docs/M15/Verification.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-verification
+          path: docs/M15/Verification.md
+          if-no-files-found: error
+          retention-days: 7
       - name: Check release build without publishing or signing
         if: success() || failure()
         run: |

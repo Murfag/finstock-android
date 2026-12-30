@@ -147,6 +147,11 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
             if(!trial.same) {
                 val safe=trial.original.sheets.filterNot {it.name in listOf("Measure","ItemType","Property")}.all {it.rows.isEmpty()} || previous?.sheets==trial.original.sheets
                 if(!safe) Text("Сначала сохраните полную защищённую копию ниже. Повторно проверять выбранный файл не нужно.")
+                val scheduled=MailPlan(app).active
+                if(scheduled) {
+                    Text("Чтобы восстановленные данные не попали в прежнюю рассылку, сохраните старый ключ и выключите расписание. После переноса его можно включить заново.")
+                    OutlinedButton({mailing=true;replace=false}) {Text("Перейти к расписанию")}
+                }
                 ToggleLabel("Заменить текущий профиль целиком. Записи не объединяются",replace) {replace=it}
                 Button({
                     task {
@@ -156,7 +161,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                         db.salesDao().notices().filterNot {it.closed}.forEach {schedule(context,it)}
                         "Загружено записей · "+trial.next.size()
                     }
-                },enabled=replace && safe && (form.result==null || form.approved)) {Text("Подтвердить замену")}
+                },enabled=!scheduled && replace && safe && (form.result==null || form.approved)) {Text("Подтвердить замену")}
             }
             TextButton({preview=null;replace=false;status="";form.reset()}) {Text("Закрыть сверку")}
             trial.differences.forEach {Text(it)}

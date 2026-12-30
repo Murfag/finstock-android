@@ -61,6 +61,25 @@ fun emailPayload(to:String,week:String,bytes:ByteArray):ByteArray {
     return ("{\"raw\":\""+Base64.getUrlEncoder().withoutPadding().encodeToString(mime.toByteArray())+"\"}").toByteArray()
 }
 
+internal fun mailOutcome(status:Int,id:String?,config:String):String=when {
+    status in 200..299 && !id.isNullOrBlank() -> "sent:"+id
+    status==429 -> "queue:"+config
+    status==401 || status==403 -> "denied"
+    status==413 -> "tooLarge"
+    else -> "uncertain"
+}
+
+internal fun mailLabel(slot:String?,config:String?):String=when {
+    slot=="local" -> "Только на устройстве"
+    slot=="uncertain" -> "Отправка не подтверждена. Проверьте ящик, автоматического повтора не будет."
+    slot=="denied" -> "Gmail отклонил доступ. Копия осталась на устройстве."
+    slot=="tooLarge" -> "Размер превышает лимит Gmail. Выгрузите файл вручную."
+    slot!=null && slot.startsWith("sent:") && slot.substringAfter(':').isNotBlank() -> "Принято сервером Gmail, доставка не проверена"
+    slot!=null && slot.startsWith("queue:") -> if(!config.isNullOrBlank() && slot=="queue:"+config)
+        "В очереди на отправку" else "Прежняя очередь отключена. Файл не будет отправлен."
+    else -> "Нет подтверждения. Сохраните файл отдельно."
+}
+
 class MailPlan(val app:PilotApplication) {
     private val prefs=app.getSharedPreferences("schedule",Context.MODE_PRIVATE)
     private val jobs=app.getSystemService(JobScheduler::class.java)
@@ -70,6 +89,13 @@ class MailPlan(val app:PilotApplication) {
     val currentWeekExists get()=prefs.contains(name(weekOf(LocalDate.now())))
     val sender get()=prefs.getString(ACCOUNT,"").orEmpty()
     val summary get()=listOf(prefs.getString(STATUS,"Расписание выключено"),prefs.getString("created",""),prefs.getString("accepted","")).filterNot {it.isNullOrEmpty()}.joinToString("\n")
+    fun observe(listener:SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+    }
+    fun forget(listener:SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+    fun label(file:File)=mailLabel(prefs.getString(name(file.nameWithoutExtension),null),prefs.getString("config",null))
     private fun saveStatus(value:String) {prefs.edit().putString(STATUS,value).commit()}
     private fun name(week:String)="copy_"+week
     private fun requestSend() {
@@ -123,9 +149,11 @@ class MailPlan(val app:PilotApplication) {
         try {
             val config=prefs.getString("config",null) ?: return false
             if(!active || recipient.isBlank()) return false
+            val address=recipient
             val auth=AccountManager.get(app)
             val account=Account(sender,"com.google")
             val token=runCatching {auth.getAuthToken(account,SEND_SCOPE,null,false,null,null).result.getString(AccountManager.KEY_AUTHTOKEN)}.getOrNull()
+            if(!active || config!=prefs.getString("config",null)) return false
             if(token.isNullOrBlank()) {saveStatus("Нет доступа Gmail. Проверьте подключение аккаунта.");return false}
             for(file in files()) {
                 val week=file.nameWithoutExtension
@@ -134,7 +162,7 @@ class MailPlan(val app:PilotApplication) {
                 require(file.length() in 1L..MAX_FILE.toLong())
                 val bytes=file.readBytes()
                 FullBackup.open(bytes,unwrap(requireNotNull(prefs.getString(SECRET,null))))
-                val body=emailPayload(recipient,week,bytes)
+                val body=emailPayload(address,week,bytes)
                 if(!active || config!=prefs.getString("config",null)) return false
                 val http=URL("https://gmail.googleapis.com/gmail/v1/users/me/messages/send").openConnection() as HttpsURLConnection
                 try {
@@ -149,19 +177,25 @@ class MailPlan(val app:PilotApplication) {
                     http.connect()
                     if(!active || config!=prefs.getString("config",null)) return false
                     check(prefs.edit().putString(slot,"uncertain").putString(STATUS,"Результат не подтверждён. Перед повтором проверьте почту.").commit())
+                    currentCoroutineContext().ensureActive()
+                    if(!active || config!=prefs.getString("config",null)) return false
                     http.outputStream.use {it.write(body)}
-                    when(http.responseCode) {
-                        in 200..299->{
-                            val id=JSONObject(http.inputStream.use {it.bounded(65536)}.decodeToString()).getString("id")
-                            check(prefs.edit().putString(slot,"sent:"+id).putString("accepted","Gmail принял "+LocalDateTime.now().withNano(0)).putString(STATUS,"Принято сервером, доставка не проверена").commit())
-                        }
-                        429->{prefs.edit().putString(slot,"queue:"+config).commit();saveStatus("Ограничение Gmail, повтор позднее");return true}
-                        401,403->{prefs.edit().putString(slot,"denied").commit();saveStatus("Доступ Gmail отклонён. Файл сохранён.");return false}
-                        413->{prefs.edit().putString(slot,"tooLarge").commit();saveStatus("Слишком большое вложение. Файл сохранён.");return false}
-                        else->{saveStatus("Gmail не подтвердил отправку. Проверьте почту.");return false}
+                    val status=http.responseCode
+                    val id=if(status in 200..299) try {
+                        JSONObject(http.inputStream.use {it.bounded(65536)}.decodeToString()).opt("id") as? String
+                    } catch(_:org.json.JSONException) {null} else null
+                    val result=mailOutcome(status,id,config)
+                    val current=active && config==prefs.getString("config",null)
+                    val edit=prefs.edit().putString(slot,result)
+                    if(current) {
+                        if(result.startsWith("sent:")) edit.putString("accepted","Gmail принял "+LocalDateTime.now().withNano(0))
+                        edit.putString(STATUS,if(status==429) "Ограничение Gmail, повтор позднее" else mailLabel(result,config))
                     }
+                    check(edit.commit())
+                    if(status==401) runCatching {auth.invalidateAuthToken("com.google",token)}
+                    if(!current || !result.startsWith("sent:")) return current && result=="queue:"+config
                 } catch(_:java.io.IOException) {
-                    if(prefs.getString(slot,"")=="uncertain") return false
+                    if(!active || config!=prefs.getString("config",null) || prefs.getString(slot,"")=="uncertain") return false
                     saveStatus("Нет соединения. Ожидается повтор.")
                     return true
                 } finally {http.disconnect()}
