@@ -91,7 +91,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                         val bytes=read(uri)
                         if(operation=="restore") FullBackup.open(bytes,typed.trim()) else Exchange.read(bytes)
                     }
-                    val test=db.inspect(next)
+                    val test=db.inspectFile(context,next)
                     preview=test
                     typed=""
                     replace=false
@@ -145,8 +145,9 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         if(trial!=null) {
             Text("Срез "+trial.next.day+" · записей "+trial.next.size())
             Text("Кошельки "+trial.next.table("Wallet").rows.size+" · экземпляры "+trial.next.table("StockItem").rows.size)
+            key(trial) { ReviewImport(trial) }
             if(!trial.same) {
-                val safe=trial.original.sheets.filterNot {it.name in listOf("Measure","ItemType","Property")}.all {it.rows.isEmpty()} || previous?.sheets==trial.original.sheets
+                val safe=!trial.needsBackup || previous?.sheets==trial.original.sheets
                 if(!safe) Text("Сначала сохраните полную защищённую копию ниже. Повторно проверять выбранный файл не нужно.")
                 val scheduled=MailPlan(app).active
                 if(scheduled) {
@@ -167,7 +168,6 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                 },enabled=!scheduled && replace && safe && (form.result==null || form.approved)) {Text("Подтвердить замену")}
             }
             TextButton({preview=null;replace=false;status="";form.reset()}) {Text("Закрыть сверку")}
-            trial.differences.forEach {Text(it)}
         }
         HorizontalDivider()
         Text("Защищённая копия",style=MaterialTheme.typography.titleLarge)

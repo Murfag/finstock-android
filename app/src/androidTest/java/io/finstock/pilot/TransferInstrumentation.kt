@@ -167,7 +167,7 @@ class TransferInstrumentation : Instrumentation() {
                         val copy=FullBackup.seal(full,key)
                         val clean=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
                         try {
-                            val preview=clean.inspect(FullBackup.open(copy,key))
+                            val preview=clean.inspectFile(ctx,FullBackup.open(copy,key))
                             check(clean.journal().profile()==null)
                             clean.replace(preview)
                             check(clean.exportAll().sheets==full.sheets)

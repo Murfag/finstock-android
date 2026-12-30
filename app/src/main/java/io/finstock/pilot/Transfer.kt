@@ -1,6 +1,10 @@
 package io.finstock.pilot
 
+import android.content.Context
+import androidx.room.Room
 import androidx.room.withTransaction
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.sqlite.db.SupportSQLiteDatabase
 import java.time.LocalDate
 import javax.crypto.Cipher
@@ -13,7 +17,6 @@ data class Snapshot(val sheets:List<TableData>,val day:String=LocalDate.now().to
     fun size()=sheets.sumOf {it.rows.size}
     fun table(name:String)=sheets.single {it.name==name}
 }
-data class TransferPreview(val original:Snapshot,val next:Snapshot,val same:Boolean,val differences:List<String>)
 class ImportIssue(val detail:String):IllegalArgumentException(detail)
 private fun checkImport(ok:Boolean,message:String) {if(!ok) throw ImportIssue(message)}
 
@@ -103,7 +106,7 @@ private fun applyState(sql:SupportSQLiteDatabase,s:Snapshot) {
             sheet.rows.forEachIndexed {index,line->
                 val location=t.name+" · строка "+(index+2)
                 checkImport(line.size==t.columns.size,location)
-                checkImport(keys.add(t.keys.map {line[it]}),location+" · повторный ключ")
+                checkImport(keys.add(t.keys.map {line[it]}),location+" · "+t.keys.joinToString { t.columns[it] }+" · повторный ключ")
                 st.clearBindings()
                 for((j,col) in t.columns.withIndex()) {
                     val raw=line[j]
@@ -113,6 +116,7 @@ private fun applyState(sql:SupportSQLiteDatabase,s:Snapshot) {
                         st.bindNull(j+1)
                     } else if(col in t.integers) {
                         val n=raw.toLongOrNull() ?: throw ImportIssue(at+" · требуется целое число")
+                        checkImport(n.toString()==raw,at+" · целое число без лишних знаков и начальных нулей")
                         if(col in booleanColumns[t.name].orEmpty()) checkImport(n in 0L..1L,at+" · ожидается 0 или 1")
                         if(t.name=="Movement" && col=="amount") checkImport(n in -99999999999999L..99999999999999L,at+" · сумма вне диапазона")
                         st.bindLong(j+1,n)
@@ -126,7 +130,16 @@ private fun applyState(sql:SupportSQLiteDatabase,s:Snapshot) {
         }
     }
     sql.query("PRAGMA foreign_key_check").use { c->
-        if(c.moveToFirst()) throw ImportIssue(c.getString(0)+" · строка "+(c.getLong(1)+1)+" · ссылка на "+c.getString(2))
+        if(c.moveToFirst()) {
+            val table = schema.single { it.name == c.getString(0) }
+            val key = c.getInt(3)
+            val columns = mutableListOf<String>()
+            sql.query("PRAGMA foreign_key_list(`"+table.name+"`)").use { refs ->
+                while(refs.moveToNext()) if(refs.getInt(0)==key) columns.add(refs.getString(3))
+            }
+            throw ImportIssue(table.name+" · строка "+(c.getLong(1)+1)+" · "+columns.joinToString()+
+                " · нет связанной записи на листе "+c.getString(2))
+        }
     }
 }
 // The import inserts rows in workbook order. Room reads movements by date, so
@@ -329,36 +342,26 @@ private suspend fun PilotDb.verifyState() {
     verifyBankAndTax(tax)
 }
 
+// Read the live profile once. Validation writes go only to a disposable database.
+// replace() still rechecks the full original snapshot inside its write transaction.
+suspend fun PilotDb.inspectFile(context:Context,next:Snapshot):TransferPreview = withContext(Dispatchers.IO) {
+    val original=exportAll()
+    val sandbox=Room.inMemoryDatabaseBuilder(context.applicationContext,PilotDb::class.java).build()
+    try { sandbox.inspect(next,original) } finally { sandbox.close() }
+}
+
 private class Rollback(val preview:TransferPreview):RuntimeException()
-suspend fun PilotDb.inspect(next:Snapshot):TransferPreview {
+suspend fun PilotDb.inspect(next:Snapshot,base:Snapshot?=null):TransferPreview {
     try {
         withTransaction {
             val sql=openHelper.writableDatabase
-            val original=readState(sql)
-            val delta=mutableListOf<String>()
-            for((shape,old) in shapes(sql).zip(original.sheets)) {
-                val incoming=next.sheets.singleOrNull {it.name==old.name} ?: throw ImportIssue("Нет листа "+old.name)
-                checkImport(shape.columns==incoming.columns,old.name+" · заголовок")
-                fun key(r:List<String?>)=shape.keys.map {r.getOrNull(it)}
-                val previous=old.rows.associateBy(::key)
-                val conflicts=incoming.rows.count {r->key(r) in previous && previous[key(r)]!=r}
-                if(old.rows!=incoming.rows) delta.add(old.name+" · "+old.rows.size+" → "+incoming.rows.size+" · конфликтов "+conflicts)
-                if(conflicts>0) {
-                    var shown=0
-                    for((i,row) in incoming.rows.withIndex()) {
-                        val before=previous[key(row)] ?: continue
-                        if(row==before) continue
-                        if(++shown>5) {delta.add("Ещё различий · "+(conflicts-5));break}
-                        val changed=shape.columns.indices.filter {before[it]!=row.getOrNull(it)}
-                        delta.add("Строка "+(i+2)+" · "+changed.joinToString {col->
-                            shape.columns[col]+" "+(before[col]?.take(35) ?: "∅")+" → "+(row.getOrNull(col)?.take(35) ?: "∅")
-                        })
-                    }
-                }
-            }
+            val original=base ?: readState(sql)
             applyState(sql,next)
             verifyState()
-            throw Rollback(TransferPreview(original,next,original.sheets==next.sheets,delta))
+            val tables=shapes(sql).mapIndexed { i,shape ->
+                TableReview(original.sheets[i],next.sheets[i],shape.keys)
+            }
+            throw Rollback(TransferPreview(original,next,tables))
         }
     } catch(r:Rollback) {return r.preview}
 }

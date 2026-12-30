@@ -111,8 +111,8 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
             sandbox.sourceDao().store(rows)
             rows
         }
-        val preview=inspect(sandbox.exportAll())
-        if(preview.original.sheets!=current.sheets) throw ImportIssue("Данные изменились во время сверки")
+        val preview=sandbox.inspect(sandbox.exportAll(),current)
+        if(exportAll().sheets!=current.sheets) throw ImportIssue("Данные изменились во время сверки")
         return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+sandbox.controlTotals())
     } finally {sandbox.close()}
 }

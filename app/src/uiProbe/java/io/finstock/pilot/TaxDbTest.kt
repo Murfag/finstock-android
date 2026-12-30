@@ -54,6 +54,43 @@ class TaxDbTest {
         } finally {db.close();target.close()}
     }
 
+    @Test fun splitPaymentSeparatesProfilesAndKeepsOverpaymentOutOfOtherDebts()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        val db=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
+        val restored=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0].copy(opening=2000000L))
+            val tax=TaxBook(db)
+            val a=TaxBill("a",1,true,regimes[0],"Первое","2026-01-01","2026-03-31","2026-04-15",
+                "Тест",1200000L,source="Пример",confirmed=true)
+            val patent=a.copy(id="p",name="Второе",regime=regimes[1],amount=300000L,due="2026-05-01")
+            val local=a.copy(id="l",business=false,regime=regimes[3],name="Личное",amount=49000L,confirmed=false)
+            for(b in listOf(a,patent,local)) tax.record(b,emptyList())
+            tax.record(a.copy(version=2,adjustment=1150000L,reason="Сверка"),emptyList())
+            val first=SettlementInput("","2026-04-01",850000L,"card")
+            tax.pay(first,mapOf("a" to 500000L,"p" to 350000L))
+            val state=db.taxes()
+            check(state.cash.size==1 && state.book.balances.getValue("card")==1150000L)
+            val before=state.calendar("2026-04-15",true,"")
+            check(before.balance.toLong()==650000L && before.overpaid.toLong()==50000L)
+            check(before.overdue.signum()==0 && before.next=="2026-04-15")
+            check(state.calendar("2026-04-16",true,"2026-04").overdue.toLong()==650000L)
+            check(state.calendar("2026-04-16",false,"").balance.toLong()==49000L)
+            check(state.calendar("2026-04-16",null,"").unverified==1)
+            val summary=db.analytics().report(a.start,a.end,methods.first())
+            check(summary.before==0L && summary.net==-1450000L)
+            tax.pay(first.copy(day="2026-04-16",amount=650000L),mapOf("a" to 650000L))
+            val snapshot=Exchange.read(Exchange.write(db.exportAll()))
+            restored.replace(restored.inspectFile(ctx,snapshot))
+            val loaded=restored.taxes()
+            val after=loaded.calendar("2026-04-17",true,"")
+            check(after.balance.signum()==0 && after.next==null && after.overpaid.toLong()==50000L)
+            check(loaded.book.balances.getValue("card")==500000L)
+            check(restored.analytics().report(a.start,"2026-04-30",methods.first()).net==-1450000L)
+            check(taxBalanceLabel(0L)=="Оплачено")
+        } finally {db.close();restored.close()}
+    }
+
     @Test fun taxesAreNotDoubleExpenses()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {

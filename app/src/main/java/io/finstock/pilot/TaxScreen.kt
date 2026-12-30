@@ -157,7 +157,7 @@ private fun TaxPay(state:Taxes,h:TaxBill,save:(SettlementInput,Map<String,Long>)
     var existing by remember {mutableStateOf<Posted?>(null)}
     var wallet by remember {mutableStateOf(accounts.first())}
     var day by remember {mutableStateOf(todayLabel())}
-    var parts by remember {mutableStateOf(mapOf(h.id to display(state.due(h).coerceAtLeast(0))))}
+    var parts by remember {mutableStateOf(mapOf(h.id to state.due(h).takeIf {it>0}?.let(::display).orEmpty()))}
     var error by remember {mutableStateOf(false)}
     Choice("Платёж",existing,listOf(null)+cash,{it?.let {r->dateLabel(r.revision.day)+" · "+r.revision.label+" · "+display(-r.amount)} ?: "Новый"}) {existing=it}
     if(existing==null) {
@@ -166,14 +166,30 @@ private fun TaxPay(state:Taxes,h:TaxBill,save:(SettlementInput,Map<String,Long>)
     }
     for(x in state.latest.filter {it.business==h.business}) {
         Field(parts[x.id].orEmpty(),x.name+" · к "+dateLabel(x.due)) {parts=parts+(x.id to it)}
+        val input=parts[x.id].orEmpty()
+        val left=state.due(x)
+        val amount=if(input.isBlank()) 0L else runCatching {minor(input)}.getOrNull()
+        if(amount!=null && amount>=0L) {
+            val after=runCatching {Math.subtractExact(left,amount)}.getOrNull()
+            if(after!=null) Text("После платежа · "+taxBalanceLabel(after))
+        }
     }
+    val split=runCatching {
+        val values=parts.filterValues {it.isNotBlank()}.mapValues {minor(it.value)}
+        require(values.isNotEmpty() && values.values.all {it>0L})
+        values to values.values.fold(0L,Math::addExact)
+    }.getOrNull()
+    if(split!=null) Text("Распределено · "+rubles(split.second))
+    val difference=existing?.let { -it.amount-(split?.second ?: 0L) }
+    if(difference!=null && difference!=0L)
+        Text((if(difference>0L) "Осталось распределить " else "Превышение суммы расхода ")+rubles(kotlin.math.abs(difference)))
     Button({
         try {
-            val p=parts.filterValues {it.isNotBlank()}.mapValues {minor(it.value)}
+            val (p,total)=requireNotNull(split)
             val tx=existing
-            save(SettlementInput("Налог",tx?.revision?.day ?: parseDate(day),p.values.fold(0L,Math::addExact),tx?.wallet ?: wallet.id,tx?.revision?.document),p)
+            save(SettlementInput("Налог",tx?.revision?.day ?: parseDate(day),total,tx?.wallet ?: wallet.id,tx?.revision?.document),p)
         } catch(_:Exception){error=true}
-    }) {Text("Подтвердить оплату")}
+    },enabled=split!=null && (difference==null || difference==0L)) {Text("Подтвердить оплату")}
     if(error) Text("Проверьте дату и распределение сумм")
 }
 
@@ -185,6 +201,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
     var page by remember {mutableStateOf("list")}
     var editing by remember {mutableStateOf<TaxScope?>(null)}
     var owner by remember {mutableStateOf("Все")}
+    var month by remember {mutableStateOf("")}
     var error by remember {mutableStateOf("")}
     var busy by remember {mutableStateOf(false)}
     val book=remember {TaxBook(db)}
@@ -222,6 +239,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                     Text(h.regime+" · "+h.direction)
                     Text(dateLabel(h.start)+" — "+dateLabel(h.end)+" · срок "+dateLabel(h.due))
                     Text("Начислено "+display(h.total)+" ₽ · оплачено "+display(s.paid(h.id))+" ₽")
+                    Text(taxBalanceLabel(s.due(h)))
                     if(s.changedScope(h)) Text("Направление изменилось. Проверьте привязку в новой версии начисления.")
                     if(s.stale(h)) Text("Проверьте исходные данные и сумму перед подтверждением.")
                     val totals=s.summary(h)
@@ -238,7 +256,14 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                     }
                     Button({page="pay"}) {Text("Оплатить или привязать расход")}
                     OutlinedButton({page="edit"}) {Text("Уточнить начисление")}
-                    for(p in s.payments.filter {it.bill==h.id}) Text(dateLabel(s.cash.getValue(p.document).revision.day)+" · "+display(p.amount)+" ₽")
+                    val paid=s.payments.filter {it.bill==h.id}.sortedByDescending {s.cash.getValue(it.document).revision.day}
+                    if(paid.isNotEmpty()) Text("Платежи по обязательству",style=MaterialTheme.typography.titleMedium)
+                    for(p in paid) {
+                        val tx=s.cash.getValue(p.document)
+                        val account=s.book.wallets.single {it.id==tx.wallet}
+                        Text(dateLabel(tx.revision.day)+" · "+account.name+" · "+rubles(p.amount))
+                        if(-tx.amount!=p.amount) Text("Из общего платежа "+rubles(-tx.amount))
+                    }
                     for(x in s.history.filter {it.id==h.id}) {
                         HorizontalDivider()
                         Text("Версия "+x.version+" · "+dateLabel(x.changed)+" · "+x.rule)
@@ -264,8 +289,23 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                         TextButton({editing=x;page="scope"}) {Text(x.caption()+if(x.active) "" else " · архив")}
                     }
                     Text("Календарь по введённым срокам",style=MaterialTheme.typography.titleMedium)
-                    for((period,bills) in s.deadlines(java.time.LocalDate.now().toString())) {
-                        val visible=bills.filter {matches(it.business)}
+                    val today=LocalDate.now().toString()
+                    val months=s.latest.map {it.due.take(7)}.distinct()
+                    val chosen=month.takeIf {it in months}.orEmpty()
+                    Choice("Месяц срока",chosen,listOf("")+months,{it.ifEmpty {"Все месяцы"}}) {month=it}
+                    val business=when(owner) {"ИП"->true;"Личное"->false;else->null}
+                    val calendar=remember(s,owner,chosen,today) {s.calendar(today,business,chosen)}
+                    if(calendar.rows.isEmpty()) Text("За выбранный период обязательств нет")
+                    else {
+                        Text("Осталось оплатить · "+calendar.balance.calendarMoney())
+                        if(calendar.overdue.signum()>0) Text("Из них просрочено · "+calendar.overdue.calendarMoney())
+                        if(calendar.overpaid.signum()>0) Text("Переплаты отдельно · "+calendar.overpaid.calendarMoney())
+                        calendar.next?.let {Text("Ближайший срок · "+dateLabel(it))}
+                        if(calendar.unverified>0) Text("Требуют сверки · "+calendar.unverified)
+                    }
+                    val ids=remember(calendar) {calendar.rows.map {it.id}.toSet()}
+                    for((period,bills) in s.deadlines(today)) {
+                        val visible=bills.filter {it.id in ids}
                         if(visible.isEmpty()) continue
                         HorizontalDivider()
                         Text(period,style=MaterialTheme.typography.titleMedium)
@@ -273,7 +313,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                             val due=s.due(x)
                             TextButton({selected=x.id;page="detail"}) {
                                 Text(dateLabel(x.due)+" · "+(if(x.business) "ИП" else "Личное")+" · "+x.name+" · "+
-                                    (if(due<0) "переплата " else "долг ")+display(kotlin.math.abs(due))+" ₽")
+                                    taxBalanceLabel(due))
                             }
                             if(s.stale(x) || !x.confirmed) Text("Требуется сверка")
                         }

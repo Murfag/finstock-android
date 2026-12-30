@@ -231,6 +231,51 @@ class TransferDbTest {
         }
     }
 
+    @Test fun isolatedPreviewNeverRewritesTheActiveProfile()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build().withDatabase { db->
+            val journal=db.journal()
+            journal.setup(Profile(),Wallet("one","Один","RUB",100000L,"2026-01-01"),Wallet("two","Два","RUB",0,"2026-01-01"))
+            val incoming=db.exportAll()
+            journal.changeWallet("two","Второй",false)
+            val snapshot=db.exportAll()
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER rejectDelete BEFORE DELETE ON Wallet BEGIN SELECT RAISE(ABORT,'Active wallet'); END")
+            val view=db.inspectFile(ctx,incoming)
+            check(view.changes==1 && view.additions==0 && view.deletions==0 && view.needsBackup)
+            check(view.matched==snapshot.size()-1)
+            val damaged=incoming.copy(sheets=incoming.sheets.map { t->
+                if(t.name!="Wallet") t else t.copy(rows=t.rows.map { row->
+                    row.toMutableList().apply { set(t.columns.indexOf("profile"),"97") }
+                })
+            })
+            val error=runCatching {db.inspectFile(ctx,damaged)}.exceptionOrNull()
+            check(error is ImportIssue && "Wallet · строка" in error.detail && "profile" in error.detail)
+            check(snapshot==db.exportAll())
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER rejectDelete")
+            journal.changeWallet("two","Уточнено",false)
+            check(runCatching {db.replace(view)}.exceptionOrNull() is ImportIssue)
+        }
+    }
+
+    @Test fun previewReportsAllChangesAndDistinguishesLiteralTextFromNull() {
+        val headers=listOf("key","version","value")
+        val prefix="Заметка ".repeat(18)
+        val old=TableData("Sample",headers,(1..14).map { listOf("a",it.toString(),prefix+"раньше") })
+        val new=old.copy(rows=old.rows.take(13).reversed().mapIndexed {i,r->
+            if(i==0) r else r.take(2)+listOf(prefix+"теперь")
+        } + listOf(listOf("b","1","")))
+        val table=TableReview(old,new,listOf(0,1))
+        val preview=TransferPreview(Snapshot(listOf(old)),Snapshot(listOf(new)),listOf(table))
+        check(preview.changes==12 && preview.additions==1 && preview.deletions==1 && preview.matched==1)
+        check(table.orderChanged && table.previousRow(12)==0 && table.removed.single()==13)
+        check(table.fields(table.changed.last(),false).single().endsWith("теперь»"))
+        check(table.fields(table.added.single(),false).last().endsWith("Пустая строка"))
+        check(listOf(null,"","∅","Нет значения","Пустая строка").map(::reviewText).distinct().size==5)
+        val reordered=TableReview(old,old.copy(rows=old.rows.reversed()),listOf(0,1))
+        check(reordered.matched==14 && reordered.different && reordered.changed.isEmpty())
+    }
+
     @Test fun brokenTransferAndCrossSheetConflicts()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val journal=db.journal()
@@ -255,7 +300,8 @@ class TransferDbTest {
                 check(original==db.exportAll())
             }
             journal.changeWallet("two","Второй",false)
-            check(db.inspect(original).differences.any {"Второй → Два" in it})
+            val change=db.inspect(original).reviews.single {it.name=="Wallet"}
+            check(change.fields(change.changed.single(),false).any {"«Второй» → «Два»" in it})
         }
     }
     @Test fun streamedWorksheetsRejectBrokenUtf8AndDeclarationsAcrossBufferBoundaries() {
