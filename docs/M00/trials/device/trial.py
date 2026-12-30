@@ -21,8 +21,12 @@ def launch(label):
             ui.shell("settings", "get", "global", "airplane_mode_on") != "1"):
         raise RuntimeError("Only a clean offline test emulator is allowed")
     ui.shell("am", "force-stop", ui.PKG)
-    ui.shell("am", "start", "-W", "-n", ui.PKG+"/"+activity)
-    time.sleep(3)
+    # On MMEX the launcher hands off to the tutorial. Waiting on the launcher
+    # itself can time out even after its replacement has appeared.
+    ui.shell("am", "start", "-n", ui.PKG+"/"+activity)
+    time.sleep(6)
+    print("Foreground", [line[:180] for line in ui.shell("dumpsys", "window").splitlines()
+                         if "mCurrentFocus" in line], flush=True)
     return ui.snapshot(label)
 
 
@@ -71,13 +75,25 @@ def inventory(nodes):
 
 def finance(nodes):
     # Stop on anything requiring consent, storage permissions or remote accounts.
-    for i in range(7):
+    for i in range(8):
+        if project == "mmex":
+            create = next((p for p in nodes if p["id"] == "createDatabaseButton"), None)
+            if create:
+                nodes = ui.tap(create, "create-database")
+                if ui.find(nodes,"Downloads") and ui.find(nodes,"Save") and not ui.find(nodes,".*replace.*"):
+                    nodes = ui.action(nodes, "Save", "create-local-file")
+                    time.sleep(3)
+                    ui.snapshot("database-landing")
+                break
         button = ui.find(nodes, "Skip|Get started|Start fresh|Start from scratch|Next|Continue|"
                                "Create new database|New database|Create a new database|Done|Finish|"
                                "Start with an empty database|Create my first account|Create account")
         if not button or not button["enabled"]:
             break
+        previous = [p["label"] for p in nodes]
         nodes = ui.tap(button, "intro-"+str(i))
+        if previous == [p["label"] for p in nodes]:
+            break
     launch("reopen")
 
 

@@ -11,7 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [inventra, mmex, myexpenses]
+        # Full comparison on manual runs. Use a focused push for a single retry.
+        project: ${{ fromJSON(contains(github.event.head_commit.message, '[mmex-only]') && '["mmex"]' || '["inventra","mmex","myexpenses"]') }}
     env:
       PROJECT: ${{ matrix.project }}
     runs-on: ubuntu-latest
