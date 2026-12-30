@@ -13,6 +13,55 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class WorkshopDbTest {
+    @Test fun stageReviewCorrectsCostAndDatesButCannotRewriteDownstreamStock()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val cat=db.catalogDao()
+            cat.seed()
+            val stock=db.stockDao()
+            val dao=db.workshopDao()
+            stock.savePlace(Place("s","Цех"))
+            for((name,unit) in listOf("roll" to "м","product" to "шт")) {
+                cat.saveTemplate(Template(ItemType(name,1,name,unit),emptyList()))
+                cat.createVariant(Variant(name,name,1,name,"",unit),emptyMap())
+            }
+            val day="2026-03-01"
+            val raw=stock.receive("in","roll","s",day,"",START_STOCK,listOf(Intake("270",300000L))).single()
+            val rules=listOf(Rule(role=STAGE,name="Создать"),
+                Rule(role=INPUT,name="Материал",variant="roll",unit="м",formula="0.5"),
+                Rule(role=OUTPUT,name="Продукт",variant="product",unit="шт",formula="1"))
+            suspend fun state()=stock.snapshot(cat.catalog())
+            db.recipeDao().save(ProcessPlan(Recipe("p",0,"Процесс"),rules),state(),"s","500",false)
+            val batch=Production("b","p",1,"500","s","s")
+            val work=Workshop(db)
+            work.start(batch)
+            work.finish(batch,Completion("cut","b",1,day),listOf(Usage("cut",raw,"270")),
+                listOf(OutputPart("product","500","0.48","0.02")))
+            val out=dao.output("cut").single().item
+            suspend fun review(input:String,output:String,date:String="2026-03-02")=
+                reviewStage(state(),dao.data(),dao.finished().single(),dao.used("cut"),
+                    StageChange(date,mapOf(raw to input,out to output),"",false,"Повторный замер"))
+            check(runCatching {review("230","480")}.exceptionOrNull() is StageIssue)
+            check(runCatching {review("280","480")}.exceptionOrNull() is StageIssue)
+            check(runCatching {review("250","480","2026-02-28")}.exceptionOrNull() is StageIssue)
+            val candidate=review("250","480")
+            check(candidate.revised.loss=="10" && candidate.items.single().cost==277778L)
+            check(state().active().single().quantity.label()=="500")
+            db.applyStageReview(candidate)
+            val saved=db.exportAll()
+            check(state().on(day).single().quantity.label()=="270")
+            check(state().active().associate {it.item.id to it.remainingCost}==mapOf(raw to 22222L,out to 277778L))
+            check(dao.finished().single().note.contains("Повторный замер"))
+            check(db.inspect(Exchange.read(Exchange.write(saved))).same)
+            check(runCatching {db.applyStageReview(candidate)}.exceptionOrNull() is StageIssue)
+            check(db.exportAll().sheets==saved.sheets)
+            val stale=review("255","490")
+            stock.issue("dispatch","s","2026-03-03",SHIP,mapOf(out to "100"))
+            val shipped=db.exportAll()
+            check(runCatching {db.applyStageReview(stale)}.exceptionOrNull() is StageIssue)
+            check(db.exportAll().sheets==shipped.sheets)
+        }
+    }
+
     @Test fun estimateMixedRollsByWeightAndKeepAllowanceSeparate() {
         val target=Target("b",0,1,INPUT,"v","270","м","15","кг")
         fun roll(id:String,kg:String,m:String,left:String=kg,variant:String="v")=OnHand(

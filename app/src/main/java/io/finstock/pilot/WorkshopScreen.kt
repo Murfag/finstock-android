@@ -176,7 +176,7 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
         scope.launch {
             try {action();reload();page="view";error=""}
             catch(e:Exception) {
-                error=if(e.message=="Проверьте отрез, выход и остаток") e.message.orEmpty()
+                error=if(e is StageIssue || e.message=="Проверьте отрез, выход и остаток") e.message.orEmpty()
                 else "Проверьте дату, расход по каждому материалу, остатки, выход и суммы. При полной потере укажите причину."
             } finally {busy=false}
         }
@@ -199,6 +199,10 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
             fun title(x:Production)=recipes.find {it.version==x.version && it.id==x.recipe}?.name.orEmpty()+
                 " · "+x.qty+" · "+x.id.take(6)
             if(page=="time") TimeForm(b?.ref().orEmpty(),d.times) {write {dao.record(it)}}
+            else if(page=="correct" && b!=null) {
+                val last=d.stages.last {it.batch==b.id}
+                StageEditor(dao,s,d,last) {review->write {db.applyStageReview(review)}}
+            }
             else if(page=="complete" && b!=null) CompletionForm(b,targets,s) {c,inputs,parts->
                 write {Workshop(db).finish(b,c,inputs,parts)}
             } else if(b==null) {
@@ -228,6 +232,9 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
                 Button({page="time"}) {Text("Записать время")}
                 val minutes=d.minutesByItem(s)
                 val history=d.stages.filter {it.batch==b.id}
+                if(history.isNotEmpty()) OutlinedButton({page="correct"},enabled=!busy) {
+                    Text("Исправить последний проведённый этап")
+                }
                 for(c in history) {
                     HorizontalDivider()
                     Text(dateLabel(c.day)+" · Этап "+c.stage+" · "+c.note,style=MaterialTheme.typography.titleMedium)
@@ -259,5 +266,61 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
             if(busy) LinearProgressIndicator()
             if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
         }
+    }
+}
+
+@Composable
+private fun StageEditor(dao:WorkshopDao,s:Stock,d:ShopData,c:Completion,submit:(StageReview)->Unit) {
+    val inputs by produceState<List<Usage>?>(null,c) {value=dao.used(c.id)}
+    val used=inputs ?: return
+    val outputs=d.outputs.filter {it.action==c.id}
+    val items=remember(s) {s.items.associateBy {it.id}}
+    val main=d.plans.first {it.batch==c.batch && it.stage==c.stage && it.role==INPUT}
+    var day by remember(c) {mutableStateOf(dateLabel(c.day))}
+    var span by remember(c) {mutableStateOf(c.span)}
+    var estimated by remember(c) {mutableStateOf(c.estimated)}
+    var basis by remember(c) {mutableStateOf(outputs.filter {it.length.isBlank()}.associate {it.item to it.weight})}
+    var reason by remember(c) {mutableStateOf("")}
+    var reviewed by remember(c) {mutableStateOf<StageReview?>(null)}
+    var error by remember(c) {mutableStateOf("")}
+    var quantities by remember(c) {mutableStateOf(used.associate {it.item to it.quantity}+
+        outputs.associate {it.item to items.getValue(it.item).initial})}
+    Text("Исправление этапа "+c.stage,style=MaterialTheme.typography.titleLarge)
+    Text("Сохраняются состав, параметры, распределение времени и прямые затраты. Отдельные записи рабочего времени не переносятся.")
+    Field(day,"Дата расхода и выпуска") {day=it;reviewed=null}
+    for((id,q) in quantities) {
+        val x=items.getValue(id)
+        val v=s.catalog.variants.single {it.id==x.variant}
+        val label=if(used.any {it.item==id}) "Расход" else "Выпуск"
+        Field(q,label+" · "+v.name+" · "+id.take(8)+" · "+s.catalog.typeOf(v).unit) {
+            if(x.variant==main.variant && used.any {row->row.item==id} && main.baseUnit!="м" && quantities[id]!=it) {
+                span=""
+                estimated=false
+            }
+            quantities=quantities+(id to it)
+            reviewed=null
+        }
+    }
+    if(basis.size>1) for((id,weight) in basis) {
+        Field(weight,"База распределения · "+id.take(8)) {basis=basis+(id to it);reviewed=null}
+    }
+    if(main.baseUnit!="м" && outputs.any {it.length.isNotBlank()}) {
+        Field(span,"Подтвердите новый расход, м") {span=it;reviewed=null}
+        ToggleLabel("Метраж оценочный",estimated) {estimated=it;reviewed=null}
+        Text("При изменении веса проверьте длину заново. Без метража потери останутся неизвестными.")
+    }
+    Field(reason,"Причина исправления") {reason=it;reviewed=null}
+    OutlinedButton({
+        reviewed=null
+        try {
+            reviewed=reviewStage(s,d,c,used,StageChange(parseDate(day),quantities,span,estimated,reason,if(basis.size>1) basis else emptyMap()))
+            error=""
+        } catch(e:StageIssue) {error=e.message.orEmpty()}
+          catch(_:Exception) {error="Проверьте дату и точность количества"}
+    }) {Text("Проверить изменения")}
+    if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+    reviewed?.let {r->
+        for(line in r.effects) Text(line)
+        Button({reviewed=null;submit(r)}) {Text("Подтвердить исправление")}
     }
 }

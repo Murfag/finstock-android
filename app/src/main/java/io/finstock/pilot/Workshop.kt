@@ -86,6 +86,11 @@ abstract class WorkshopDao {
     @Insert abstract suspend fun complete(stage:Completion)
     @Insert abstract suspend fun inputs(rows:List<Usage>)
     @Insert abstract suspend fun products(rows:List<YieldRow>)
+    @Update abstract suspend fun reviseInputs(rows:List<Usage>)
+    @Update abstract suspend fun reviseOutputs(rows:List<YieldRow>)
+    @Update abstract suspend fun reviseMovements(rows:List<StockMove>)
+    @Update abstract suspend fun reviseItems(rows:List<StockItem>)
+    @Update abstract suspend fun reviseCompletion(stage:Completion)
     @Upsert abstract suspend fun rate(goal:HourGoal)
     @Insert protected abstract suspend fun addTime(log:WorkLog)
     @Transaction open suspend fun record(log:WorkLog) {

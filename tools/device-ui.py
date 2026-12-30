@@ -89,6 +89,47 @@ def start():
         print("System launcher retained focus. Bringing the same task to the front.")
 
 
+def reveal(label):
+    """Use a real finger gesture within the currently visible scroll viewport."""
+    for attempt in range(10):
+        nodes = screen()
+        panels = [list(map(int, re.findall(r"-?\d+", n["bounds"]))) for n in nodes
+                  if n.get("scrollable") == "true"]
+        if not panels:
+            time.sleep(.5)
+            continue
+        x, y, right, bottom = max(panels, key=lambda a: (a[2]-a[0])*(a[3]-a[1]))
+        match = next((n for n in nodes if n["text"] == label), None)
+        if match:
+            a, b, c, d = map(int, re.findall(r"-?\d+", match["bounds"]))
+            if c > a and d > b and y <= b < d <= bottom-8:
+                return match, attempt
+        center = str((x+right)//2)
+        height = bottom-y
+        adb("shell", "input", "swipe", center, str(y+height*7//10),
+            center, str(y+height*4//10), "650")
+        time.sleep(.45)
+    raise RuntimeError("Scrolling did not expose " + label)
+
+
+def report_gesture():
+    tap(text("Настройки"))
+    text("Склад")
+    tap(reveal("Отчёты")[0])
+    tap(text("Раздел · Бизнес"))
+    tap(text("Деньги"))
+    text("Раздел · Деньги")
+    label = "Движения · Карта · -125,50 ₽"
+    movement, count = reveal(label)
+    tap(movement)
+    text("Расшифровка · -125,50 ₽")
+    tap(text("Назад"))
+    text(label)
+    adb("shell", "input", "keyevent", "BACK")
+    text("9874,50 ₽")
+    print("PASS API 34: cash report, drill-down, restored position, journal balance, scroll steps", count)
+
+
 def main():
     if (os.getenv("GITHUB_ACTIONS") != "true" or adb("shell", "getprop", "ro.kernel.qemu") != "1"
             or adb("shell", "getprop", "ro.build.version.sdk") != "34"):
@@ -129,6 +170,7 @@ def main():
         text("9874,50 ₽")
         text("Test")
         text("-125,50 ₽")
+        report_gesture()
         tap(text("Отменить"))
         tap(text("Удалить"))
         text("10000,00 ₽")
