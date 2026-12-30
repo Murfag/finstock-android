@@ -21,6 +21,7 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
     var year by remember {mutableStateOf(LocalDate.now().year.toString())}
     var client by remember {mutableStateOf("")}
     var edit by remember {mutableStateOf<Party?>(null)}
+    var picks by remember {mutableStateOf(emptyList<PickedUnit>())}
     var deal by remember {mutableStateOf("")}
     var order by remember {mutableStateOf("")}
     var busy by remember {mutableStateOf(false)}
@@ -57,7 +58,7 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
             "client"->{client="";go("list")}
             "party"->go(if(client.isBlank()) "list" else "client")
             "goods"->go(if(order.isBlank()) "client" else "order")
-            "deal"->{deal="";go(if(order.isBlank()) "client" else "order")}
+            "deal"->{picks=emptyList();deal="";go(if(order.isBlank()) "client" else "order")}
             "order"->{order="";go("client")}
             "delivery","time","receipt","notice","freight"->go(if(deal.isBlank()) "client" else "deal")
             else->{deal="";go("client")}
@@ -105,8 +106,13 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                 }
                 "notice"->ReminderForm(deal,s.data.notices.find {it.deal==deal}) {n->write("deal") {sales.setNotice(n)}}
                 "freight"->FreightForm(s,requireNotNull(d)) {input->write("deal") {sales.payFreight(deal,input)}}
-                "goods","ordering"->GoodsForm(s,client,order,page=="ordering") {h,doc,parts->
-                    if(h==null) create(requireNotNull(doc),parts) else write("order") {
+                "goods","ordering"->GoodsForm(s,client,order,page=="ordering") {h,doc,parts,selected->
+                    if(h==null) write("deal") {
+                        val sale=requireNotNull(doc)
+                        sales.create(sale,parts)
+                        deal=sale.id
+                        picks=selected
+                    } else write("order") {
                         sales.order(h,parts.map {Ordered(h.id,it.variant,it.quantity,it.price,it.unit)});order=h.id
                     }
                 }
@@ -147,7 +153,10 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                 "receipt"->ReceiptForm(s,client,deal) {input,doc,parts->write(if(deal.isBlank()) "client" else "deal") {
                     if(input!=null) sales.receipt(client,input,parts) else sales.assign(requireNotNull(doc),parts)
                 }}
-                "delivery"->DeliveryForm(s,requireNotNull(d)) {row,used,partial->write("deal") {sales.deliver(row,used,partial)}}
+                "delivery"->DeliveryForm(s,requireNotNull(d),picks) {row,used,partial->write("deal") {
+                    sales.deliver(row,used,partial)
+                    picks=picks.filterNot {it.id in used}
+                }}
                 "time"->TimeForm(deal,s.shop.times) {write("deal") {db.workshopDao().record(it)}}
                 "client"->if(c!=null) {
                     Text(listOf(c.organization,c.phone,c.address,c.city,c.source,c.channel,c.note).filter {it.isNotBlank()}.joinToString(" · "))

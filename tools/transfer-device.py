@@ -56,6 +56,15 @@ def reboot_test():
     if action not in adb("shell", "dumpsys", "alarm"):
         raise RuntimeError("Future reminder not registered before reboot")
     adb("shell", "pm", "revoke", package, "android.permission.POST_NOTIFICATIONS")
+    # Do not race asynchronous permission persistence with shutdown.
+    permission = "android.permission.POST_NOTIFICATIONS: granted=false"
+    for _ in range(12):
+        if permission in adb("shell", "dumpsys", "package", package):
+            break
+        time.sleep(0.5)
+    else:
+        raise RuntimeError("Notification permission did not change before reboot")
+    adb("shell", "sync")
     boot_id = adb("shell", "cat", "/proc/sys/kernel/random/boot_id")
     adb("reboot")
     time.sleep(5)
@@ -78,7 +87,10 @@ def reboot_test():
     runner = package + ".test/" + package + ".TransferInstrumentation"
     result = adb("shell", "am", "instrument", "-w", "-e", "mode", "denied", runner, timeout=70)
     if "result=PASS-TRANSFER" not in result:
-        raise RuntimeError("Reminder journal or permission incorrect after reboot")
+        phases = ("journal", "permission", "future", "past", "tray", "deals")
+        phase = next((name for name in phases if "phase=" + name in result), "instrumentation")
+        denied = permission in adb("shell", "dumpsys", "package", package)
+        raise RuntimeError(f"Post-boot check failed at {phase}, notification permission denied={denied}")
     print("PASS API 36: new boot, rescheduled alarm and in-app reminders with notifications disabled")
 
 

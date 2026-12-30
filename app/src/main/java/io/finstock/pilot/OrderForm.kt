@@ -3,8 +3,29 @@ package io.finstock.pilot
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 
+internal data class PickedUnit(val id:String,val variant:String,val place:String,val amount:String)
+
+internal fun OnHand.pick()=PickedUnit(item.id,item.variant,item.place,quantity.label())
+
+internal fun List<PickedUnit>.quantity():String {
+    require(distinctBy {it.id}.size==size && map {it.variant}.distinct().size<=1)
+    return if(isEmpty()) "" else fold(java.math.BigDecimal.ZERO) {sum,x->sum+number(x.amount)}.label()
+}
+
+// This suggestion is scoped to the currently opened sale. It is not a reservation.
+internal fun SalesState.reviewSelection(deal:String,chosen:List<PickedUnit>):List<PickedUnit> {
+    if(chosen.isEmpty()) return emptyList()
+    val available=stock.active().associateBy {it.item.id}
+    val lines=sold(deal).associateBy {it.variant}
+    return chosen.groupBy {it.variant}.flatMap { (id,group)->
+        val line=lines[id] ?: return@flatMap emptyList<PickedUnit>()
+        if(group.any {available[it.id]?.pick()!=it} || number(group.quantity())>pending(line)) emptyList()
+        else group
+    }
+}
+
 @Composable
-fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolean,save:(CustomerOrder?,Deal?,List<Sold>)->Unit) {
+fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolean,save:(CustomerOrder?,Deal?,List<Sold>,List<PickedUnit>)->Unit) {
     val id=remember {uid()}
     val template=s.data.ordered.filter {it.orderId==orderId && s.outstanding(it).signum()>0}
     val items=s.stock.catalog.variants.filter {v-> !v.archived && s.stock.catalog.typeOf(v).role!="Услуга" &&
@@ -21,6 +42,8 @@ fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolean,save:(C
     val previous=s.personal(client,v.id,type.unit,at)
     var price by remember(v,previous) {mutableStateOf(existing?.price ?: previous?.amount ?: v.price.takeIf {v.priceUnit==type.unit}.orEmpty())}
     var qty by remember(v) {mutableStateOf(existing?.let {s.outstanding(it).label()}.orEmpty())}
+    var picked by remember(v) {mutableStateOf(emptyList<PickedUnit>())}
+    var assigned by remember {mutableStateOf(emptyList<PickedUnit>())}
     var lines by remember {mutableStateOf(emptyList<Sold>())}
     var clientPays by remember {mutableStateOf(false)}
     var freight by remember {mutableStateOf("")}
@@ -34,7 +57,7 @@ fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolean,save:(C
     Field(note,"Описание и условия доставки") {note=it}
     for(line in lines) {
         Text(s.trade.item(line.variant).name+" · "+line.quantity+" "+line.unit+" × "+line.price+" ₽")
-        TextButton({lines=lines-line}) {Text("Убрать")}
+        TextButton({lines=lines-line;assigned=assigned.filterNot {it.variant==line.variant}}) {Text("Убрать")}
     }
     HorizontalDivider()
     Field(search,"Поиск позиции") {search=it}
@@ -42,13 +65,42 @@ fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolean,save:(C
         {it.name+" · "+s.stock.label(it)}) {v=it}
     if(existing!=null) Text("Осталось распределить "+s.outstanding(existing).label()+" "+type.unit)
     else if(previous!=null) Text("Последняя цена "+previous.amount+" ₽ от "+dateLabel(previous.day))
-    Field(qty,"Количество, "+type.unit) {qty=it}
+    if(type.individual && !type.partialSale) {
+        val options=remember(s,v) {s.stock.active().filter {it.item.variant==v.id}}
+        var show by remember(v) {mutableStateOf(false)}
+        var limit by remember(v) {mutableIntStateOf(20)}
+        if(options.isNotEmpty()) OutlinedButton({show=!show}) {
+            Text(if(show) "Свернуть список" else "Выбрать экземпляры · "+options.size)
+        }
+        if(show) {
+            for(x in options.take(limit)) key(x.item.id) {
+                val item=x.pick()
+                val place=s.stock.places.first {it.id==item.place}
+                val mark=if(x.partial) " · остаток" else ""
+                val title=place.name+" · "+item.amount+" "+type.unit+" · "+item.id.take(6)+mark
+                OutlinedButton({
+                    picked=if(item in picked) picked-item else picked+item
+                    qty=picked.quantity()
+                }) {Text(if(item in picked) "Убрать · "+title else title)}
+            }
+            if(options.size>limit) TextButton({limit+=20}) {Text("Показать ещё")}
+        }
+        if(picked.isNotEmpty()) {
+            val value=runCatching {Sold(id,v.id,qty,price,type.unit).total()}.getOrNull()
+            Text("Выбрано "+picked.size+" экз. · "+qty+" "+type.unit+(value?.let {" · "+display(it)+" ₽"} ?: ""))
+            Text(if(ordering) "В заказ войдёт количество. Резерв не создаётся."
+                else "Выбор сохранится до выхода из продажи. Перед отгрузкой проверьте склад и экземпляры.")
+            if(picked.map {it.place}.distinct().size>1) Text("Оформите отдельную отгрузку с каждого склада.")
+        }
+    }
+    Field(qty,"Количество, "+type.unit) {qty=it;picked=emptyList()}
     Field(price,"Цена за "+type.unit+", ₽") {price=it}
     OutlinedButton({
         try {
             val part=Sold(id,v.id,qty,price,type.unit)
             require(s.stock.catalog.units.first {it.symbol==type.unit}.read(qty).signum()>0 && part.total()>0)
             require(existing==null || s.outstanding(existing)>=number(qty))
+            assigned=assigned.filterNot {it.variant==v.id}+picked
             lines=lines.filterNot {it.variant==v.id}+part
             error=false
         } catch(_:Exception){error=true}
@@ -60,12 +112,16 @@ fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolean,save:(C
         Field(freight,"Стоимость доставки, ₽") {freight=it}
         if(!clientPays) Field(refund,"Возмещает клиент, ₽") {refund=it}
         Field(weight,"Вес отправления, кг") {weight=it}
+        if(lines.isNotEmpty() && lines.all {it.unit=="кг"}) {
+            val kg=lines.fold(java.math.BigDecimal.ZERO) {sum,l->sum+number(l.quantity)}.label()
+            TextButton({weight=kg}) {Text("Взять вес товаров · "+kg+" кг")}
+        }
     }
     Button({
         try {
-            if(ordering) save(CustomerOrder(id,client,parseDate(day),if(due.isBlank()) "" else parseDate(due),note),null,lines)
+            if(ordering) save(CustomerOrder(id,client,parseDate(day),if(due.isBlank()) "" else parseDate(due),note),null,lines,emptyList())
             else save(null,Deal(id,client,parseDate(day),note,orderId,freight=moneyOrZero(freight),carrier=carrier,
-                compensation=if(clientPays) 0 else moneyOrZero(refund),clientPays=clientPays,kg=weight),lines)
+                compensation=if(clientPays) 0 else moneyOrZero(refund),clientPays=clientPays,kg=weight),lines,assigned)
         } catch(_:Exception) {error=true}
     },enabled=lines.isNotEmpty()) {Text(if(ordering) "Сохранить заказ" else "Открыть продажу")}
     if(error) Text("Проверьте даты, количество и цену")

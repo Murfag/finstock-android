@@ -39,12 +39,18 @@ class TransferInstrumentation : Instrumentation() {
             )
             runBlocking {
                 if(denied) {
+                    result.putString("phase","journal")
                     check(Build.VERSION.SDK_INT==36 && dao.snapshot()==example)
+                    result.putString("phase","permission")
                     check(ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_DENIED)
+                    result.putString("phase","future")
                     val rows=db.salesDao().notices().filterNot {it.closed}
                     check(rows.single {it.deal=="qa-next"}.epoch()>System.currentTimeMillis())
+                    result.putString("phase","past")
                     check(rows.single {it.deal=="qa-due"}.epoch()<System.currentTimeMillis())
+                    result.putString("phase","tray")
                     check(ctx.getSystemService(android.app.NotificationManager::class.java).activeNotifications.isEmpty())
+                    result.putString("phase","deals")
                     check(db.salesState().data.deals.map {it.id}.toSet()==setOf("qa-next","qa-due"))
                     return@runBlocking
                 }

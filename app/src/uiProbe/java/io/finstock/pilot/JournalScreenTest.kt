@@ -340,6 +340,43 @@ class JournalScreenTest {
         ui.onNodeWithText("Раздел · Склад").assertExists()
         ui.onNodeWithText(item).assertExists()
     }
+    @Test fun selectWholeUnitsAndReviewBeforeDelivery() {
+        val db=(ui.activity.application as PilotApplication).db
+        val ids=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("customer","Магазин",city="Город",customer=true))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("f","film",1,"Рукав","295","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Ангар"))
+            stock.receive("r","f","s",java.time.LocalDate.now().toString(),"",START_STOCK,listOf(Intake("5",100000),Intake("5",100000),Intake("4,7",94000)))
+        }
+        fun tap(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Продажи и услуги")
+        tap("Магазин · Город")
+        tap("Прямая продажа")
+        tap("Выбрать экземпляры · 3")
+        tap("Ангар · 5 кг · "+ids[0].take(6))
+        tap("Ангар · 4,7 кг · "+ids[2].take(6))
+        ui.onNodeWithText("Выбрано 2 экз. · 9,7 кг · 2861,50 ₽").assertExists()
+        tap("Добавить строку")
+        tap("Взять вес товаров · 9,7 кг")
+        tap("Открыть продажу")
+        tap("Отгрузить")
+        ui.onNodeWithText("Рукав · выбрано 9,7 кг").assertExists()
+        tap("Подтвердить отгрузку")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("Полная оплата · ожидается").fetchSemanticsNodes().size==1}
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val s=db.salesState()
+            check(s.stock.active().single().item.id==ids[1])
+            val d=s.data.deals.single()
+            check(d.kg=="9,7" && s.result(d).due==286150L)
+        }
+    }
+
     @Test fun orderShortageStartsLinkedProductionWithoutReducingStock() {
         val db=(ui.activity.application as PilotApplication).db
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {

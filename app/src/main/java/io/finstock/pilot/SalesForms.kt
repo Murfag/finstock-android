@@ -36,11 +36,13 @@ fun ServiceForm(s:SalesState,client:String,done:(Deal,List<Sold>)->Unit) {
 }
 
 @Composable
-fun DeliveryForm(s:SalesState,d:Deal,done:(Handover,Map<String,String>,Boolean)->Unit) {
+fun DeliveryForm(s:SalesState,d:Deal,picks:List<PickedUnit>,done:(Handover,Map<String,String>,Boolean)->Unit) {
     val service=d.service.isNotBlank()
-    var site by remember {mutableStateOf(s.trade.places.firstOrNull())}
+    val choices=remember(s,d,picks) {s.reviewSelection(d.id,picks)}
+    fun at(place:Place?)=choices.filter {it.place==place?.id}.associate {it.id to it.amount}
+    var site by remember {mutableStateOf(s.trade.places.find {it.id==choices.firstOrNull()?.place} ?: s.trade.places.firstOrNull())}
     var day by remember {mutableStateOf(todayLabel())}
-    var selected by remember {mutableStateOf(emptyMap<String,String>())}
+    var selected by remember {mutableStateOf(at(site))}
     var partial by remember {mutableStateOf(false)}
     var query by remember {mutableStateOf("")}
     var error by remember {mutableStateOf(false)}
@@ -49,8 +51,9 @@ fun DeliveryForm(s:SalesState,d:Deal,done:(Handover,Map<String,String>,Boolean)-
     Field(day,"Дата исполнения") {day=it}
     if(service) Text("Использованные материалы можно списать здесь. Если их нет, оставьте список пустым.")
     else waiting.forEach {Text(s.trade.item(it.variant).name+" · осталось "+s.pending(it).label()+" "+it.unit)}
+    if(picks.size!=choices.size) Text("Остатки изменились. Проверьте экземпляры заново.")
     if(site!=null) {
-        Choice("Склад",requireNotNull(site),s.trade.places,{it.name}) {site=it;selected=emptyMap();partial=false}
+        Choice("Склад",requireNotNull(site),s.trade.places,{it.name}) {site=it;selected=at(it);partial=false}
         Field(query,"Поиск позиции") {query=it}
         val items=s.stock.active().filter {it.item.place==site?.id && (service || waiting.any {p->p.variant==it.item.variant})}
         for(x in items) key(x.item.id) {
@@ -61,6 +64,7 @@ fun DeliveryForm(s:SalesState,d:Deal,done:(Handover,Map<String,String>,Boolean)-
             if(item.id in selected || v.name.contains(query,true) || s.stock.label(v).contains(query,true)) {
                 ToggleLabel(v.name+" · "+x.quantity.label()+" "+t.unit+" · "+item.id.take(6),item.id in selected) {
                     selected=if(it) selected+(item.id to x.quantity.label()) else selected-item.id
+                    partial=false
                 }
                 if(item.id in selected && divisible) Field(selected.getValue(item.id),"Количество · "+t.unit) {
                     selected=selected+(item.id to it)
@@ -69,6 +73,18 @@ fun DeliveryForm(s:SalesState,d:Deal,done:(Handover,Map<String,String>,Boolean)-
         }
         if(!service && items.any {it.partial && it.item.id in selected && !s.stock.catalog.typeOf(s.trade.item(it.item.variant)).partialSale})
             ToggleLabel("Согласована продажа остатка целиком",partial) {partial=it}
+    }
+    if(!service && selected.isNotEmpty()) for(line in waiting) {
+        val values=selected.filterKeys {s.items[it]?.variant==line.variant}.values
+        if(values.isEmpty()) continue
+        val qty=runCatching {values.fold(java.math.BigDecimal.ZERO) {sum,a->sum+number(a)}}.getOrNull()
+        if(qty==null || qty.signum()<=0) Text("Проверьте количество")
+        else {
+            val delta=s.pending(line)-qty
+            Text(s.trade.item(line.variant).name+" · выбрано "+qty.label()+" "+line.unit)
+            if(delta.signum()<0) Text("Сверх продажи · "+delta.abs().label()+" "+line.unit,color=MaterialTheme.colorScheme.error)
+            else if(delta.signum()>0) Text("Останется отгрузить · "+delta.label()+" "+line.unit)
+        }
     }
     Button({
         try {done(Handover(uid(),d.id,parseDate(day),site?.id.orEmpty()),selected,partial)}

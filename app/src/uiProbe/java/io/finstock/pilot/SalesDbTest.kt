@@ -13,6 +13,37 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class SalesDbTest {
+    @Test fun preselectedUnitsAreNotReservedAndCannotSilentlyChange()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.tradeDao().saveParty(Party("p","Покупатель",customer=true))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","film",1,"Рукав","295","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Ангар"))
+            val day="2026-03-01"
+            val ids=dao.receive("r","v","s",day,"",START_STOCK,listOf(Intake("5"),Intake("5"),Intake("4,7")))
+            val before=db.salesState()
+            val picks=before.stock.active().map {it.pick()}.filterNot {it.id==ids[1]}
+            check(picks.quantity()=="9,7")
+            check(runCatching {(picks+picks).quantity()}.isFailure)
+            val line=Sold("sale","v",picks.quantity(),"295","кг")
+            check(line.total()==286150L)
+            val sales=Sales(db)
+            sales.create(Deal("sale","p",day),listOf(line))
+            val current=db.salesState()
+            check(current.stock.active().size==3 && current.reviewSelection("sale",picks)==picks)
+            check(current.reviewSelection("sale",listOf(picks.first().copy(place="other"))).isEmpty())
+            sales.deliver(Handover("a","sale",day,"s"),mapOf(ids[0] to "5"))
+            val after=db.salesState()
+            check(after.reviewSelection("sale",picks).isEmpty())
+            check(after.reviewSelection("sale",picks.filter {it.id==ids[2]}).single().amount=="4,7")
+            check(after.reviewSelection("sale",after.stock.active().map {it.pick()}).isEmpty())
+            check(after.stock.active().any {it.item.id==ids[1]})
+        } finally {db.close()}
+    }
+
     @Test fun clientPricesAndServiceWithoutGoods()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {
