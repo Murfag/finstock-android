@@ -43,8 +43,8 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
             try {app.writer.flush();status=block()}
             catch(e:CancellationException){throw e}
             catch(e:ImportIssue){status=e.detail}
-            catch(_:java.io.IOException){status="Проверьте доступ к файлу и свободное место"}
-            catch(_:Exception){status="Ошибка проверки. Проверьте формат, размер, период и ключ."}
+            catch(e:java.io.IOException){status=e.storageMessage("Проверьте доступ к файлу и свободное место")}
+            catch(e:Exception){status=e.storageMessage("Ошибка проверки. Проверьте формат, размер, период и ключ.")}
             finally {busy=false}
         }
     }

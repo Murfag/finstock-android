@@ -6,7 +6,6 @@ import android.app.job.*
 import android.content.*
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.AtomicFile
 import kotlinx.coroutines.*
 import java.io.File
 import java.net.URL
@@ -177,10 +176,9 @@ class MailPlan(val app:PilotApplication) {
                 val snap=app.db.exportAll()
                 val bytes=FullBackup.seal(snap,code)
                 dir.mkdirs()
-                val file=AtomicFile(File(dir,"$week.fsb"))
-                val stream=file.startWrite()
-                try {stream.write(bytes);file.finishWrite(stream)} catch(e:Exception) {file.failWrite(stream);throw e}
-                check(FullBackup.open(file.readFully(),code)==snap)
+                val file=File(dir,"$week.fsb")
+                check(FullBackup.open(bytes,code)==snap)
+                saveWeekly(file,bytes)
                 if(config!=prefs.getString("config",null)) return
                 check(prefs.edit().putString(slot,if(recipient.isBlank()) "local" else "queue:"+config)
                     .putString("created","Копия "+LocalDateTime.now().withNano(0)+" · "+bytes.size+" байт").commit())
@@ -255,7 +253,7 @@ class BackupJob:JobService() {
         pending[params.jobId]=CoroutineScope(Dispatchers.IO).launch {
             val again=try {if(params.jobId==WEEKLY) {plan.create();false} else plan.deliver()}
                 catch(e:CancellationException){throw e}
-                catch(_:Exception){getSharedPreferences("schedule",MODE_PRIVATE).edit().putString(STATUS,"Ошибка копии. Проверьте место и доступ.").apply();false}
+                catch(e:Exception){getSharedPreferences("schedule",MODE_PRIVATE).edit().putString(STATUS,e.storageMessage("Ошибка копии. Проверьте место и доступ.")).apply();false}
             withContext(Dispatchers.Main) {pending.remove(params.jobId);jobFinished(params,again)}
         }
         return true

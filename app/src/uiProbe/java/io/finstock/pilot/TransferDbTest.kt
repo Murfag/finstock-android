@@ -13,6 +13,32 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TransferDbTest {
+    @Test fun noSpaceBeforeAndDuringWritePreservesLastGoodCopy() {
+        val dir=java.io.File(RuntimeEnvironment.getApplication().cacheDir,uid())
+        check(dir.mkdirs())
+        try {
+            val file=java.io.File(dir,"weekly.fsb")
+            val original=byteArrayOf(1,2,3)
+            val next=ByteArray(2048){it.toByte()}
+            saveWeekly(file,original)
+            val failures=listOf(
+                runCatching {saveWeekly(file,next,2047)}.exceptionOrNull(),
+                runCatching {saveWeekly(file,next,4096) {out,data->
+                    out.write(data,0,50)
+                    throw java.io.IOException("write",java.io.IOException("ENOSPC"))
+                }}.exceptionOrNull())
+            for(error in failures) {
+                check(error is java.io.IOException && error.storageMessage("").contains("Недостаточно места"))
+            }
+            check(file.readBytes().contentEquals(original) && dir.listFiles()!!.size==1)
+            check(runCatching {saveWeekly(file,next,4096) {out,_->out.write(5)}}.isFailure)
+            check(file.readBytes().contentEquals(original))
+            check(!java.io.IOException("file missing").storageMessage("Ошибка").contains("места"))
+            saveWeekly(file,next)
+            check(file.readBytes().contentEquals(next))
+        } finally {dir.deleteRecursively()}
+    }
+
     @Test fun oldAlarmsAreRetiredOnlyAfterSuccessfulReplacement()=runBlocking {
         fun open()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         val src=open()

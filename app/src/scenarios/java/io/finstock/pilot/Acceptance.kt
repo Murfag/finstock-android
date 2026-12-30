@@ -150,7 +150,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot) {
         file.writeBytes(printReport(report.copy(sheets=report.sheets+extra)))
         val fd=android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY)
         android.graphics.pdf.PdfRenderer(fd).use {pdf->
-            check(pdf.pageCount>=report.sheets.size+2)
+            check(pdf.pageCount in 2..6)
             val bitmap=android.graphics.Bitmap.createBitmap(595,842,android.graphics.Bitmap.Config.ARGB_8888)
             val row=IntArray(bitmap.width)
             val text=StringBuilder()
@@ -169,14 +169,14 @@ private fun verifyPrintedReport(context:Context,report:Snapshot) {
                     check(ink(25,41) && ink(45,82) && !ink(818,840)) {"PDF margins or headings on page "+i}
                     check(!ink(20,817,0,20) && !ink(20,817,575,594)) {"PDF side margins on page "+i}
                     check(!ink(86,815,93,105) && !ink(86,815,435,442)) {"PDF columns overlap on page "+i}
-                    if(i==report.sheets.size) check(ink(86,105,450,560))
-                    if(i==0 || i>=report.sheets.size) check(ink(86,815))
+                    if(i==0) check(ink(103,175,450,560))
+                    check(ink(86,815))
                     if(android.os.Build.VERSION.SDK_INT>=35) page.textContents.forEach {text.append(it.text)}
                 }
             } finally {bitmap.recycle()}
             if(android.os.Build.VERSION.SDK_INT>=35) {
                 val compact=text.filterNot {it.isWhitespace()}.toString()
-                for(value in listOf("Чистаяприбыль","750.00","3000.00","6000.00","5,73","КОНЕЦ"))
+                for(value in listOf("Чистаяприбыль","750.00","3000.00","6000.00","5,73","КОНЕЦ","нетзаписей","продолжение"))
                     check(compact.contains(value)) {"PDF missing "+value}
             }
         }

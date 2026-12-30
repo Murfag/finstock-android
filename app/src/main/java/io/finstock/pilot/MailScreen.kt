@@ -62,7 +62,8 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
         busy=true
         scope.launch {
             try {withContext(Dispatchers.IO) {block()};status=plan.summary}
-            catch(_:Exception){status="Проверьте доступ, размер копии и свободное место"}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){status=e.storageMessage("Проверьте доступ, размер копии и свободное место")}
             finally {busy=false;active=plan.active;files=snapshot()}
         }
     }

@@ -51,8 +51,8 @@ fun BackupScreen(dao: Journal, visible: Boolean, close: () -> Unit) {
                 throw e
             } catch (_: SecurityException) {
                 message = "Нет доступа к файлу. Выберите его заново."
-            } catch (_: IOException) {
-                message = "Не удалось прочитать или записать файл. Проверьте место и доступ."
+            } catch (e: IOException) {
+                message = e.storageMessage("Не удалось прочитать или записать файл. Проверьте место и доступ.")
             } catch (_: Exception) {
                 message = "Проверка не пройдена. Проверьте ключ, формат и размер файла. Журнал сохранён."
             } finally { busy = false }

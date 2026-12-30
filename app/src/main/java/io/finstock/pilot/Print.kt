@@ -61,60 +61,91 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     return Snapshot(sheets)
 }
 
+private fun Paint.nextLine(text:String,from:Int,width:Float):Int {
+    if(from>=text.length) return text.length
+    var end=from+breakText(text,from,text.length,true,width,null).coerceAtLeast(1)
+    if(end>=text.length) return text.length
+    if(text[end].isLowSurrogate()) end--
+    val space=text.lastIndexOf(' ',end-1)
+    return if(space>from+(end-from)/2) space+1 else end
+}
+
 fun printReport(s:Snapshot):ByteArray {
     val out=ByteArrayOutputStream()
     val pdf=PdfDocument()
     val filters=s.table("Итоги").rows.first()[1].orEmpty().replace('\n',' ')
+    val body=Paint(Paint.ANTI_ALIAS_FLAG).apply {textSize=10f;color=0xff162d40.toInt()}
+    val section=Paint(body).apply {textSize=12f;isFakeBoldText=true;color=0xff075e58.toInt()}
+    val quiet=Paint(body).apply {color=0xff46556a.toInt()}
+    val band=Paint().apply {color=0xffe6f4f3.toInt()}
+    val header=Paint(body).apply {isFakeBoldText=true}
+    var index=0
+    var page:PdfDocument.Page?=null
+    var y=0f
+    fun finish() {
+        val p=page ?: return
+        page=null
+        pdf.finishPage(p)
+    }
+    fun start() {
+        finish()
+        page=pdf.startPage(PdfDocument.PageInfo.Builder(595,842,++index).create())
+        val canvas=requireNotNull(page).canvas
+        canvas.drawText("FinStock   /   Отчёт",30f,37f,section)
+        val stamp=s.day+"   ·   стр. "+index
+        canvas.drawText(stamp,565f-quiet.measureText(stamp),37f,quiet)
+        y=55f
+        var pos=0
+        while(pos<filters.length) {
+            val end=quiet.nextLine(filters,pos,530f)
+            canvas.drawText(filters,pos,end,30f,y,quiet)
+            pos=end
+            y+=13f
+        }
+        canvas.drawText("Дата",30f,y+4,header)
+        canvas.drawText("Статья и документ",112f,y+4,header)
+        canvas.drawText("Сумма, ₽",565f-header.measureText("Сумма, ₽"),y+4,header)
+        y+=25f
+    }
+    fun title(table:TableData,continued:Boolean=false) {
+        if(page==null || y>778f) start()
+        val canvas=requireNotNull(page).canvas
+        val suffix=when {
+            continued->" · продолжение"
+            table.rows.isEmpty()->" · нет записей"
+            else->""
+        }
+        canvas.drawRect(25f,y-14f,570f,y+6f,band)
+        canvas.drawText(table.name+suffix,112f,y,section)
+        y+=22f
+    }
     try {
-        val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply {textSize=10f}
-        var index=0
         for(table in s.sheets) {
-            var page:PdfDocument.Page?=null
-            var y=0f
-            fun start() {
-                page?.let {pdf.finishPage(it)}
-                page=pdf.startPage(PdfDocument.PageInfo.Builder(595,842,++index).create())
-                val canvas=requireNotNull(page).canvas
-                paint.isFakeBoldText=true
-                canvas.drawText("FinStock   /   "+table.name+"   /   "+s.day+"   /   "+index,30f,38f,paint)
-                paint.isFakeBoldText=false
-                y=55f
-                var start=0
-                while(start<filters.length) {
-                    val end=start+paint.breakText(filters,start,filters.length,true,530f,null).coerceAtLeast(1)
-                    canvas.drawText(filters,start,end,30f,y,paint)
-                    start=end
-                    y+=13f
-                }
-                paint.isFakeBoldText=true
-                canvas.drawText("Дата",30f,y+4,paint)
-                canvas.drawText("Статья и документ",112f,y+4,paint)
-                canvas.drawText("Сумма, ₽",480f,y+4,paint)
-                paint.isFakeBoldText=false
-                y+=24f
-            }
-            start()
-            for(line in table.rows) {
-                val label=line[1].orEmpty().replace('\n',' ')+"  "+line[3].orEmpty()
-                var i=0
+            // The context row is already printed on every page.
+            val rows=if(table.name=="Итоги") table.rows.drop(1) else table.rows
+            title(table)
+            for(line in rows) {
+                val label=listOf(line[1],line[3]).filterNot {it.isNullOrBlank()}.joinToString("  ").replace('\n',' ')
+                var pos=0
                 do {
-                    if(y>804f) start()
+                    if(y>804f) {start();title(table,true)}
                     val canvas=requireNotNull(page).canvas
-                    if(i==0) {
-                        canvas.drawText(line[0].orEmpty(),30f,y,paint)
+                    if(pos==0) {
+                        canvas.drawText(line[0].orEmpty(),30f,y,quiet)
                         val value=line[2].orEmpty()
-                        canvas.drawText(value,565f-paint.measureText(value),y,paint)
+                        canvas.drawText(value,565f-body.measureText(value),y,body)
                     }
-                    val end=(i+paint.breakText(label,i,label.length,true,317f,null).coerceAtLeast(1)).coerceAtMost(label.length)
-                    canvas.drawText(label,i,end,112f,y,paint)
-                    i=end
+                    val end=body.nextLine(label,pos,317f)
+                    canvas.drawText(label,pos,end,112f,y,body)
+                    pos=end
                     y+=15f
-                } while(i<label.length)
+                } while(pos<label.length)
                 y+=4f
             }
-            page?.let {pdf.finishPage(it)}
+            y+=6f
         }
+        finish()
         pdf.writeTo(out)
-    } finally {pdf.close()}
+    } finally {finish();pdf.close()}
     return out.toByteArray()
 }
