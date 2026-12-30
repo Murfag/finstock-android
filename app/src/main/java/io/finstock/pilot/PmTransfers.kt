@@ -21,7 +21,8 @@ internal data class PmTransferReview(
     val inactive:Int,
     val problems:List<String>,
     val entries:List<String>,
-    val uncertain:Set<String>
+    val uncertain:Set<String>,
+    val accounts:List<String>
 )
 
 /** One pass to count references, so a reused movement marks every affected
@@ -37,6 +38,10 @@ internal fun inspectPmTransfers(rows:List<PmRow>,accounts:Map<String,PmRow>,
     val uncertain=mutableSetOf<String>()
     val problems=mutableListOf<String>()
     val entries=mutableListOf<String>()
+    val totals=linkedMapOf<String,PmFlow>()
+    fun include(account:PmRow,kind:Int,amount:Long) {
+        totals[account.id]=(totals[account.id] ?: PmFlow()).add(kind,amount)
+    }
     var active=0
     var inactive=0
     fun describe(id:String):String {
@@ -75,7 +80,11 @@ internal fun inspectPmTransfers(rows:List<PmRow>,accounts:Map<String,PmRow>,
             if(a!=null) uncertain.add(a["accountId"])
             if(b!=null) uncertain.add(b["accountId"])
         } else {
-            if(p.active) active++ else inactive++
+            if(p.active) {
+                active++
+                include(requireNotNull(left),0,requireNotNull(debit))
+                include(requireNotNull(right),1,requireNotNull(credit))
+            } else inactive++
             entries.add(key+(if(p.active) " · активный" else " · неактивный")+detail)
         }
     }
@@ -83,5 +92,22 @@ internal fun inspectPmTransfers(rows:List<PmRow>,accounts:Map<String,PmRow>,
         uncertain.add(m["accountId"])
         problems.add("Нет пары перевода · "+describe(m.id))
     }
-    return PmTransferReview(active,inactive,problems,entries,uncertain)
+    val summary=totals.map {(id,f)->
+        val account=accounts.getValue(id)
+        val label=account["name"].take(80)+" · ID "+id+" · "+codes.getValue(account["currencyId"])
+        val warning=if(id in uncertain) " · есть спорные строки" else ""
+        label+warning+"\nПоступило "+f.incoming.pmMoney()+" · списано "+f.outgoing.pmMoney()+
+            " · разница "+(f.incoming-f.outgoing).pmMoney()+" · операций "+f.count
+    }
+    return PmTransferReview(active,inactive,problems,entries,uncertain,summary)
+}
+
+// This path intentionally needs neither an empty journal nor an imported snapshot.
+// No caller-provided exchange rates are inferred and nothing is applied.
+internal fun reviewFinanceTransfers(raw:String):PmTransferReview {
+    val rows=readPm(raw.removePrefix("\uFEFF"))
+    fun index(section:String)=rows.filter {it.section==section}.associateBy {it.id}
+    val accounts=index("accounts")
+    if(accounts.isEmpty()) throw ImportIssue("В файле нет счетов для проверки переводов")
+    return inspectPmTransfers(rows,accounts,index("currencies"))
 }

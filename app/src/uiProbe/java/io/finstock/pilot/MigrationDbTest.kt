@@ -665,4 +665,64 @@ class MigrationDbTest {
             check(db.journal().wallets().isEmpty())
         } finally {db.close()}
     }
+
+    @Test fun oneFileTransferReviewUsesOnlyConfirmedPairsAndKeepsCurrenciesSeparate()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val good=reviewFinanceTransfers("\uFEFF"+sample)
+            check(good.active==1 && good.inactive==0 && good.problems.isEmpty())
+            check(good.accounts.size==2)
+            check(good.accounts.first()=="Дом · ID 11 · RUB\nПоступило 0,00 · списано 8300,00 · разница -8300,00 · операций 1")
+            check(good.accounts.last()=="Поездки · ID 12 · USD\nПоступило 100,00 · списано 0,00 · разница 100,00 · операций 1")
+            val reverse=""",{"id":"x","available":1,"source":1,"type":2,"sum":"2.30","date":"1704067200000","accountId":12},
+                {"id":"y","available":1,"source":1,"type":1,"sum":"190.91","date":"1704067200000","accountId":11}"""
+            val extra=""",{"id":"q","available":1,"transactionIdFrom":"x","transactionIdTo":"y"}"""
+            val body=sample.substringBefore("\"transfers\"").trimEnd().removeSuffix("],")
+            val both=body+reverse+"],\"transfers\":"+sample.substringAfter("\"transfers\":").dropLast(2)+extra+"]}"
+            val two=reviewFinanceTransfers(both)
+            check(two.active==2 && two.problems.isEmpty())
+            check("разница -8109,09 · операций 2" in two.accounts.first())
+            check("разница 97,70 · операций 2" in two.accounts.last())
+            val inactive=reviewFinanceTransfers(both.replace(reverse,reverse.replace("\"available\":1","\"available\":0"))
+                .replace(extra,extra.replace("\"available\":1","\"available\":0")))
+            check(inactive.active==1 && inactive.inactive==1 && inactive.accounts==good.accounts)
+            val broken=reviewFinanceTransfers(both.replace("190.91","190.911"))
+            check(broken.active==1 && broken.problems.size==1 && "ID p · активный" in broken.entries.single())
+            check(broken.accounts.all {"есть спорные строки" in it && "операций 1" in it})
+            check(db.exportAll().sheets==before.sheets)
+        } finally {db.close()}
+    }
+
+    @Test fun fileAuditRejectsBadFormatAndDoesNotGuessLostTransferIdentities() {
+        val noPair=sample.substringBefore("\"transfers\"")+"\"transfers\":[]}"
+        val orphan=reviewFinanceTransfers(noPair)
+        check(orphan.accounts.isEmpty() && orphan.entries.isEmpty() && orphan.problems.size==2)
+        val unknown=reviewFinanceTransfers(sample.replace("USD","???"))
+        check("коды валют" in unknown.problems.single() && unknown.accounts.isEmpty())
+        val noId=reviewFinanceTransfers(sample.replace("\"id\":\"p\",",""))
+        check("Не указан ID" in noId.problems.single())
+        val self=reviewFinanceTransfers(sample.replaceFirst("\"accountId\":12","\"accountId\":11"))
+        check("Один и тот же счёт" in self.problems.single())
+        check(runCatching {reviewFinanceTransfers(sample.replace("\"version\":2","\"version\":3"))}.exceptionOrNull() is ImportIssue)
+        check(runCatching {reviewFinanceTransfers(sample.replace("\"id\":\"d\"","\"id\":\"c\""))}.exceptionOrNull() is ImportIssue)
+    }
+
+    @Test fun auditLargeTransferFileWithLinksInReverseOrderAndEqualAmounts() {
+        val n=9000
+        val movements=(1..n).joinToString(",") {i->
+            """{"id":"a$i","available":1,"source":1,"type":2,"sum":"0.83","date":"1704067200000","accountId":11},
+               {"id":"b$i","available":1,"source":1,"type":1,"sum":"0.01","date":"1704067200000","accountId":12}"""
+        }
+        val pairs=(n downTo 1).joinToString(",") {i->
+            """{"id":"p$i","available":1,"transactionIdFrom":"a$i","transactionIdTo":"b$i"}"""
+        }
+        val data=sample.substringBefore("\"transactions\":")+""""transactions":[$movements],"transfers":[$pairs]}"""
+        val checked=reviewFinanceTransfers(data)
+        check(checked.active==n && checked.entries.size==n && checked.problems.isEmpty())
+        check("ID p9000 ·" in checked.entries.first() && "ID p1 ·" in checked.entries.last())
+        check("разница -7470,00 · операций 9000" in checked.accounts.first())
+        check("разница 90,00 · операций 9000" in checked.accounts.last())
+    }
 }
