@@ -179,3 +179,34 @@ data class Catalog(val units:List<Measure>,val types:List<ItemType>,val fields:L
             .sortedBy {it.second}.map {it.first}
     }
 }
+
+// A price is a ratio. Rounding the number of priced units before multiplying
+// would turn, for example, a single item from a 100-piece box into a free item.
+internal class PriceUnits(val stock:Measure,val priced:Measure) {
+    init { require(stock.dimension==priced.dimension) }
+    private val from=number(stock.factor,12).positive()
+    private val to=number(priced.factor,12).positive()
+
+    fun total(quantity:BigDecimal,price:String):Long =
+        (quantity*from*number(price,6)).movePointRight(2)
+            .divide(to,0,RoundingMode.HALF_UP).longValueExact()
+
+    // Persisted sale rows use the stock unit, with at most six decimal places
+    // in the price. Never approximate a repeating rate or a fractional piece.
+    fun stockPrice(price:String):String? = runCatching {
+        val converted=(number(price,6)*from).divide(to,6,RoundingMode.UNNECESSARY)
+        number(converted.label(),6).label()
+    }.getOrNull()
+
+    fun quantity(input:String):String? = runCatching {
+        val converted=(priced.read(input).positive()*to).divide(from,stock.digits,RoundingMode.UNNECESSARY)
+        stock.read(converted.label()).label()
+    }.getOrNull()
+}
+
+internal fun Catalog.priceUnits(v:Variant):PriceUnits? {
+    val symbol=typeOf(v).unit
+    val stock=units.first {it.symbol==symbol}
+    val priced=units.first {it.symbol==v.priceUnit}
+    return if(stock.dimension==priced.dimension) PriceUnits(stock,priced) else null
+}

@@ -67,4 +67,26 @@ class CatalogTest {
         check(book.search(t.id,"",emptyMap(),"when").map {it.id}==listOf("b","a","c"))
         check(book.typeOf(items.first())==t)
     }
+
+    @Test fun priceRatioRoundsOnlyFinalMoneyAndNeverFractionalInventory() {
+        val piece=measures.first {it.symbol=="шт"}
+        val box=Measure("коробка","Количество","100",0)
+        val bulk=PriceUnits(piece,box)
+        check(bulk.stockPrice("354")=="3,54")
+        check(bulk.total(number("1"),"354")==354L)
+        check(bulk.total(number("49"),"354")==17346L)
+        check(bulk.total(number("150"),"354")==53100L)
+        check(bulk.quantity("2")=="200" && bulk.quantity("0,5")==null)
+        val third=PriceUnits(piece,box.copy(factor="3"))
+        check(third.stockPrice("10")==null && third.total(number("2"),"10")==667L)
+        check(PriceUnits(box,piece).quantity("1")==null)
+        check(PriceUnits(box,piece).quantity("200")=="2")
+        val kg=measures.first {it.symbol=="кг"}
+        val g=measures.first {it.symbol=="г"}
+        val grams=PriceUnits(g,kg)
+        check(grams.stockPrice("295")=="0,295" && grams.quantity("1,5")=="1500")
+        check(grams.total(number("0,5"),"295")==15L)
+        check(PriceUnits(kg,g).quantity("0,01")==null)
+        check(runCatching {PriceUnits(piece,kg)}.isFailure)
+    }
 }

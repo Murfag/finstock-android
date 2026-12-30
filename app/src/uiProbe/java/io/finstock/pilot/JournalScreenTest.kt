@@ -704,4 +704,56 @@ class JournalScreenTest {
             check(db.stockDao().snapshot(db.catalogDao().catalog()).active().single().remainingCost==1750L)
         }
     }
+
+    @Test fun boxedPriceIsConsistentFromQuoteToShipment() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val item=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("buyer","Киоск",city="Город",customer=true))
+            val catalog=db.catalogDao()
+            catalog.seed()
+            catalog.addUnit(Measure("коробка","Количество","100",0))
+            val v=Variant("goods","pack",1,"Упаковка","354","коробка")
+            catalog.createVariant(v,emptyMap())
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Склад"))
+            val id=stock.receive("r",v.id,"s",day,"",START_STOCK,listOf(Intake("249",24900))).single()
+            val book=stock.snapshot(catalog.catalog())
+            check(book.quote(v,book.active()).second==88146L)
+            id
+        }
+        fun tap(label:String) {
+            awaitText(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Продажи и услуги")
+        tap("Киоск · Город")
+        tap("Прямая продажа")
+        tap("Переключить на · коробка")
+        ui.onAllNodes(hasSetTextAction())[3].performTextReplacement("0,5")
+        ui.onNodeWithText("Добавить строку").assertIsNotEnabled()
+        ui.onAllNodes(hasSetTextAction())[3].performTextReplacement("2")
+        awaitText("К отгрузке · 200 шт")
+        tap("Переключить на · шт")
+        ui.onAllNodes(hasSetTextAction())[3].assertTextContains("200")
+        tap("Переключить на · коробка")
+        awaitText("По каталогу · 354 ₽/коробка · 708,00 ₽")
+        tap("Добавить строку")
+        awaitText("Указано строк 1 · 708,00 ₽")
+        tap("Открыть продажу")
+        awaitText("Отгрузить")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val s=db.salesState()
+            val d=s.data.deals.single()
+            val line=s.sold(d.id).single()
+            check(line.quantity=="200" && line.unit=="шт" && line.price=="3,54")
+            check(s.result(d).due==70800L)
+            Sales(db).deliver(Handover("shipment",d.id,day,"s"),mapOf(item to line.quantity))
+            val after=db.salesState()
+            check(after.pending(line).signum()==0)
+            check(after.stock.active().single().quantity.label()=="49")
+            check(after.stock.quote(after.trade.item(line.variant),after.stock.active()).second==17346L)
+        }
+    }
 }

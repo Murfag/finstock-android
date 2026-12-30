@@ -59,14 +59,10 @@ data class Stock(val catalog:Catalog,val places:List<Place>,val items:List<Stock
         val count=rows.size
         val total=when {
             price.isBlank()->null
-            t.unit==v.priceUnit->amount
-            v.priceUnit=="рулон" && t.individual->count.toBigDecimal()
-            else-> {
-                val base=catalog.units.first { it.symbol==t.unit }
-                val unit=catalog.units.first { it.symbol==v.priceUnit }
-                if(base.dimension==unit.dimension) base.into(amount.label(),unit) else null
-            }
-        }?.let { (it*number(price,6)).movePointRight(2).setScale(0,RoundingMode.HALF_UP).longValueExact() }
+            v.priceUnit=="рулон" && t.individual && v.priceUnit!=t.unit ->
+                (count.toBigDecimal()*number(price,6)).movePointRight(2).setScale(0,RoundingMode.HALF_UP).longValueExact()
+            else->catalog.priceUnits(v)?.total(amount,price)
+        }
         val text=buildString {
             append(label(v))
             if(price.isNotBlank()) append(" · "+price+" ₽/"+v.priceUnit)
