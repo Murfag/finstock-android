@@ -254,6 +254,7 @@ abstract class Journal {
     @Insert protected abstract suspend fun addMovement(movement: Movement)
     @Insert protected abstract suspend fun addDependency(link: Dependency)
     @Query("SELECT * FROM TradeLink WHERE document=:id") abstract suspend fun tradeLink(id:String):TradeLink?
+    @Query("SELECT EXISTS(SELECT 1 FROM TaxPayment WHERE document=:id)") abstract suspend fun isTax(id:String):Boolean
     @Query("SELECT * FROM Dependency WHERE parent=:id OR child=:id")
     abstract suspend fun links(id: String): List<Dependency>
     @Query(POSTED + LATEST + "ORDER BY r.day DESC, d.rowid DESC")
@@ -298,7 +299,7 @@ abstract class Journal {
     open suspend fun link(parent: String, child: String) {
         require(parent != child)
         check(listOf(parent,child).all { history(it).firstOrNull()?.revision?.voided == false })
-        check(tradeLink(child)==null)
+        check(tradeLink(child)==null && !isTax(child))
         check(links(child).none { it.child==child })
         var ancestor: String?=parent
         val seen=mutableSetOf(child)
@@ -364,7 +365,7 @@ abstract class Journal {
                 check(prior.wallet==proposed.wallet && prior.target==proposed.target && prior.revision.kind==row.kind)
                 check((prior.amount==debit && prior.fee==fee) || row.note.isNotBlank())
             }
-            check(tradeLink(row.document)==null && links(row.document).isEmpty()) { "Есть связанные документы" }
+            check(!isTax(row.document) && tradeLink(row.document)==null && links(row.document).isEmpty()) { "Есть связанные документы" }
             if (cancel) check(prior.copy(creation=0,revision = rev) == proposed &&
                 prior.revision.copy(action=rev.action,version=rev.version,recorded=rev.recorded,
                     source=rev.source,voided=true)==rev)
@@ -422,8 +423,8 @@ val legacyWallets = listOf(Wallet("card","Карта","RUB",1000000,"0001-01-01"
     Place::class,StockItem::class,StockMove::class,
     Party::class,Purchase::class,PurchaseLine::class,TradeLink::class,Recipe::class,Rule::class,
     Production::class,Target::class,Completion::class,Usage::class,YieldRow::class,WorkLog::class,HourGoal::class,
-    CustomerOrder::class,Ordered::class,Deal::class,Sold::class,Handover::class,Delivered::class,Credit::class,DueNotice::class], version = 11,
-    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class),AutoMigration(from=2,to=3),AutoMigration(from=3,to=4),AutoMigration(from=4,to=5),AutoMigration(from=5,to=6),AutoMigration(from=6,to=7),AutoMigration(from=7,to=8),AutoMigration(from=8,to=9),AutoMigration(from=9,to=10),AutoMigration(from=10,to=11)])
+    CustomerOrder::class,Ordered::class,Deal::class,Sold::class,Handover::class,Delivered::class,Credit::class,DueNotice::class,TaxBill::class,TaxBasis::class,TaxPayment::class], version = 12,
+    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class),AutoMigration(from=2,to=3),AutoMigration(from=3,to=4),AutoMigration(from=4,to=5),AutoMigration(from=5,to=6),AutoMigration(from=6,to=7),AutoMigration(from=7,to=8),AutoMigration(from=8,to=9),AutoMigration(from=9,to=10),AutoMigration(from=10,to=11),AutoMigration(from=11,to=12)])
 abstract class PilotDb : RoomDatabase() {
     abstract fun journal(): Journal
     abstract fun catalogDao(): CatalogDao
@@ -432,6 +433,7 @@ abstract class PilotDb : RoomDatabase() {
     abstract fun recipeDao(): RecipeDao
     abstract fun workshopDao(): WorkshopDao
     abstract fun salesDao(): SalesDao
+    abstract fun taxDao(): TaxDao
 }
 
 class UpgradeJournal : androidx.room.migration.AutoMigrationSpec {

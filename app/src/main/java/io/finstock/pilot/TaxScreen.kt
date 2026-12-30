@@ -1,0 +1,177 @@
+package io.finstock.pilot
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+@Composable
+private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>)->Unit) {
+    val now=LocalDate.now()
+    val key=remember {old?.id ?: uid()}
+    var regime by remember {mutableStateOf(old?.regime ?: regimes.first())}
+    var business by remember {mutableStateOf(old?.business ?: true)}
+    var name by remember {mutableStateOf(old?.name.orEmpty())}
+    var direction by remember {mutableStateOf(old?.direction.orEmpty())}
+    var from by remember {mutableStateOf(dateLabel(old?.start ?: now.withDayOfYear(1).toString()))}
+    var to by remember {mutableStateOf(dateLabel(old?.end ?: now.toString()))}
+    var due by remember {mutableStateOf(old?.due?.let(::dateLabel).orEmpty())}
+    var amount by remember {mutableStateOf(old?.amount?.let(::display).orEmpty())}
+    var adjustment by remember {mutableStateOf(old?.adjustment?.let(::display).orEmpty())}
+    var source by remember {mutableStateOf(old?.source.orEmpty())}
+    var reason by remember {mutableStateOf("")}
+    var confirmed by remember {mutableStateOf(false)}
+    var error by remember {mutableStateOf(false)}
+    var chosen by remember {mutableStateOf(old?.let {state.sources(it).associateBy {r->r.document}}.orEmpty())}
+    var show by remember {mutableStateOf(false)}
+    val version=(old?.version ?: 0)+1
+    Text("Обязательство · ручной ввод",style=MaterialTheme.typography.titleLarge)
+    Text("Правила автоподсчёта ещё не подтверждены. Используйте сумму из расчёта или уведомления.")
+    Choice("Вид",regime,regimes,{it}) {regime=it;business=it!=regimes[3]}
+    if(regime==regimes.last()) ToggleLabel("Относится к ИП",business) {business=it}
+    Text(if(business) "ИП" else "Личное")
+    Field(name,"Название") {name=it}
+    Field(direction,"Направление деятельности") {direction=it}
+    Field(from,"Начало периода") {from=it}
+    Field(to,"Конец периода") {to=it}
+    Field(due,"Срок платежа · ДД.ММ.ГГГГ") {due=it}
+    Field(source,"Источник расчёта или уведомление") {source=it}
+    Field(amount,"Исходное начисление, ₽") {amount=it}
+    Field(adjustment,"Уточнённая сумма, ₽ · заменяет исходную") {adjustment=it}
+    Field(reason,"Причина изменения") {reason=it}
+    ToggleLabel("Показать исходные операции · выбрано "+chosen.size,show) {show=it}
+    if(show) {
+        val start=runCatching {parseDate(from)}.getOrDefault("")
+        val end=runCatching {parseDate(to)}.getOrDefault("")
+        val accounts=state.book.wallets.filter {it.currency=="RUB"}.map {it.id}
+        val all=state.book.live.filter {it.wallet in accounts && it.revision.kind!=2 && it.revision.day in start..end}
+        for(doc in chosen.keys.filter {id->all.none {it.revision.document==id}}) {
+            TextButton({chosen=chosen-doc}) {Text("Убрать недоступную операцию "+doc.take(6))}
+        }
+        for(r in all) key(r.revision.document) {
+            val id=r.revision.document
+            val v=chosen[id]
+            ToggleLabel(dateLabel(r.revision.day)+" · "+r.revision.label+" · "+display(r.amount)+" ₽",v!=null) {
+                chosen=if(it) chosen+(id to TaxBasis(key,version,id,r.revision.version,kotlin.math.abs(r.amount),false,"")) else chosen-id
+            }
+            if(v!=null) {
+                var raw by remember {mutableStateOf(display(v.amount))}
+                if(r.revision.version!=v.revision) Text("Операция изменилась. Сверьте запись и выберите её заново.")
+                ToggleLabel("Включено в расчёт",v.included) {chosen=chosen+(id to v.copy(included=it))}
+                Field(raw,"Учитываемая сумма, ₽") {raw=it;chosen=chosen+(id to v.copy(amount=runCatching {moneyOrZero(it)}.getOrDefault(-1L)))}
+                Field(v.reason,"Основание включения или исключения") {chosen=chosen+(id to v.copy(reason=it))}
+            }
+        }
+    }
+    ToggleLabel("Сумма сверена с документом",confirmed) {confirmed=it}
+    Button({
+        try {
+            save(TaxBill(key,version,business,regime,name.ifBlank {regime},parseDate(from),parseDate(to),parseDate(due),
+                direction,amount.also {require(it.isNotBlank())}.let(::moneyOrZero),
+                adjustment.takeIf {it.isNotBlank()}?.let(::moneyOrZero),reason,source,confirmed=confirmed),
+                chosen.values.map {it.copy(version=version)})
+        } catch (_:Exception) {error=true}
+    }) {Text("Записать начисление")}
+    if(error) Text("Проверьте даты и суммы")
+}
+
+@Composable
+private fun TaxPay(state:Taxes,h:TaxBill,save:(SettlementInput,Map<String,Long>)->Unit) {
+    val accounts=state.book.wallets.filter {it.currency=="RUB" && !it.archived}
+    if(accounts.isEmpty()) {Text("Нет активного рублёвого счёта");return}
+    val cash=state.book.live.filter {r->r.revision.kind==0 && r.revision.business==h.business &&
+        accounts.any {it.id==r.wallet} && state.payments.none {it.document==r.revision.document}}
+    var existing by remember {mutableStateOf<Posted?>(null)}
+    var wallet by remember {mutableStateOf(accounts.first())}
+    var day by remember {mutableStateOf(todayLabel())}
+    var parts by remember {mutableStateOf(mapOf(h.id to display(state.due(h).coerceAtLeast(0))))}
+    var error by remember {mutableStateOf(false)}
+    Choice("Платёж",existing,listOf(null)+cash,{it?.let {r->dateLabel(r.revision.day)+" · "+r.revision.label+" · "+display(-r.amount)} ?: "Новый"}) {existing=it}
+    if(existing==null) {
+        Choice("Счёт",wallet,accounts,{it.name}) {wallet=it}
+        Field(day,"Дата платежа") {day=it}
+    }
+    for(x in state.latest.filter {it.business==h.business}) {
+        Field(parts[x.id].orEmpty(),x.name+" · к "+dateLabel(x.due)) {parts=parts+(x.id to it)}
+    }
+    Button({
+        try {
+            val p=parts.filterValues {it.isNotBlank()}.mapValues {minor(it.value)}
+            val tx=existing
+            save(SettlementInput("Налог",tx?.revision?.day ?: parseDate(day),p.values.fold(0L,Math::addExact),tx?.wallet ?: wallet.id,tx?.revision?.document),p)
+        } catch(_:Exception){error=true}
+    }) {Text("Подтвердить оплату")}
+    if(error) Text("Проверьте дату и распределение сумм")
+}
+
+@Composable
+fun TaxScreen(db:PilotDb,close:()->Unit) {
+    val scope=journalScope()
+    var data by remember {mutableStateOf<Taxes?>(null)}
+    var selected by remember {mutableStateOf("")}
+    var page by remember {mutableStateOf("list")}
+    var error by remember {mutableStateOf("")}
+    var busy by remember {mutableStateOf(false)}
+    val book=remember {TaxBook(db)}
+    DisposableEffect(Unit) {
+        val job=scope.launch {try {data=db.taxes()} catch(_:Exception){error="Не удалось загрузить обязательства"}}
+        onDispose {job.cancel()}
+    }
+    fun write(id:String,action:suspend ()->Unit) {
+        if(busy) return
+        busy=true
+        scope.launch {
+            try {action();data=db.taxes();selected=id;page="detail";error=""}
+            catch(_:Exception){error="Проверьте период, источник, причины и сумму. Платёж не должен быть уже связан."}
+            finally {busy=false}
+        }
+    }
+    fun back() {
+        if(busy) return
+        error=""
+        if(page=="list") close() else if(page=="detail" || selected=="") {page="list";selected=""} else page="detail"
+    }
+    BackHandler {back()}
+    key(page,data) {
+        Sheet {
+            TextButton({back()}) {Text("Назад")}
+            if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+            val s=data ?: return@Sheet
+            val h=s.latest.find {it.id==selected}
+            when(page) {
+                "edit"->TaxEditor(s,h) {row,basis->write(row.id) {book.record(row,basis)}}
+                "pay"->TaxPay(s,requireNotNull(h)) {input,parts->write(h.id) {book.pay(input,parts)}}
+                "detail"->if(h!=null) {
+                    Text(h.name,style=MaterialTheme.typography.titleLarge)
+                    Text(h.regime+" · "+h.direction)
+                    Text(dateLabel(h.start)+" — "+dateLabel(h.end)+" · срок "+dateLabel(h.due))
+                    Text("Начислено "+display(h.total)+" ₽ · оплачено "+display(s.paid(h.id))+" ₽")
+                    if(s.stale(h)) Text("Исходные операции изменились. Проверьте сумму перед подтверждением.")
+                    Button({page="pay"}) {Text("Оплатить или привязать расход")}
+                    OutlinedButton({page="edit"}) {Text("Уточнить начисление")}
+                    for(p in s.payments.filter {it.bill==h.id}) Text(dateLabel(s.cash.getValue(p.document).revision.day)+" · "+display(p.amount)+" ₽")
+                    for(x in s.history.filter {it.id==h.id}) {
+                        HorizontalDivider()
+                        Text("Версия "+x.version+" · "+dateLabel(x.changed)+" · "+x.rule)
+                        Text(x.source+" · "+display(x.amount)+" ₽ · итог "+display(x.total)+" ₽ · "+x.reason)
+                        for(r in s.sources(x)) Text((if(r.included) "Включено " else "Исключено ")+display(r.amount)+" ₽ · "+r.reason+" · "+r.document.take(6))
+                    }
+                }
+                else-> {
+                    Text("Налоги и взносы",style=MaterialTheme.typography.headlineSmall)
+                    Button({page="edit"}) {Text("Добавить обязательство")}
+                    for(x in s.latest) {
+                        val due=s.due(x)
+                        TextButton({selected=x.id;page="detail"}) {
+                            Text(dateLabel(x.due)+" · "+(if(x.business) "ИП" else "Личное")+" · "+x.name+" · "+
+                                (if(due<0) "переплата " else "долг ")+display(kotlin.math.abs(due))+" ₽")
+                        }
+                        if(s.stale(x) || !x.confirmed) Text("Требуется сверка")
+                    }
+                }
+            }
+            if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+        }
+    }
+}

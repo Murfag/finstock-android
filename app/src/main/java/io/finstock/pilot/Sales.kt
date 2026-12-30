@@ -198,7 +198,7 @@ class Sales(private val db:PilotDb) {
             row.document
         } else {
             val row=s.cash.getValue(input.existing)
-            require(row.wallet==input.wallet && row.revision.day==input.day && row.revision.kind==1 && row.revision.business &&
+            require(!journal.isTax(input.existing) && row.wallet==input.wallet && row.revision.day==input.day && row.revision.kind==1 && row.revision.business &&
                 row.amount==input.amount && journal.links(input.existing).isEmpty() && s.trade.book.settlements.none {it.document==input.existing})
             input.existing
         }

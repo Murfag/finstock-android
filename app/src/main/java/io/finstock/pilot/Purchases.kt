@@ -107,7 +107,7 @@ class Purchases(private val db:PilotDb) {
             row.document
         } else {
             val row=book.live.first { it.revision.document==input.existing }
-            require(row.wallet==input.wallet && row.revision.day==input.day && row.revision.kind==0 &&
+            require(!journal.isTax(input.existing) && row.wallet==input.wallet && row.revision.day==input.day && row.revision.kind==0 &&
                 row.revision.business && -row.amount==input.amount && journal.links(input.existing).isEmpty())
             require(book.settlements.none { it.document==input.existing })
             row.revision.document

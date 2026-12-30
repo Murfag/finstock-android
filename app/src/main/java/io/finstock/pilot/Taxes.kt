@@ -1,0 +1,83 @@
+package io.finstock.pilot
+
+import androidx.room.*
+import java.time.LocalDate
+
+val regimes=listOf("УСН · доходы минус расходы","Патент","Взносы ИП","Проценты по вкладам","Своё обязательство")
+@Entity(primaryKeys=["id","version"],indices=[Index("due"),Index("end")])
+data class TaxBill(val id:String,val version:Int,val business:Boolean,val regime:String,val name:String,
+    val start:String,val end:String,val due:String,val direction:String,val amount:Long,
+    val adjustment:Long?=null,val reason:String="",val source:String="",val changed:String=LocalDate.now().toString(),
+    val rule:String="Ручной ввод",val confirmed:Boolean=false) {
+    val total get()=adjustment ?: amount
+}
+@Entity(primaryKeys=["bill","version","document"],indices=[Index("document")])
+data class TaxBasis(val bill:String,val version:Int,val document:String,val revision:Int,val amount:Long,
+    val included:Boolean,val reason:String)
+@Entity(primaryKeys=["document","bill"],indices=[Index("bill")])
+data class TaxPayment(val document:String,val bill:String,val amount:Long)
+
+data class Taxes(val history:List<TaxBill>,val basis:List<TaxBasis>,val payments:List<TaxPayment>,val book:Ledger) {
+    val latest=history.distinctBy {it.id}.sortedBy {it.due}
+    val cash=book.live.associateBy {it.revision.document}
+    fun sources(h:TaxBill)=basis.filter {it.bill==h.id && it.version==h.version}
+    fun stale(h:TaxBill)=sources(h).any {cash[it.document]?.revision?.version!=it.revision}
+    fun paid(id:String)=payments.filter {it.bill==id}.fold(0L) {a,p->Math.addExact(a,p.amount)}
+    fun due(h:TaxBill)=h.total-paid(h.id)
+}
+
+@Dao
+abstract class TaxDao {
+    @Query("SELECT * FROM TaxBill ORDER BY version DESC,rowid DESC") abstract suspend fun bills():List<TaxBill>
+    @Query("SELECT * FROM TaxBasis") abstract suspend fun basis():List<TaxBasis>
+    @Query("SELECT * FROM TaxPayment") abstract suspend fun payments():List<TaxPayment>
+    @Insert abstract suspend fun add(h:TaxBill)
+    @Insert abstract suspend fun evidence(rows:List<TaxBasis>)
+    @Insert abstract suspend fun bind(rows:List<TaxPayment>)
+}
+suspend fun PilotDb.taxes()=withTransaction {Taxes(taxDao().bills(),taxDao().basis(),taxDao().payments(),journal().ledger())}
+class TaxBook(private val db:PilotDb) {
+    suspend fun record(row:TaxBill,items:List<TaxBasis>)=db.withTransaction {
+        val state=db.taxes()
+        val previous=state.latest.find {it.id==row.id}
+        require(row.version==(previous?.version ?: 0)+1 && row.name.isNotBlank() && row.regime in regimes)
+        require(row.rule=="Ручной ввод" && row.amount>=0 && row.total>=0)
+        require(row.regime==regimes.last() || row.business==(row.regime!=regimes[3]))
+        require(row.source.isNotBlank() && (previous==null || previous.business==row.business))
+        if(row.adjustment!=null || previous!=null) require(row.reason.isNotBlank())
+        require(LocalDate.parse(row.start)<=LocalDate.parse(row.end))
+        LocalDate.parse(row.due)
+        LocalDate.parse(row.changed)
+        for(item in items) {
+            require(item.bill==row.id && row.version==item.version && item.reason.isNotBlank())
+            val tx=state.cash.getValue(item.document)
+            require(tx.revision.version==item.revision && tx.revision.kind!=2 && tx.revision.day in row.start..row.end)
+            require(item.amount in 0..kotlin.math.abs(tx.amount) && (!item.included || item.amount>0))
+            require(state.book.wallets.any {it.id==tx.wallet && it.currency=="RUB"})
+        }
+        db.taxDao().add(row)
+        db.taxDao().evidence(items)
+    }
+
+    suspend fun pay(p:SettlementInput,parts:Map<String,Long>)=db.withTransaction {
+        val s=db.taxes()
+        require(parts.isNotEmpty() && parts.values.all {it>0} && parts.values.fold(0L,Math::addExact)==p.amount)
+        val bills=parts.keys.map {k->s.latest.single {it.id==k}}
+        val business=bills.map {it.business}.distinct().single()
+        require(s.book.wallets.any {it.id==p.wallet && it.currency=="RUB" && !it.archived})
+        val journal=db.journal()
+        val doc=if(p.existing==null) {
+            val row=Draft(kind=0,wallet=p.wallet,amount=display(p.amount),day=p.day,business=business,label="Налоги и взносы",
+                title=bills.joinToString {it.name}.take(200))
+            check(journal.commit(row,source="Налоговый платёж"))
+            row.document
+        } else {
+            val tx=s.cash.getValue(p.existing)
+            require(tx.revision.kind==0 && tx.revision.business==business && tx.wallet==p.wallet && tx.revision.day==p.day &&
+                -tx.amount==p.amount && journal.links(p.existing).isEmpty() && journal.tradeLink(p.existing)==null &&
+                s.payments.none {it.document==p.existing} && s.book.settlements.none {it.document==p.existing})
+            p.existing
+        }
+        db.taxDao().bind(parts.map {(id,amount)->TaxPayment(doc,id,amount)})
+    }
+}
