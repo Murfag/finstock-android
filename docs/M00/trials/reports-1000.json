@@ -1,0 +1,18 @@
+[
+  {"step": "report-1", "nodes": [{"label": "Зарплата"}, {"label": "800.00 ₽"}, {"label": "100.00%"}, {"label": "Зарплата"}, {"label": "800.00 ₽"}, {"label": "Итого:"}, {"label": "800.00 ₽"}]},
+  {"step": "report-2", "nodes": [{"label": "Друзья"}, {"label": "700.00 ₽"}, {"label": "70.00%"}, {"label": "Другое"}, {"label": "300.00 ₽"}, {"label": "30.00%"}, {"label": "Друзья"}, {"label": "700.00 ₽"}, {"label": "Другое"}, {"label": "300.00 ₽"}, {"label": "Итого:"}, {"label": "1 000.00 ₽"}]},
+  {"step": "report-3", "nodes": [{"label": "0.00 ₽"}, {"label": "Итого:"}, {"label": "800.00 ₽"}]},
+  {"step": "report-4", "nodes": [{"label": "0.00 ₽"}, {"label": "Итого:"}, {"label": "1 000.00 ₽"}]},
+  {"step": "report-5", "nodes": [{"label": "Зарплата"}, {"label": "800.00 ₽"}, {"label": "100.00%"}, {"label": "Зарплата"}, {"label": "800.00 ₽"}, {"label": "Итого:"}, {"label": "800.00 ₽"}]},
+  {"step": "report-6", "nodes": [{"label": "Друзья"}, {"label": "700.00 ₽"}, {"label": "70.00%"}, {"label": "Другое"}, {"label": "300.00 ₽"}, {"label": "30.00%"}, {"label": "Друзья"}, {"label": "700.00 ₽"}, {"label": "Другое"}, {"label": "300.00 ₽"}, {"label": "Итого:"}, {"label": "1 000.00 ₽"}]},
+  {"step": "report-7", "nodes": [{"label": "800.00 ₽"}, {"label": "50.00%"}, {"label": "800.00 ₽"}, {"label": "50.00%"}]},
+  {"step": "month-7", "nodes": [{"label": "800.00 ₽"}, {"label": "50.00%"}, {"label": "800.00 ₽"}, {"label": "50.00%"}]},
+  {"step": "previous-7", "nodes": [{"label": "800.00 ₽"}, {"label": "100.00%"}, {"label": "0.00 ₽"}, {"label": "0.00%"}]},
+  {"step": "report-8", "nodes": [{"label": "1 000.00 ₽"}, {"label": "50.00%"}, {"label": "1 000.00 ₽"}, {"label": "50.00%"}]},
+  {"step": "month-8", "nodes": [{"label": "1 000.00 ₽"}, {"label": "50.00%"}, {"label": "1 000.00 ₽"}, {"label": "50.00%"}]},
+  {"step": "previous-8", "nodes": [{"label": "1 000.00 ₽"}, {"label": "100.00%"}, {"label": "0.00 ₽"}, {"label": "0.00%"}]},
+  {"step": "report-9", "nodes": [{"label": "800.00 ₽"}, {"label": "44.44%"}, {"label": "1 000.00 ₽"}, {"label": "55.56%"}]},
+  {"step": "month-9", "nodes": [{"label": "800.00 ₽"}, {"label": "44.44%"}, {"label": "1 000.00 ₽"}, {"label": "55.56%"}]},
+  {"step": "previous-9", "nodes": [{"label": "800.00 ₽"}, {"label": "100.00%"}, {"label": "0.00 ₽"}, {"label": "0.00%"}]},
+  {"step": "report-10", "nodes": [{"label": "0.00 ₽"}, {"label": "Итого:"}, {"label": "-200.00 ₽"}]}
+]
