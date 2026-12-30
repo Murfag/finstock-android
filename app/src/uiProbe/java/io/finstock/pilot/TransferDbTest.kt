@@ -168,6 +168,37 @@ class TransferDbTest {
             check(target.journal().ledger().balances["card"]==998401L)
         }
     }
+    @Test fun rejectChangedReceiptAndFreightAcrossVersions()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","film",1,"Рукав","295","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            db.stockDao().savePlace(Place("s","Ангар"))
+            db.tradeDao().saveParty(Party("p","Поставщик"))
+            val purchases=Purchases(db)
+            val h=Purchase("b",1,"p","p","s","2026-03-08",10001L)
+            val lines=listOf(PurchasePart("v",listOf("1","2"),30000),PurchasePart("v",listOf("7"),70000))
+            purchases.receive(h,lines)
+            purchases.revise("b",1,listOf(33000L,77000L),listOf("3","7"),20001L,"p","Изменена стоимость")
+            val snapshot=db.exportAll()
+            val valid=Exchange.read(Exchange.write(snapshot))
+            check(db.inspect(valid).same)
+            suspend fun change(n:Int,field:String,value:String) {
+                val broken=valid.copy(sheets=valid.sheets.map {t->if(t.name!="PurchaseLine") t else
+                    t.copy(rows=t.rows.mapIndexed {index,row->if(index!=n) row else
+                        row.toMutableList().apply {set(t.columns.indexOf(field),value)} })})
+                val issue=runCatching {db.inspect(broken)}.exceptionOrNull()
+                check(issue is ImportIssue && issue.detail.contains("PurchaseLine · строка "+(n+2))) {issue.toString()}
+                check(db.exportAll().sheets==snapshot.sheets)
+            }
+            change(0,"shipping","0")
+            change(1,"kg","3")
+            change(2,"total","33001")
+            change(2,"quantities","2;1")
+            change(3,"batch","Другая партия")
+        }
+    }
+
     @Test fun rejectChangedStockCostAndOrphanReversals()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val date="2026-03-08"

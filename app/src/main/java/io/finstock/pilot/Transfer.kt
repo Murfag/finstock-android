@@ -181,6 +181,64 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
         "StockMove · отмена документа с несовместимыми строками")
 }
 
+private fun verifyImportedPurchases(s:SalesState,sql:SupportSQLiteDatabase) {
+    val trade=s.trade.data
+    if(trade.purchases.isEmpty()) return
+    val positions=mutableMapOf<Triple<String,Int,Int>,Int>()
+    sql.query("SELECT bill,version,position FROM PurchaseLine ORDER BY rowid").use {c->
+        while(c.moveToNext()) positions[Triple(c.getString(0),c.getInt(1),c.getInt(2))]=c.position+2
+    }
+    val movements=s.stock.moves.groupBy {it.action}
+    val units=s.stock.catalog.units.associateBy {it.symbol}
+    for((id,history) in trade.purchases.groupBy {it.id}) {
+        val latest=history.first()
+        val initial=history.last()
+        val firstLines=trade.invoice(initial).lines
+        val at="Purchase · "+id.take(12)
+        checkImport(firstLines.isNotEmpty() && latest.version==history.size,at+" · версии или строки")
+        for((i,h) in history.withIndex()) {
+            checkImport(h.version==history.size-i && h.place==initial.place && h.supplier==initial.supplier &&
+                h.day==initial.day && h.freight>=0 && (h.freight==0L || h.carrier!=null) &&
+                (h.version==1 || h.reason.isNotBlank()),at+" · история закупки или доставка")
+            val lines=trade.invoice(h).lines
+            checkImport(lines.size==firstLines.size,at+" · изменилось число позиций")
+            fun where(l:PurchaseLine)="PurchaseLine · строка "+positions.getValue(Triple(id,h.version,l.position))
+            for((j,l) in lines.withIndex()) {
+                val area=where(l)
+                val first=firstLines[j]
+                checkImport(l.position==j && l.variant==first.variant && l.batch==first.batch &&
+                    l.quantities==first.quantities && l.total>=0,area+" · позиция, партия, количество или цена")
+                val unit=units.getValue(s.stock.catalog.typeOf(s.trade.item(l.variant)).unit)
+                val valid=runCatching {
+                    val sum=l.part().quantities.fold(java.math.BigDecimal.ZERO) {a,q->
+                        a+unit.read(q).also {require(it.signum()>0)}
+                    }
+                    if(unit.dimension=="Масса") number(l.kg).compareTo(sum*number(unit.factor,12))==0
+                    else l.kg.isBlank() || number(l.kg).signum()>0
+                }.getOrDefault(false)
+                checkImport(valid,area+" · kg или quantities")
+            }
+            val portions=runCatching {splitPurchase(lines.map {it.part()},h.freight)}.getOrElse {
+                throw ImportIssue(at+" · невозможно распределить стоимость")
+            }
+            for((j,l) in lines.withIndex()) {
+                val area=where(l)
+                checkImport(l.shipping==portions[j].freight,area+" · shipping, неверная доля доставки")
+                if(i!=0) continue
+                val events=movements[id+"/"+j].orEmpty()
+                val quantities=l.part().quantities
+                checkImport(events.size==quantities.size,area+" · число поступивших экземпляров")
+                for((k,m) in events.withIndex()) {
+                    val item=s.items.getValue(m.item)
+                    checkImport(m.reference==id && m.reason==RECEIPT && m.day==h.day && m.place==h.place &&
+                        item.variant==l.variant && item.batch==l.batch && number(item.initial).compareTo(number(quantities[k]))==0 &&
+                        item.cost==portions[j].total(k),area+" · расходится с приходом № "+(k+1))
+                }
+            }
+        }
+    }
+}
+
 private suspend fun PilotDb.verifyState() {
     val s=salesState()
     val book=s.trade.book
@@ -222,6 +280,7 @@ private suspend fun PilotDb.verifyState() {
     val category=Directory(book.categories)
     book.categories.forEach {category.branch(it.id)}
     verifyImportedStock(s,sql)
+    verifyImportedPurchases(s,sql)
     s.stock.active()
     for(d in s.data.deals) {
         require(s.sold(d.id).isNotEmpty() && s.trade.data.directory.any {it.id==d.customer})
