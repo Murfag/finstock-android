@@ -59,6 +59,16 @@ class TransferInstrumentation : Instrumentation() {
                         val film=products.latest.first { it.id=="film" }
                         val draft=products.template(film).resolve(mapOf("material" to "ПВД","width" to "23,5","gauge" to "80"),products.units)
                         check(draft["width"]=="23,5")
+                        val foil=Variant("v","film",1,"Полимер","295","кг")
+                        catalog.createVariant(foil,draft)
+                        val stock=isolated.stockDao()
+                        stock.savePlace(Place("store","Склад"))
+                        val weights=listOf("5","5","5","5","5.2","4.6").map { Intake(it) }
+                        val rolls=stock.receive("rolls",foil.id,"store",fx.day,"",START_STOCK,weights)
+                        val known=stock.snapshot(catalog.catalog())
+                        check(rolls.distinct().size==6 && known.quote(foil,known.active()).second==879100L)
+                        stock.issue("dispatch","store",fx.day,SHIP,mapOf(rolls.first() to "5"))
+                        check(stock.snapshot(catalog.catalog()).active().size==5)
                         val goal=Goal("g","Цель",fx.day.take(7),"USD",20000)
                         journal.saveGoal(goal)
                         journal.contribute("entry",goal.id,"",0,fx.document)

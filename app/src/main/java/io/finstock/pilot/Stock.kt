@@ -1,0 +1,200 @@
+package io.finstock.pilot
+
+import androidx.room.*
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.time.LocalDate
+
+@Entity
+data class Place(@PrimaryKey val id:String,val name:String,val primary:Boolean=false,val archived:Boolean=false)
+
+@Entity(foreignKeys=[ForeignKey(Variant::class,["id"],["variant"]),ForeignKey(Place::class,["id"],["place"])],
+    indices=[Index("variant"),Index("place")])
+data class StockItem(@PrimaryKey val id:String,val variant:String,val place:String,val batch:String,
+                     val initial:String,val cost:Long?,val source:String,val original:String,
+                     val measured:String="",val estimated:String="",val method:String="",val parameters:String="",
+                     val note:String="")
+
+@Entity(foreignKeys=[ForeignKey(StockItem::class,["id"],["item"]),ForeignKey(Place::class,["id"],["place"])],
+    indices=[Index("item"),Index("place"),Index("day"),Index("action","item",unique=true)])
+data class StockMove(@PrimaryKey val id:String,val action:String,val item:String,val place:String,val day:String,
+                     val reason:String,val before:String,val after:String,val amount:Long?,val reference:String)
+
+data class OnHand(val item:StockItem,val quantity:BigDecimal,val remainingCost:Long?,val events:List<StockMove>) {
+    val partial get()=quantity<number(item.initial)
+}
+data class Stock(val catalog:Catalog,val places:List<Place>,val items:List<StockItem>,val moves:List<StockMove>) {
+    fun on(day:String):List<OnHand> {
+        val history=moves.filter { it.day<=day }.groupBy { it.item }
+        return items.mapNotNull { item->
+            val events=history[item.id] ?: return@mapNotNull null
+            val cost=item.cost?.let { opening->events.drop(1).fold(opening) { current,m->Math.subtractExact(current,requireNotNull(m.amount)) } }
+            OnHand(item,number(events.last().after),cost,events)
+        }
+    }
+    fun active()=on("9999-12-31").filter { it.quantity.signum()>0 }
+    fun label(v:Variant):String {
+        // Only deliberately public dimensions. Never include cost, notes, site or internal IDs.
+        val type=catalog.typeOf(v)
+        val fields=catalog.template(type).fields
+        val values=catalog.values[v.id].orEmpty()
+        val public=fields.filter { it.key in listOf("material","colour","clarity","shape","width","length","gauge","grade") }
+            .mapNotNull { f->values[f.key]?.takeIf { it.isNotBlank() }?.let { it+" "+f.unit } }
+        return public.joinToString(" · ").ifBlank { v.name }
+    }
+
+    fun quote(v:Variant,rows:List<OnHand>,price:String=v.price):Pair<String,Long?> {
+        require(rows.isNotEmpty() && rows.all { it.item.variant==v.id && it.quantity.signum()>0 })
+        require(rows.distinctBy { it.item.id }.size==rows.size)
+        val t=catalog.typeOf(v)
+        val amount=rows.fold(BigDecimal.ZERO) { a,r->a+r.quantity }
+        val count=rows.size
+        val total=when {
+            price.isBlank()->null
+            t.unit==v.priceUnit->amount
+            v.priceUnit=="рулон" && t.individual->count.toBigDecimal()
+            else-> {
+                val base=catalog.units.first { it.symbol==t.unit }
+                val unit=catalog.units.first { it.symbol==v.priceUnit }
+                if(base.dimension==unit.dimension) base.into(amount.label(),unit) else null
+            }
+        }?.let { (it*number(price,6)).movePointRight(2).setScale(0,RoundingMode.HALF_UP).longValueExact() }
+        val text=buildString {
+            append(label(v))
+            if(price.isNotBlank()) append(" · "+price+" ₽/"+v.priceUnit)
+            if(t.individual) append("\n"+rows.joinToString(", ") { it.quantity.label()+" "+t.unit })
+            append("\nВсего "+(if(t.individual) "$count экз. · " else "")+amount.label()+" "+t.unit)
+            if(total!=null) append(" · "+display(total)+" ₽")
+        }
+        return text to total
+    }
+}
+
+data class Intake(val value:String,val cost:Long?=null,val measurement:LengthResult?=null,
+                  val parameters:String="",val note:String="")
+const val START_STOCK="Начальный остаток"
+const val RECEIPT="Приход"
+const val SHIP="Отгрузка"
+const val USE="На производство"
+
+@Dao
+abstract class StockDao {
+    @Query("SELECT * FROM Place ORDER BY `primary` DESC,name") abstract suspend fun places():List<Place>
+    @Query("SELECT * FROM StockItem ORDER BY rowid") abstract suspend fun items():List<StockItem>
+    @Query("SELECT * FROM StockMove ORDER BY day,rowid") abstract suspend fun moves():List<StockMove>
+    @Query("SELECT * FROM StockMove WHERE item=:item ORDER BY day DESC,rowid DESC LIMIT 1")
+    protected abstract suspend fun last(item:String):StockMove?
+    @Query("SELECT * FROM StockMove WHERE action=:action ORDER BY rowid")
+    abstract suspend fun actionRows(action:String):List<StockMove>
+    @Query("SELECT * FROM Variant WHERE id=:id") protected abstract suspend fun variant(id:String):Variant
+    @Query("SELECT * FROM ItemType WHERE id=:type AND version=:version") protected abstract suspend fun type(type:String,version:Int):ItemType
+    @Query("SELECT * FROM Measure WHERE symbol=:unit") protected abstract suspend fun measure(unit:String):Measure
+    @Query("SELECT * FROM StockItem WHERE id=:id") protected abstract suspend fun item(id:String):StockItem
+    @Query("UPDATE Place SET `primary`=0") protected abstract suspend fun clearPrimary()
+    @Upsert protected abstract suspend fun storePlace(row:Place)
+    @Insert protected abstract suspend fun addItem(row:StockItem)
+    @Insert protected abstract suspend fun addMove(row:StockMove)
+
+    @Transaction
+    open suspend fun snapshot(catalog:Catalog)=Stock(catalog,places(),items(),moves())
+
+    @Transaction
+    open suspend fun savePlace(row:Place) {
+        val places=places()
+        require(row.name.isNotBlank() && places.none { it.id!=row.id && it.name.equals(row.name.trim(),true) })
+        if(row.archived) {
+            require(items().filter { it.place==row.id }.none { number(requireNotNull(last(it.id)).after).signum()>0 })
+            require(places.any { it.id!=row.id && !it.archived })
+        }
+        val primary=!row.archived && (row.primary || places.none { it.id!=row.id && it.primary })
+        if(primary) clearPrimary()
+        storePlace(row.copy(name=row.name.trim(),primary=primary))
+        if(places().none { it.primary }) storePlace(places().first { !it.archived }.copy(primary=true))
+    }
+
+    @Transaction
+    open suspend fun receive(action:String,variantId:String,place:String,day:String,batch:String,reason:String,
+                             lines:List<Intake>,reference:String=""):List<String> {
+        require(reason in listOf(START_STOCK,RECEIPT,"Выпуск") && action.isNotBlank() && lines.isNotEmpty())
+        require(LocalDate.parse(day).toString()==day && day.length==10)
+        require(places().any { it.id==place && !it.archived })
+        val v=variant(variantId)
+        val t=type(v.type,v.version)
+        require(t.role!="Услуга" && !v.archived)
+        val unit=measure(t.unit)
+        val previous=actionRows(action)
+        if(previous.isNotEmpty()) {
+            check(lines.size==previous.size && previous.zip(lines).all { (m,line)->
+                val old=item(m.item)
+                m.day==day && m.reason==reason && m.reference==reference && old.variant==variantId &&
+                    old.place==place && old.batch==batch && old.original==line.value && old.cost==line.cost &&
+                    old.parameters==line.parameters && old.note==line.note &&
+                    old.measured==line.measurement?.measured?.label().orEmpty() &&
+                    old.estimated==line.measurement?.estimate?.label().orEmpty()
+            })
+            return previous.map { it.item }
+        }
+        return lines.map { line->
+            val quantity=unit.read(line.value)
+            require(quantity.signum()>0 && (line.cost==null || line.cost>=0))
+            val length=line.measurement
+            if(length!=null) {
+                require(t.lengthTool && t.unit=="кг" && length.net.compareTo(quantity)==0)
+                if(length.difference?.signum()?.let { it!=0 }==true) require(line.note.isNotBlank())
+            }
+            val row=StockItem(uid(),v.id,place,batch,quantity.label(),line.cost,reason,line.value,
+                length?.measured?.label().orEmpty(),length?.estimate?.label().orEmpty(),length?.method.orEmpty(),line.parameters,line.note)
+            addItem(row)
+            addMove(StockMove(uid(),action,row.id,place,day,reason,"0",row.initial,line.cost,reference))
+            row.id
+        }
+    }
+
+    // Standalone issues only. The caller must reverse the full originating document.
+    @Transaction
+    open suspend fun reverseIssue(action:String,expectedCount:Int) {
+        val lines=actionRows(action)
+        check(lines.isNotEmpty() && lines.size==expectedCount && !action.contains("/"))
+        check(places().any { it.id==lines.first().place && !it.archived })
+        check(lines.all { it.reason in listOf(SHIP,USE) && last(it.item)?.id==it.id })
+        val reversal="reverse/"+action
+        for(line in lines) {
+            addMove(StockMove(uid(),reversal,line.item,line.place,line.day,"Отмена выбытия",
+                line.after,line.before,line.amount?.let { -it },action))
+        }
+    }
+
+    @Transaction
+    open suspend fun issue(action:String,place:String,day:String,reason:String,quantities:Map<String,String>,
+                           reference:String="",approveRemainder:Boolean=false) {
+        require(action.isNotBlank() && reason in listOf(SHIP,USE) && quantities.isNotEmpty())
+        require(LocalDate.parse(day).toString()==day && day.length==10)
+        val previous=actionRows(action)
+        if(previous.isNotEmpty()) {
+            check(previous.size==quantities.size && previous.all { m-> m.place==place && m.day==day &&
+                m.reason==reason && m.reference==reference && (number(m.before)-number(m.after)).compareTo(number(quantities.getValue(m.item)))==0 })
+            return
+        }
+        for((id,input) in quantities) {
+            val row=item(id)
+            val last=requireNotNull(last(id))
+            require(last.day<=day && row.place==place && last.place==place)
+            val v=variant(row.variant)
+            val t=type(v.type,v.version)
+            val amount=measure(t.unit).read(input)
+            val available=number(last.after)
+            require(amount.signum()>0 && amount<=available)
+            if(reason==SHIP && !t.partialSale) {
+                require(amount.compareTo(available)==0)
+                require(approveRemainder || available.compareTo(number(row.initial))==0)
+            }
+            if(reason==USE && !t.partialUse) require(amount.compareTo(available)==0)
+            val rest=available-amount
+            val cost=row.cost?.let { price->
+                fun residual(q:BigDecimal)=(q*price.toBigDecimal()).divide(number(row.initial),0,RoundingMode.HALF_UP).longValueExact()
+                residual(available)-residual(rest)
+            }
+            addMove(StockMove(uid(),action,id,place,day,reason,last.after,rest.label(),cost,reference))
+        }
+    }
+}

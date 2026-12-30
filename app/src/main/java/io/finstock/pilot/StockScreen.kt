@@ -1,0 +1,217 @@
+package io.finstock.pilot
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import java.time.LocalDate
+import kotlinx.coroutines.launch
+
+@Composable
+fun StockScreen(db:PilotDb,close:()->Unit) {
+    val dao=db.stockDao()
+    val scope=journalScope()
+    var state by remember { mutableStateOf<Stock?>(null) }
+    var mode by remember { mutableStateOf("list") }
+    var problem by remember { mutableStateOf("") }
+    var placeId by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    var selection by remember { mutableStateOf(setOf<String>()) }
+    var focus by remember { mutableStateOf("") }
+    var day by remember { mutableStateOf(dateLabel(LocalDate.now().toString())) }
+    var busy by remember { mutableStateOf(false) }
+    var descending by remember { mutableStateOf(false) }
+    var history by remember { mutableStateOf("") }
+    var zero by remember { mutableStateOf(false) }
+    var all by remember { mutableStateOf(false) }
+    val clipboard=LocalClipboardManager.current
+    suspend fun reload() {
+        val catalog=db.catalogDao().catalog()
+        state=dao.snapshot(catalog)
+    }
+    DisposableEffect(Unit) {
+        val job=scope.launch {
+            try {
+                db.catalogDao().seed()
+                val default=db.journal().profile()?.location.orEmpty()
+                if(default.isNotBlank() && dao.places().isEmpty()) dao.savePlace(Place(uid(),default))
+                reload()
+            } catch (_:Exception) { problem="Не удалось загрузить остатки." }
+        }
+        onDispose {job.cancel()}
+    }
+    fun write(action:suspend ()->Unit) {
+        if(busy) return
+        busy=true
+        scope.launch {
+            try {
+                action()
+                reload()
+                mode="list";selection=emptySet();problem=""
+            } catch (_:Exception) {
+                problem="Изменения не сохранены. Проверьте склад, дату, количество и актуальный остаток."
+            } finally {busy=false}
+        }
+    }
+    fun back() {
+        if(busy) return
+        problem=""
+        when {
+            mode!="list" -> mode="list"
+            focus.isNotEmpty() -> {focus="";selection=emptySet()}
+            else -> close()
+        }
+    }
+    BackHandler {back()}
+    key(mode,focus) {
+        Sheet {
+            TextButton({back()}) {Text("Назад")}
+            Text("Склад",style=MaterialTheme.typography.headlineSmall)
+            if(problem.isNotBlank()) Text(problem,color=MaterialTheme.colorScheme.error)
+            val book=state ?: return@Sheet
+            val sites=book.places.filterNot { it.archived }
+            val site=sites.find { it.id==placeId } ?: sites.firstOrNull()
+            val catalog=book.catalog
+            if(mode=="places" || site==null) {
+                var name by remember { mutableStateOf("") }
+                Field(name,"Название места") {name=it}
+                Button({write {
+                    val id=uid()
+                    dao.savePlace(Place(id,name));placeId=id;all=false
+                }},enabled=name.isNotBlank()) {Text("Создать склад")}
+                for(p in book.places) {
+                    HorizontalDivider()
+                    Text(p.name+if(p.archived) " · в архиве" else if(p.primary) " · основной" else "")
+                    Row {
+                        if(!p.archived && !p.primary) TextButton({write {dao.savePlace(p.copy(primary=true));placeId=p.id}}) {Text("Основной")}
+                        TextButton({write {dao.savePlace(p.copy(archived=!p.archived));placeId=null}}) {Text(if(p.archived) "Вернуть" else "Скрыть")}
+                    }
+                }
+                return@Sheet
+            }
+            if(mode=="intake") {
+                ReceiveForm(book,site) { action,v,date,batch,kind,lines->
+                    write {dao.receive(action,v.id,site.id,date,batch,kind,lines);day=dateLabel(date)}
+                }
+                return@Sheet
+            }
+            val date=runCatching { parseDate(day) }.getOrNull()
+            if(mode=="history") {
+                val row=book.items.first { it.id==history }
+                Text("№ "+row.id)
+                Text("Партия · "+row.batch.ifBlank {"не указана"})
+                Text("Начальное количество · "+row.original)
+                Text("Стоимость · "+(row.cost?.let {display(it)+" ₽"} ?: "неизвестна"))
+                if(row.measured.isNotEmpty()) Text("Измерено · "+row.measured+" м")
+                if(row.estimated.isNotEmpty()) Text(row.method+" · "+row.estimated+" м")
+                if(row.parameters.isNotEmpty()) Text(row.parameters)
+                if(row.note.isNotEmpty()) Text(row.note)
+                val events=book.moves.filter { it.item==history }.asReversed()
+                val latest=events.first()
+                if(latest.reason in listOf(SHIP,USE) && "/" !in latest.action) {
+                    var confirm by remember { mutableStateOf(false) }
+                    val lines=book.moves.count { it.action==latest.action }
+                    TextButton({confirm=true}) {Text("Отменить последнее выбытие")}
+                    if(confirm) AlertDialog(onDismissRequest={confirm=false},
+                        title={Text("Вернуть все позиции документа?")},
+                        text={Text("Строк в документе · "+lines+". При наличии последующих движений отмена будет отклонена.")},
+                        confirmButton={TextButton({confirm=false;write {dao.reverseIssue(latest.action,lines)}}) {Text("Вернуть")}},
+                        dismissButton={TextButton({confirm=false}) {Text("Назад")}})
+                }
+                for(m in events) {
+                    HorizontalDivider()
+                    Text(dateLabel(m.day)+" · "+m.reason)
+                    Text(m.before+" → "+m.after+" · "+(m.amount?.let { display(it)+" ₽" } ?: "Стоимость неизвестна"))
+                    Text(m.reference.ifBlank { m.action },style=MaterialTheme.typography.bodySmall)
+                }
+                return@Sheet
+            }
+            if(mode=="list") {
+                Choice("Место",if(all) "" else site.id,listOf("")+sites.map { it.id },
+                    {id->sites.find { it.id==id }?.name ?: "Все склады"}) {
+                    all=it.isBlank();placeId=it;selection=emptySet()
+                }
+                Row {
+                    if(!all) Button({mode="intake"}) {Text("Приход")}
+                    TextButton({mode="places"}) {Text("Места хранения")}
+                }
+                Field(day,"На дату") {day=it;selection=emptySet()}
+                ToggleLabel("Показывать выбывшие",zero) {zero=it}
+            }
+            if(date==null) {Text("Введите дату в формате ДД.ММ.ГГГГ");return@Sheet}
+            val available=book.on(date).filter { (all || it.item.place==site.id) && (zero || it.quantity.signum()>0) }
+            val product=catalog.variants.find { it.id==focus }
+            if(product==null) {
+                Field(query,"Поиск по названию и свойствам") {query=it}
+                if(available.isEmpty()) Text("На эту дату остатков нет")
+                for((id,group) in available.groupBy { it.item.variant }) {
+                    val variant=catalog.variants.first { it.id==id }
+                    val label=book.label(variant)
+                    if(!(label+" "+variant.name+" "+catalog.values[id].orEmpty().values.joinToString()).contains(query.trim(),true)) continue
+                    val type=catalog.typeOf(variant)
+                    val sum=group.fold(java.math.BigDecimal.ZERO) { a,item->a+item.quantity }
+                    HorizontalDivider()
+                    TextButton({focus=id;selection=emptySet()}) {Text(variant.name)}
+                    Text(label)
+                    Text((if(type.individual) group.count { it.quantity.signum()>0 }.toString()+" экз. · " else "")+sum.label()+" "+type.unit)
+                }
+                return@Sheet
+            }
+            val type=catalog.typeOf(product)
+            val rows=available.filter { it.item.variant==product.id }.sortedBy { it.quantity }.let { if(descending) it.asReversed() else it }
+            val chosen=rows.filter { it.item.id in selection && it.quantity.signum()>0 }
+            Text(book.label(product),style=MaterialTheme.typography.titleMedium)
+            if(mode=="issue") {
+                val action=remember { uid() }
+                var reason by remember {mutableStateOf(SHIP)}
+                var amounts by remember(reason) {mutableStateOf(chosen.associate { it.item.id to it.quantity.label() })}
+                var reference by remember {mutableStateOf("")}
+                var approve by remember {mutableStateOf(false)}
+                var dateText by remember {mutableStateOf(day)}
+                Choice("Действие",reason,listOf(SHIP,USE),{it}) {reason=it}
+                Text("Только складское движение. Деньги и прибыль не меняются.")
+                Field(dateText,"Дата движения") {dateText=it}
+                Field(reference,"Основание или номер документа") {reference=it}
+                for(r in chosen) {
+                    val label=r.item.id.take(8)+" · доступно "+r.quantity.label()+" "+type.unit
+                    if(if(reason==SHIP) type.partialSale else type.partialUse)
+                        Field(amounts[r.item.id].orEmpty(),label) { amounts=amounts+(r.item.id to it) }
+                    else Text(label+" · целиком")
+                }
+                val remainder=reason==SHIP && !type.partialSale && chosen.any { it.partial }
+                if(remainder) ToggleLabel("Разрешаю отгрузить выбранный остаток целиком",approve) {approve=it}
+                Button({ write {dao.issue(action,site.id,parseDate(dateText),reason,amounts,reference,approve);day=dateText} },
+                    enabled=!busy && chosen.isNotEmpty() && (!remainder || approve)) {Text("Провести со склада")}
+                return@Sheet
+            }
+            ToggleLabel("Сначала большие",descending) {descending=it}
+            if(chosen.isNotEmpty()) {
+                val quote=runCatching { book.quote(product,chosen) }.getOrNull()
+                if(quote!=null) {
+                    Text(quote.first)
+                    TextButton({clipboard.setText(AnnotatedString(quote.first))}) {Text("Скопировать наличие")}
+                }
+                if(!all) Button({mode="issue"}) {Text("Оформить выбытие")}
+                else Text("Для выбытия выберите один склад.")
+            }
+            Row {
+                TextButton({ selection=rows.filter { it.quantity.signum()>0 }.map { it.item.id }.toSet() }) {Text("Выбрать все")}
+                TextButton({selection=emptySet()}) {Text("Снять выбор")}
+            }
+            for(row in rows) {
+                val item=row.item
+                val name=book.places.first { it.id==item.place }.name
+                HorizontalDivider()
+                if(row.quantity.signum()>0) ToggleLabel(row.quantity.label()+" "+type.unit+" · "+name,item.id in selection) {
+                    selection=if(it) selection+item.id else selection-item.id
+                } else Text("Выбыл · "+name)
+                Text(dateLabel(row.events.first().day)+" · "+(row.remainingCost?.let {display(it)+" ₽"} ?: "Стоимость неизвестна"))
+                if(item.measured.isNotBlank() || item.estimated.isNotBlank()) Text("При поступлении "+item.measured.ifBlank { "≈ "+item.estimated }+" м")
+                TextButton({history=item.id;mode="history"}) {Text("История · "+item.id.take(8))}
+            }
+        }
+    }
+}
