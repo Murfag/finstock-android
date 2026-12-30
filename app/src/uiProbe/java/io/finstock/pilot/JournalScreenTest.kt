@@ -308,6 +308,29 @@ class JournalScreenTest {
         click("Шнур")
         awaitText("Длина · 2,5 м")
     }
+    @Test fun walletReportKeepsCurrencyAndTransferLegOnReturn() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.journal().commit(Draft(kind=2,wallet="card",target="cash",amount="8300",received="100",fee="5"))
+        }
+        fun tap(label:String) {
+            awaitText(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Деньги")
+        awaitText("Всего 1695,00 RUB")
+        awaitText("Всего 100,00 USD")
+        tap("Движения · Наличные · 8300,00 ₽")
+        awaitText("Расшифровка · 8300,00 ₽")
+        ui.onNodeWithText("100,00 USD",substring=true).assertExists()
+        tap("Назад")
+        awaitText("Раздел · Деньги")
+        awaitText("Всего 100,00 USD")
+    }
+
     @Test fun warehouseReportReturnsToSelectedMethodAndRoll() {
         val db=(ui.activity.application as PilotApplication).db
         val day=java.time.LocalDate.now().toString()

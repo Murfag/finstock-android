@@ -182,8 +182,29 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     Bars(r.earned,::selectRows)
                 }
                 "Деньги"-> {
+                    Text("Остатки на "+last,style=MaterialTheme.typography.titleMedium)
+                    Text("Суммы в валюте счёта и их учётная стоимость. Остатки включают начальные суммы и долги по картам.")
+                    if(client.isNotBlank()) Text("Здесь показаны все кошельки. Выбор клиента действует на сделки и доходность.")
+                    val periods by produceState<List<WalletPeriod>?>(null,a,range) {
+                        value=null
+                        value=withContext(Dispatchers.Default) {a.book.walletPeriods(range)}
+                    }
+                    val wallets=periods
+                    if(wallets==null) {LinearProgressIndicator();return@Sheet}
+                    for((unit,bucket) in wallets.groupBy {it.wallet.currency}) {
+                        val sum=bucket.fold(java.math.BigDecimal.ZERO) {v,x->v+java.math.BigDecimal.valueOf(x.end.quantity,2)}
+                        Text("Всего "+sum.toPlainString().replace('.',',')+" "+unit,style=MaterialTheme.typography.titleMedium)
+                        for(x in bucket) {
+                            val startDay=maxOf(range.start,x.wallet.since)
+                            Text(x.name+" · "+dateLabel(startDay)+" до операций · "+display(x.start.quantity)+" "+unit)
+                            Text("На конец · "+display(x.end.quantity)+" "+unit+
+                                if(unit=="RUB") "" else " · "+rubles(x.end.rub))
+                            if(x.entries.isNotEmpty()) metric("Движения · "+x.wallet.name,x.changes())
+                        }
+                    }
+                    HorizontalDivider()
                     Choice("Группировка",group,listOf("Категория","Кошелёк","Месяц","День","Метка"),{it}) {group=it}
-                    val lines=remember(a,range) {a.book.cashLines(range)}
+                    val lines=remember(wallets) {wallets.flatMap {it.entries}.sortedByDescending {it.figure.day}}
                     val sections=listOf("Расходы","Поступления","Свои переводы · отправлено","Свои переводы · получено")
                     for((kind,section) in sections.withIndex()) {
                         Text(section,style=MaterialTheme.typography.titleMedium)

@@ -5,6 +5,7 @@ import android.graphics.pdf.PdfDocument
 import java.io.ByteArrayOutputStream
 
 fun statementRows(a:Analytics,first:String,last:String,method:String,client:String=""):Snapshot {
+    require(client.isEmpty() || a.sales.clients.any {it.id==client})
     val r=a.report(first,last,method,client)
     val context=first+" — "+last+" · "+method+" · "+if(client=="") "Все" else a.sales.trade.name(client)
     val sheets=mutableListOf<TableData>()
@@ -44,7 +45,9 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         table("Расходы ИП",r.common)
         table("Налоги",r.taxes)
         table("Остатки",r.inventory)
-        table("Движения",a.book.cashLines(first..last).map {it.signed()})
+        val cash=a.book.cashLines(first..last)
+        table("Движения",cash.map {it.signed()})
+        table("Остатки денег",a.book.walletPeriods(first..last,cash).map {it.balance()})
         val values=a.sales.replay(method,last,a.usage).movements
         table("Выпуск",a.sales.stock.moves.filter {it.day in first..last && it.reason=="Выпуск"}.map {m->
             val v=a.sales.trade.item(a.sales.items.getValue(m.item).variant)

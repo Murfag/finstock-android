@@ -354,3 +354,24 @@ internal fun Ledger.cashLines(range:ClosedRange<String>):List<CashLine> {
         }
     }
 }
+
+internal data class WalletPeriod(
+    val wallet:Wallet,val day:String,val start:CurrencyState,val end:CurrencyState,
+    val entries:List<CashLine>
+) {
+    val name=wallet.name+" · "+wallet.currency+(if(wallet.archived) " · в архиве" else "")
+    fun balance()=Figure(day,name+" · "+display(end.quantity)+" "+wallet.currency,end.rub)
+    fun changes()=entries.map {it.signed()}
+}
+
+// Use the original transaction order, including for different exchanges on the same day.
+// The first balance is after any opening amount and before the first movement of the period.
+internal fun Ledger.walletPeriods(range:ClosedRange<String>,lines:List<CashLine> = cashLines(range)):List<WalletPeriod> {
+    val before=Valuation(wallets,live.filter {it.revision.day<range.start}).state
+    val after=if(live.none {it.revision.day>range.endInclusive}) valuation.state
+        else Valuation(wallets,live.filter {it.revision.day<=range.endInclusive}).state
+    val byId=lines.groupBy {it.wallet.id}
+    return wallets.filter {it.since<=range.endInclusive}.map {w->
+        WalletPeriod(w,range.endInclusive,before.getValue(w.id),after.getValue(w.id),byId[w.id].orEmpty())
+    }
+}

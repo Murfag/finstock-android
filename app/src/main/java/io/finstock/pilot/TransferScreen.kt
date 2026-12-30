@@ -34,6 +34,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
     var replace by remember {mutableStateOf(false)}
     var from by remember {mutableStateOf(dateLabel(LocalDate.now().withDayOfYear(1).toString()))}
     var to by remember {mutableStateOf(todayLabel())}
+    var client by remember {mutableStateOf("")}
     var method by remember {mutableStateOf(methods.first())}
     fun task(block:suspend ()->String) {
         if(busy) return
@@ -98,7 +99,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                 }
                 "backup","export","report","pdf"->{
                     val snap=if(operation=="report" || operation=="pdf") withContext(Dispatchers.Default) {
-                        statementRows(db.analytics(),parseDate(from),parseDate(to),method)
+                        statementRows(db.analytics(),parseDate(from),parseDate(to),method,client)
                     } else db.exportAll()
                     val count=withContext(Dispatchers.IO) {
                         val bytes=when(operation) {
@@ -159,7 +160,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                         val issues=withContext(Dispatchers.IO+NonCancellable) {
                             db.restoreWithNotices(trial) {schedule(app,it)}
                         }
-                        preview=null;previous=null;form.reset()
+                        preview=null;previous=null;client="";form.reset()
                         "Загружено записей · "+trial.next.size()+
                             if(issues==0) "" else ". Проверьте напоминания. Не удалось обновить в Android · "+issues
                     }
@@ -196,7 +197,16 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         Field(from,"Отчёт с") {from=it}
         Field(to,"По") {to=it}
         Choice("Оценка",method,methods,{it}) {method=it}
-        Button({operation="report";excel.launch("Report-"+LocalDate.now()+".xlsx")},enabled=consent) {Text("Отчёт Excel")}
-        Button({operation="pdf";pdf.launch("Report-"+LocalDate.now()+".pdf")},enabled=consent) {Text("Отчёт PDF")}
+        val clients by produceState<Map<String,String>?>(null,db,visible,trial) {
+            if(visible) value=db.tradeDao().parties().filter {it.customer}.associate {it.id to it.name}
+        }
+        val names=clients.orEmpty()
+        if(names.isNotEmpty()) Choice("Клиент для отчёта",client,listOf("")+names.keys,
+            {if(it.isEmpty()) "Все" else names[it].orEmpty()}) {client=it}
+        if(client.isNotEmpty()) Text("Только итоги и сделки выбранного клиента. Общие расходы, остатки и другие кошельки не выгружаются.")
+        else Text("Общий отчёт включает личные и предпринимательские операции, остатки и долги.")
+        val ready=consent && clients!=null && (client.isEmpty() || client in names)
+        Button({operation="report";excel.launch("Report-"+LocalDate.now()+".xlsx")},enabled=ready) {Text("Отчёт Excel")}
+        Button({operation="pdf";pdf.launch("Report-"+LocalDate.now()+".pdf")},enabled=ready) {Text("Отчёт PDF")}
     }
 }

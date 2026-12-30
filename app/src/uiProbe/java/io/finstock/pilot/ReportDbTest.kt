@@ -13,6 +13,36 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class ReportDbTest {
+    @Test fun historicalWalletBalancesUseTheCorrectDateAndFilterClients()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val j=db.journal()
+            val first="2026-03-01"
+            val last="2026-03-31"
+            j.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            j.addWallet(Wallet("late","Вклад","RUB",100000,"2026-04-01"))
+            j.commit(Draft(wallet="card",kind=2,target="cash",amount="8300",received="100",day="2026-02-28"))
+            j.commit(Draft(wallet="cash",kind=0,label="Кафе",amount="10",day=first))
+            j.commit(Draft(wallet="card",kind=1,label="Личный доход",amount="90",day=last))
+            j.commit(Draft(wallet="card",kind=0,label="Будущий платёж",amount="45",day="2026-04-02"))
+            db.tradeDao().saveParty(Party("client","Клиент",customer=true))
+            val a=db.analytics()
+            val windows=a.book.walletPeriods(first..last).associateBy {it.wallet.id}
+            check(windows.keys==setOf("card","cash"))
+            val usd=windows.getValue("cash")
+            check(usd.start==CurrencyState(10000L,830000L) && usd.end==CurrencyState(9000L,747000L))
+            check(usd.changes().single().value == -83000L)
+            val rub=windows.getValue("card")
+            check(rub.start.quantity==170000L && rub.end.quantity==179000L)
+            val all=statementRows(a,first,last,methods.first())
+            check(all.table("Остатки денег").rows.map {it[2]}.toSet()==setOf("1790.00","7470.00"))
+            val filtered=statementRows(a,first,last,methods.first(),"client")
+            check(filtered.sheets.map {it.name}==listOf("Итоги","Сделки","Ожидается"))
+            check(filtered.sheets.flatMap {it.rows}.flatten().none {it?.contains("Кафе")==true})
+            check(runCatching {statementRows(a,first,last,methods.first(),"unknown")}.isFailure)
+        } finally {db.close()}
+    }
+
     @Test fun movementsKeepBothCurrenciesAndChargeOnlyTheFee()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {
