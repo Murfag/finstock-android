@@ -865,5 +865,8 @@ class JournalScreenTest {
         find("Я должен · 0,00 ₽")
         find("Мне должны · 300,00 ₽")
         find("Закрыто или без остатка · 1")
+        tap("Назад")
+        find("Настройки")
+        ui.waitForIdle()
     }
 }

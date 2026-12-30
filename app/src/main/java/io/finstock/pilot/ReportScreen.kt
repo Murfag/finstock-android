@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -62,6 +63,7 @@ private fun Bars(rows:List<Figure>,select:(List<Figure>)->Unit) {
 @Composable
 fun ReportScreen(db:PilotDb,close:()->Unit) {
     val scope=journalScope()
+    val focus=LocalFocusManager.current
     var model by remember {mutableStateOf<Analytics?>(null)}
     var first by remember {mutableStateOf(dateLabel(LocalDate.now().withDayOfYear(1).toString()))}
     var last by remember {mutableStateOf(todayLabel())}
@@ -142,7 +144,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
             Field(last,"По") {last=it}
             Choice("Оценка",method,methods,{it}) {method=it}
             Choice("Клиент для прибыли",client,listOf("")+s.clients.map {it.id},{if(it=="") "Все" else s.trade.name(it)}) {client=it}
-            Button({refresh()},enabled=!busy) {Text("Рассчитать")}
+            Button({focus.clearFocus();refresh()},enabled=!busy) {Text("Рассчитать")}
             val compare=comparison ?: return@Sheet
             val r=compare.chosen
             if(applied!=listOf(first,last,method,client)) {Text("Примените новые параметры");return@Sheet}
