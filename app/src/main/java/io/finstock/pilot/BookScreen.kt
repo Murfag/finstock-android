@@ -29,10 +29,11 @@ private fun WalletPicker(title: String, wallets: List<Wallet>, current: Wallet, 
 }
 
 @Composable
-private fun Editor(initial: Draft, available: List<Wallet>, dao: Journal, writer: DraftWriter,
+private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWriter,
                    done: () -> Unit) {
     var draft by remember { mutableStateOf(initial) }
     var day by remember { mutableStateOf(runCatching { dateLabel(initial.day) }.getOrDefault(initial.day)) }
+    val available=ledger.wallets.filterNot { it.archived }
     val from=available.first { it.id==draft.wallet }
     val to=available.firstOrNull { it.id==draft.target }
     val transfer=draft.kind==2
@@ -42,13 +43,22 @@ private fun Editor(initial: Draft, available: List<Wallet>, dao: Journal, writer
     var error by remember { mutableStateOf("") }
     val draftFailed by writer.failed.collectAsState()
 
+    var browsing by remember { mutableStateOf(false) }
+    var impacts by remember { mutableStateOf<List<String>>(emptyList()) }
     fun update(next: Draft) {
         if (busy) return
         draft=next.copy(day=runCatching { parseDate(day) }.getOrDefault(day))
         writer.write(draft)
         error=""
     }
-    fun finish(post: Boolean) {
+    if(browsing) {
+        CategoryPage(dao,ledger.categories,draft.kind,{
+            update(draft.copy(categoryId=it.id,label=Directory(ledger.categories).path(it.id)))
+            browsing=false
+        },{browsing=false})
+        return
+    }
+    fun finish(post: Boolean, confirmed:Boolean=false) {
         if (busy) return
         busy=true
         scope.launch {
@@ -57,7 +67,12 @@ private fun Editor(initial: Draft, available: List<Wallet>, dao: Journal, writer
                 if (post) {
                     val iso=runCatching { parseDate(day) }.getOrNull()
                     require(iso!=null)
-                    dao.commit(draft.copy(day=iso))
+                    val row=draft.copy(day=iso)
+                    if(!confirmed && (row.base>0 || ledger.live.any { it.revision.day>iso })) {
+                        impacts=withContext(Dispatchers.Default) { ledger.impact(row,false) }
+                        if(impacts.isNotEmpty()) return@launch
+                    }
+                    dao.commit(row)
                 } else dao.discard(draft.action)
                 done()
             } catch (e: CancellationException) { throw e }
@@ -67,6 +82,10 @@ private fun Editor(initial: Draft, available: List<Wallet>, dao: Journal, writer
             finally { busy=false }
         }
     }
+    if(impacts.isNotEmpty()) AlertDialog(onDismissRequest={impacts=emptyList()},
+        title={Text("Изменятся последующие операции")},text={ImpactList(impacts)},
+        confirmButton={ TextButton({impacts=emptyList();finish(true,true)}) { Text("Пересчитать") } },
+        dismissButton={TextButton({impacts=emptyList()}) { Text("Назад") }})
     BackHandler { finish(false) }
     Sheet {
         Text(if(draft.base>0) "Исправить · ${titles[draft.kind]}" else titles[draft.kind],
@@ -79,11 +98,17 @@ private fun Editor(initial: Draft, available: List<Wallet>, dao: Journal, writer
             val preview=result.getOrNull()?.let { "= "+display(it)+" "+from.unit() }
             Text(preview ?: if(result.exceptionOrNull()?.message=="Деление на ноль") "Деление на ноль" else "Проверьте выражение")
         }
-        if(!transfer) Field(draft.label,"Категория") { update(draft.copy(label=it)) }
+        if(!transfer) {
+            Field(draft.label,"Категория") { update(draft.copy(label=it,categoryId=null)) }
+            TextButton({browsing=true}) { Text("Выбрать или создать категорию") }
+        }
         if(fx && to!=null) {
-            Field(draft.received,"Зачислить, ${to.unit()}") { update(draft.copy(received=it)) }
+            val credit=runCatching { transferCredit(draft,false) }.getOrNull()
+            Field(if(draft.rate.isEmpty()) draft.received else credit?.let(::display).orEmpty(),"Зачислить, ${to.unit()}") {
+                update(draft.copy(received=it,rate=""))
+            }
             val rate=runCatching { MoneyExpression.evaluate(draft.amount).toBigDecimal().divide(
-                MoneyExpression.evaluate(draft.received).toBigDecimal(),6,RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() }.getOrNull()
+                requireNotNull(credit).toBigDecimal(),6,RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() }.getOrNull()
             if(rate!=null) Text("1 ${to.currency} ≈ $rate ${from.currency}")
         }
         Row {
@@ -93,18 +118,35 @@ private fun Editor(initial: Draft, available: List<Wallet>, dao: Journal, writer
         if (draftFailed) Text("Черновик не сохранён. Не закрывайте форму до записи.",color=MaterialTheme.colorScheme.error)
         if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
         WalletPicker(if(transfer) "Откуда" else "Счёт",available,from) { w ->
-            update(draft.copy(wallet=w.id,target=if(w==to) from.id else draft.target,received=""))
+            update(draft.copy(wallet=w.id,target=if(w==to) from.id else draft.target,received="",rate=""))
         }
         if (transfer && to!=null) {
-            WalletPicker("Куда",available.filter { it!=from },to) { update(draft.copy(target=it.id,received="")) }
+            WalletPicker("Куда",available.filter { it!=from },to) { update(draft.copy(target=it.id,received="",rate="")) }
             if (!fx) Text("К зачислению · ${draft.amount} ${to.unit()}")
         }
+        if(fx && to!=null) {
+            Field(draft.rate,"Курс · 1 ${to.currency} в ${from.currency}") { update(draft.copy(rate=it,received="")) }
+            Text("Укажите курс или сумму зачисления. При ручном курсе зачисление вычисляется автоматически.")
+        }
+        if(transfer) {
+            Field(draft.fee,"Комиссия, ${from.unit()} · необязательно") { update(draft.copy(fee=it)) }
+            val total=runCatching { MoneyExpression.evaluate(draft.amount)+
+                if(draft.fee.isBlank()) 0 else MoneyExpression.evaluate(draft.fee) }.getOrNull()
+            if(total!=null) Text("Всего к списанию · "+display(total)+" "+from.unit())
+        }
+        if(from.currency!="RUB" || fx) Text("Оценка в рублях по средней стоимости остатка на счёте.")
+        if(!transfer && draft.kind==1 && from.currency!="RUB")
+            Field(draft.incomeRub,"Стоимость дохода, ₽ · если известна") { update(draft.copy(incomeRub=it)) }
+        Calculator(draft.amount) { update(draft.copy(amount=it)) }
         Field(day,"Дата · ДД.ММ.ГГГГ") { if(!busy) { day=it;update(draft) } }
-        if (!transfer) Row {
+        Row {
             FilterChip(!draft.business,{ update(draft.copy(business=false)) },{Text("Личное")})
             Spacer(Modifier.width(10.dp))
             FilterChip(draft.business,{ update(draft.copy(business=true)) },{Text("ИП")})
         }
+        Field(draft.title,"Название") { update(draft.copy(title=it)) }
+        Field(draft.tags,"Теги через запятую") { update(draft.copy(tags=it)) }
+        Field(draft.note,"Комментарий или основание") { update(draft.copy(note=it)) }
         Text("При выходе из приложения черновик сохраняется. «Назад» удаляет его без проведения.",
             style=MaterialTheme.typography.bodySmall)
     }
@@ -123,10 +165,18 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
     var settings by remember { mutableStateOf(false) }
     var cancelled by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var filters by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf(MoneyFilter()) }
+    val visible=remember(ledger,filter,cancelled) { filter.select(ledger,cancelled) }
+    val directory=remember(ledger.categories) { Directory(ledger.categories) }
     val legacy=wallets==legacyWallets
     val editing=draft
     if(editing!=null) {
-        Editor(editing,available,dao,writer) { draft=null;details=null }
+        Editor(editing,ledger,dao,writer) { draft=null;details=null }
+        return
+    }
+    if(filters) {
+        FilterPage(filter,ledger,{filters=false}) { filter=it;filters=false }
         return
     }
     if(settings) {
@@ -136,6 +186,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
             Button(changePin) { Text("Сменить PIN") }
             OutlinedButton(lock) { Text("Заблокировать") }
             OutlinedButton(addWallet) { Text("Добавить кошелёк") }
+            wallets.forEach { w-> key(w.id) { WalletSettings(w,dao) } }
             if (legacy) TextButton(backup) { Text("Копия") }
             Text("Сборка для испытаний. Используйте вымышленные данные. Копии M00 содержат только действующие операции двух исходных кошельков без версий и назначения ИП.")
             TextButton({ settings=false }) { Text("Назад") }
@@ -156,8 +207,10 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
             TextButton({ details=null }) { Text("К журналу") }
             Text("История операции",style=MaterialTheme.typography.headlineSmall)
             versions.firstOrNull()?.let { row ->
-                if(!row.revision.voided && links.isEmpty()) Button({begin(row.edit())}) { Text("Исправить") }
-                OutlinedButton({begin(row.edit().copy(base=0,document=UUID.randomUUID().toString(),
+                val active=available.any { it.id==row.wallet } && (row.target==null || available.any { it.id==row.target })
+                if(!active) Text("Верните счёт из архива, чтобы повторить или исправить операцию.")
+                if(active && !row.revision.voided && links.isEmpty()) Button({begin(row.edit())}) { Text("Исправить") }
+                if(active) OutlinedButton({begin(row.edit().copy(base=0,document=UUID.randomUUID().toString(),
                     day=java.time.LocalDate.now().toString()))}) { Text("Повторить") }
             }
             links.forEach { link ->
@@ -168,9 +221,22 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
                 val r=row.revision
                 Text("Версия ${r.version} · "+if(r.voided) "Отмена" else titles[r.kind],style=MaterialTheme.typography.titleMedium)
                 Text(r.label+" · "+dateLabel(r.day))
+                if(r.title.isNotBlank()) Text(r.title)
+                if(r.tags.isNotBlank()) Text("Теги · "+r.tags)
+                if(r.note.isNotBlank()) Text(r.note)
+                if(row.fee>0) Text("Комиссия · "+display(row.fee)+" "+byId.getValue(row.wallet).unit())
                 Text(r.source+" · "+if (r.business) "ИП" else "Личное")
                 val w=byId.getValue(row.wallet)
                 Text("${w.name}   ${display(row.amount)} ${w.unit()}")
+                if(w.currency!="RUB" && r.action==versions.first().revision.action && !r.voided) {
+                    val cost=ledger.valuation.costs[r.document]
+                    val rub=cost?.rub
+                    if(rub==null) Text("Нет стоимости в рублях") else {
+                        val rate=rub.toBigDecimal().divide(kotlin.math.abs(row.amount).toBigDecimal(),6,RoundingMode.HALF_UP).stripTrailingZeros()
+                        Text(display(rub)+" ₽ · 1 "+w.currency+" ≈ "+rate.toPlainString()+" ₽")
+                        Text(cost.origin)
+                    }
+                }
                 row.target?.let { to ->
                     val target=byId.getValue(to)
                     Text("${target.name}   +${display(row.received!!)} ${target.unit()}")
@@ -191,12 +257,16 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
             }
             Card(colors=CardDefaults.cardColors(containerColor=Color(0xff114c41),contentColor=Color.White)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    wallets.forEachIndexed { index,w ->
+                    available.forEachIndexed { index,w ->
                         val total=display(ledger.balances.getValue(w.id))+" "+w.unit()
                         if (index==0) {
                             Text(w.name+" · "+if(w.business) "ИП" else "Личное")
                             Text(total,style=MaterialTheme.typography.headlineMedium)
                         } else Text(w.name+"   "+total)
+                        if(w.currency!="RUB" && ledger.balances[w.id]!=0L) {
+                            val rub=ledger.valuation.state[w.id]?.rub
+                            Text(rub?.let { "Стоимость · "+display(it)+" ₽" } ?: "Не хватает данных для итога в рублях")
+                        }
                     }
                 }
             }
@@ -216,20 +286,28 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,
                 verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                 Text(if(cancelled) "Отменённые" else "Операции",style=MaterialTheme.typography.titleMedium)
+                TextButton({filters=true}) { Text(if(filter==MoneyFilter()) "Фильтр" else "Отбор ✓") }
                 TextButton({cancelled=!cancelled}) { Text(if(cancelled) "Действующие" else "Отменённые") }
             }
         }
-        val visible=ledger.rows.filter { it.revision.voided==cancelled }
+        if(filter!=MoneyFilter()) item {
+            Text("Найдено · "+visible.size)
+            totals(wallets,visible).forEach { (currency,total) ->
+                Text("+ "+display(total.income)+"   − "+display(total.expense)+" "+currency)
+            }
+            TextButton({filter=MoneyFilter()}) { Text("Сбросить отбор") }
+        }
         if (visible.isEmpty()) item { Text(if(cancelled) "Нет отменённых операций" else "Пока записей нет.") }
         items(visible,key={it.revision.action}) { row ->
             val r=row.revision
             val w=byId.getValue(row.wallet)
-            ListItem(modifier=Modifier.clickable {details=r.document},headlineContent={ Text(r.label) },
+            ListItem(modifier=Modifier.clickable {details=r.document},headlineContent={ Text(r.title.ifBlank { r.categoryId?.let(directory::path) ?: r.label }) },
                 supportingContent={ Text(dateLabel(r.day)+" · "+w.name+" · "+if(r.business) "ИП" else "Личное") },
                 trailingContent={
                     Column {
                         Text(display(row.amount)+" "+w.unit(),color=if(row.amount<0) Color(0xffa43e2d) else Color(0xff126451))
                         if (row.target!=null) Text("+"+display(row.received!!)+" "+byId.getValue(row.target).unit())
+                        if(row.fee>0) Text("Сбор −"+display(row.fee)+" "+w.unit())
                         if(!cancelled) TextButton({ remove=row }) { Text("Отменить") }
                     }
                 })
@@ -237,10 +315,12 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
         }
     }
     remove?.let { row ->
+        val changes=remember(row,ledger) { ledger.impact(row.edit(),true) }
         AlertDialog(onDismissRequest={remove=null},title={Text("Отменить операцию?")},
             text={Column {
                 Text(row.revision.label+" · "+display(row.amount)+" "+byId.getValue(row.wallet).unit())
                 Text("Движения будут исключены из остатков. История сохранится.")
+                if(changes.isNotEmpty()) ImpactList(changes)
             }},
             confirmButton={ TextButton({
                 remove=null

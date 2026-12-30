@@ -114,8 +114,13 @@ def finance(nodes):
                                     if ui.find(nodes, "Pilot"):
                                         nodes = ui.action(nodes, "Pilot", "first-account-ledger")
                                         add = ui.find(nodes, "Add transaction|New transaction|Add")
+                                        add = add or next((n for n in nodes if n["id"] == "fab" and n["tap"]), None)
                                         if add:
-                                            ui.tap(add, "first-transaction")
+                                            nodes = ui.tap(add, "first-transaction")
+                                            if ui.find(nodes,"Deposit|Income"):
+                                                nodes = ui.action(nodes,"Deposit|Income","deposit-entry")
+                                            if ui.find(nodes,"Transfer"):
+                                                ui.action(nodes,"Transfer","transfer-entry")
                             return
                 break
         button = ui.find(nodes, "Skip|Get started|Start fresh|Start from scratch|Next|Continue|"
@@ -138,7 +143,14 @@ def finance(nodes):
                     select(nodes, "Transfer", "transfer-entry")
             nodes = launch("return-home")
             if ui.find(nodes, "More options"):
-                select(nodes, "More options", "transaction-types")
+                options = select(nodes, "More options", "transaction-types")
+                if ui.find(options,"Income"):
+                    select(options,"Income","income-form")
+                    nodes = launch("return-to-ledger")
+                    if ui.find(nodes,"More options"):
+                        options = select(nodes,"More options","transfer-options")
+                        if ui.find(options,"Transfer"):
+                            select(options,"Transfer","transfer-form")
 
 
 if __name__ == "__main__":

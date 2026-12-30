@@ -26,7 +26,8 @@ data class Profile(@PrimaryKey val id: Int = 1, val location: String = "")
 data class Wallet(
     @PrimaryKey val id: String, val name: String, val currency: String,
     val opening: Long, val since: String, val business: Boolean = false,
-    val archived: Boolean = false, val profile: Int = 1
+    val archived: Boolean = false, val profile: Int = 1,
+    @ColumnInfo(defaultValue="'Карта'") val type: String = "Карта", val openingRub: Long? = null
 )
 
 @Entity(foreignKeys = [ForeignKey(Profile::class, ["id"], ["profile"])], indices = [Index("profile")])
@@ -37,7 +38,11 @@ data class Document(@PrimaryKey val id: String, val profile: Int = 1)
 data class Revision(
     @PrimaryKey val action: String, val document: String, val version: Int,
     val day: String, val kind: Int, val label: String, val business: Boolean,
-    val voided: Boolean, val source: String, val recorded: Long
+    val voided: Boolean, val source: String, val recorded: Long, val categoryId: String? = null,
+    @ColumnInfo(defaultValue="''") val title: String = "",
+    @ColumnInfo(defaultValue="''") val note: String = "",
+    @ColumnInfo(defaultValue="''") val tags: String = "",
+    @ColumnInfo(defaultValue="''") val rate: String = "", val incomeRub: Long? = null
 )
 
 @Entity(primaryKeys = ["action", "leg"], indices = [Index("wallet")],
@@ -58,58 +63,93 @@ data class Draft(
     @PrimaryKey val slot: Int = 1, val action: String = java.util.UUID.randomUUID().toString(),
     val document: String = action, val base: Int = 0, val day: String = java.time.LocalDate.now().toString(),
     val kind: Int, val wallet: String, val target: String = "", val amount: String = "",
-    val received: String = "", val label: String = "", val business: Boolean = false
+    val received: String = "", val label: String = "", val business: Boolean = false, val categoryId: String? = null,
+    @ColumnInfo(defaultValue="''") val title: String = "",
+    @ColumnInfo(defaultValue="''") val note: String = "",
+    @ColumnInfo(defaultValue="''") val tags: String = "",
+    @ColumnInfo(defaultValue="''") val rate: String = "",
+    @ColumnInfo(defaultValue="''") val fee: String = "",
+    @ColumnInfo(defaultValue="''") val incomeRub: String = ""
 )
 
 data class Posted(@Embedded val revision: Revision, val wallet: String, val amount: Long,
-                  val target: String?, val received: Long?) {
+                  val target: String?, val received: Long?, val fee: Long=0, val creation:Long=0) {
     fun edit() = Draft(document = revision.document, base = revision.version, day = revision.day,
         kind = revision.kind, wallet = wallet, target = target.orEmpty(),
         amount = display(kotlin.math.abs(amount)), received = received?.let(::display).orEmpty(),
-        label = revision.label, business = revision.business)
+        label = revision.label, business = revision.business, categoryId = revision.categoryId,
+        title=revision.title, note=revision.note, tags=revision.tags, rate=revision.rate,
+        fee=if(fee==0L) "" else display(fee), incomeRub=revision.incomeRub?.let(::display).orEmpty())
 
     fun legacy(): Entry {
         check(wallet == "card" && (target == null || target == "cash"))
-        check(!revision.business)
+        check(!revision.business && fee==0L && revision.categoryId==null && revision.title.isEmpty() &&
+            revision.note.isEmpty() && revision.tags.isEmpty() && revision.rate.isEmpty() && revision.incomeRub==null)
         return Entry(revision.document, revision.day, revision.label, amount, received ?: 0L, revision.kind)
     }
 }
 
-data class Ledger(val wallets: List<Wallet>, val rows: List<Posted>, val draft: Draft?) {
+data class Ledger(val wallets: List<Wallet>, val rows: List<Posted>, val draft: Draft?, val categories: List<Category> = emptyList()) {
+    val valuation by lazy { Valuation(wallets,rows) }
     val live = rows.filterNot { it.revision.voided }
     val balances = wallets.associate { it.id to it.opening }.toMutableMap().apply {
         live.forEach { row ->
-            this[row.wallet] = Math.addExact(getValue(row.wallet), row.amount)
+            this[row.wallet] = Math.subtractExact(Math.addExact(getValue(row.wallet), row.amount),row.fee)
             row.target?.let { this[it] = Math.addExact(getValue(it), requireNotNull(row.received)) }
         }
     }
 }
 
 private const val POSTED = """
-SELECT r.*, a.wallet, a.amount, b.wallet AS target, b.amount AS received
-FROM Revision r JOIN Movement a ON a.action=r.action AND a.leg=0
-LEFT JOIN Movement b ON b.action=r.action AND b.leg=1 """
+SELECT r.*, d.rowid AS creation, a.wallet, a.amount, b.wallet AS target, b.amount AS received, COALESCE(-f.amount,0) AS fee
+FROM Revision r JOIN Document d ON d.id=r.document JOIN Movement a ON a.action=r.action AND a.leg=0
+LEFT JOIN Movement b ON b.action=r.action AND b.leg=1
+LEFT JOIN Movement f ON f.action=r.action AND f.leg=2 """
 private const val LATEST = """
 WHERE r.version=(SELECT max(p.version) FROM Revision p WHERE p.document=r.document) """
 
 @Dao
 abstract class Journal {
-    // Room observes all four tables. SELECT EXISTS keeps the signal independent of ledger size.
+    // Room observes changes to journal tables. SELECT EXISTS keeps the signal independent of ledger size.
     @Query("""SELECT EXISTS(SELECT 1 FROM Wallet) + EXISTS(SELECT 1 FROM Revision)
-                 + EXISTS(SELECT 1 FROM Movement) + EXISTS(SELECT 1 FROM Profile)""")
+                 + EXISTS(SELECT 1 FROM Movement) + EXISTS(SELECT 1 FROM Profile) + EXISTS(SELECT 1 FROM Category)""")
     abstract fun changes(): kotlinx.coroutines.flow.Flow<Int>
 
     @Query("SELECT * FROM Profile WHERE id=1") abstract suspend fun profile(): Profile?
     @Insert protected abstract suspend fun addProfile(profile: Profile)
     @Query("SELECT * FROM Wallet ORDER BY rowid") abstract suspend fun wallets(): List<Wallet>
     @Insert protected abstract suspend fun insertWallet(wallet: Wallet)
+    @Query("SELECT * FROM Category ORDER BY name") abstract suspend fun categories(): List<Category>
+    @Upsert protected abstract suspend fun writeCategory(category: Category)
+    @Update protected abstract suspend fun updateWallet(wallet: Wallet)
+    @Transaction
+    open suspend fun saveCategory(category: Category) {
+        val value=category.copy(name=category.name.trim())
+        Directory(categories()).validate(value)
+        writeCategory(value)
+    }
+
+    @Transaction
+    open suspend fun changeWallet(id: String, name: String, archived: Boolean, openingRub: Long? = null) {
+        val all=wallets()
+        val wallet=all.first { it.id==id }
+        val clean=name.trim()
+        require(clean.length in 1..80 && all.none { it.id!=id && it.name.equals(clean,true) })
+        if(archived) {
+            require(all.any { it.id!=id && !it.archived })
+            require(draft()?.let { it.wallet==id || it.target==id } != true)
+        }
+        if(openingRub!=null) require(wallet.currency!="RUB" && wallet.opening>0 && openingRub>0)
+        updateWallet(wallet.copy(name=clean,archived=archived,openingRub=openingRub ?: wallet.openingRub))
+    }
+
     @Insert protected abstract suspend fun addDocument(document: Document)
     @Insert protected abstract suspend fun addRevision(revision: Revision)
     @Insert protected abstract suspend fun addMovement(movement: Movement)
     @Insert protected abstract suspend fun addDependency(link: Dependency)
     @Query("SELECT * FROM Dependency WHERE parent=:id OR child=:id")
     abstract suspend fun links(id: String): List<Dependency>
-    @Query(POSTED + LATEST + "ORDER BY r.day DESC, r.rowid DESC")
+    @Query(POSTED + LATEST + "ORDER BY r.day DESC, d.rowid DESC")
     protected abstract suspend fun current(): List<Posted>
     @Query(POSTED + "WHERE r.document=:id ORDER BY r.version DESC")
     abstract suspend fun history(id: String): List<Posted>
@@ -125,7 +165,7 @@ abstract class Journal {
     }
 
     @Transaction
-    open suspend fun ledger() = Ledger(wallets(), current(), draft())
+    open suspend fun ledger() = Ledger(wallets(), current(), draft(), categories())
 
     @Transaction
     open suspend fun setup(profile: Profile, first: Wallet, extra: Wallet? = null) {
@@ -138,6 +178,8 @@ abstract class Journal {
     @Transaction
     open suspend fun addWallet(row: Wallet) {
         require(row.name.isNotBlank() && row.name.length <= 80 && row.id.isNotBlank())
+        require(row.type in walletTypes)
+        require(row.openingRub==null || (row.openingRub>0 && row.currency!="RUB" && row.opening>0))
         require(row.opening in -99999999999999L..99999999999999L)
         require(java.util.Currency.getInstance(row.currency).defaultFractionDigits == 2)
         java.time.LocalDate.parse(row.since)
@@ -149,6 +191,13 @@ abstract class Journal {
     open suspend fun link(parent: String, child: String) {
         require(parent != child)
         check(listOf(parent,child).all { history(it).firstOrNull()?.revision?.voided == false })
+        check(links(child).none { it.child==child })
+        var ancestor: String?=parent
+        val seen=mutableSetOf(child)
+        while(ancestor!=null) {
+            check(seen.add(ancestor))
+            ancestor=links(ancestor).firstOrNull { it.child==ancestor }?.parent
+        }
         addDependency(Dependency(parent, child))
     }
 
@@ -161,30 +210,57 @@ abstract class Journal {
         val to = if (row.kind == 2) available.getValue(row.target) else null
         require(to == null || from.id != to.id)
         if (!cancel) require(listOfNotNull(from,to).all { !it.archived && it.since <= row.day })
-        val label = if (to == null) row.label.trim() else from.name + " → " + to.name
+        val prior = history(row.document).firstOrNull()
+        val directory = if (row.categoryId!=null) Directory(categories()) else null
+        val label = when {
+            cancel -> requireNotNull(prior).revision.label
+            to!=null -> from.name + " → " + to.name
+            row.categoryId!=null -> {
+                val path=directory!!.branch(row.categoryId)
+                require(path.last().kind==row.kind)
+                require(prior?.revision?.categoryId==row.categoryId || path.none { it.hidden })
+                directory.path(row.categoryId)
+            }
+            else -> row.label.trim()
+        }
+        require(row.title.length<=256 && row.note.length<=256 && row.tags.length<=256)
+        require(to==null || row.categoryId==null)
+        val fee=if (to==null || row.fee.isBlank()) 0L else MoneyExpression.evaluate(row.fee)
+        val basis=if (row.kind==1 && from.currency!="RUB" && row.incomeRub.isNotBlank())
+            MoneyExpression.evaluate(row.incomeRub) else null
         require(label.length in 1..1024)
         val debit = MoneyExpression.evaluate(row.amount) * (if (row.kind == 1) 1 else -1)
-        val credit = if (to == null) null else if (from.currency == to.currency) -debit else MoneyExpression.evaluate(row.received)
+        val credit = if (to == null) null else transferCredit(row,from.currency==to.currency,-debit)
+        val categoryId=when {
+            row.categoryId!=null || to!=null || cancel || source!="Вручную" || available.values.toList()==legacyWallets -> row.categoryId
+            else -> {
+                val existing=categories().firstOrNull { it.kind==row.kind && it.parent==null && it.name.equals(label,true) }
+                require(existing?.hidden!=true)
+                existing?.id ?: Category(java.util.UUID.randomUUID().toString(),row.kind,label).also { saveCategory(it) }.id
+            }
+        }
         val rev = Revision(row.action, row.document, Math.incrementExact(row.base), row.day, row.kind,
-            label, row.business, cancel, source, System.currentTimeMillis())
-        val proposed = Posted(rev, from.id, debit, to?.id, credit)
+            label, row.business, cancel, source, System.currentTimeMillis(), categoryId, row.title.trim(),
+            row.note.trim(), splitTags(row.tags).joinToString(","), if(to!=null && from.currency!=to.currency) row.rate.trim() else "",basis)
+        val proposed = Posted(rev, from.id, debit, to?.id, credit,fee)
         action(row.action)?.let {
-            check(it.copy(revision = it.revision.copy(recorded = rev.recorded)) == proposed)
+            check(it.copy(creation=0,revision = it.revision.copy(recorded = rev.recorded)) == proposed)
             return false
         }
-        val prior = history(row.document).firstOrNull()
         check((prior?.revision?.version ?: 0) == row.base && prior?.revision?.voided != true)
         if (prior == null) {
             require(!cancel)
             addDocument(Document(row.document))
         } else {
             check(links(row.document).isEmpty()) { "Есть связанные документы" }
-            if (cancel) check(prior.copy(revision = rev) == proposed &&
-                prior.revision.let { it.label == label && it.kind == row.kind && it.day == row.day && it.business == row.business })
+            if (cancel) check(prior.copy(creation=0,revision = rev) == proposed &&
+                prior.revision.copy(action=rev.action,version=rev.version,recorded=rev.recorded,
+                    source=rev.source,voided=true)==rev)
         }
         addRevision(rev)
         addMovement(Movement(row.action, 0, from.id, debit))
         if (to != null) addMovement(Movement(row.action, 1, to.id, requireNotNull(credit)))
+        if(fee>0) addMovement(Movement(row.action,2,from.id,-fee))
         discard(row.action)
         return true
     }
@@ -196,7 +272,7 @@ abstract class Journal {
         return activeByCreation().map { it.legacy() }
     }
 
-    @Query(POSTED + LATEST + "AND r.voided=0 ORDER BY (SELECT rowid FROM Document WHERE id=r.document) LIMIT 25001")
+    @Query(POSTED + LATEST + "AND r.voided=0 ORDER BY d.rowid LIMIT 25001")
     protected abstract suspend fun activeByCreation(): List<Posted>
 
     @Transaction
@@ -223,8 +299,8 @@ val legacyWallets = listOf(Wallet("card","Карта","RUB",1000000,"0001-01-01"
     Wallet("cash","Наличные","USD",0,"0001-01-01"))
 
 @Database(entities = [Entry::class, Profile::class, Wallet::class, Document::class, Revision::class,
-    Movement::class, Dependency::class, Outbound::class, Draft::class], version = 2,
-    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class)])
+    Movement::class, Dependency::class, Outbound::class, Draft::class, Category::class], version = 3,
+    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class),AutoMigration(from=2,to=3)])
 abstract class PilotDb : RoomDatabase() {
     abstract fun journal(): Journal
 }

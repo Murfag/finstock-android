@@ -222,4 +222,37 @@ class JournalScreenTest {
         awaitText("Версия 3 · Отмена")
         ui.onNodeWithText("Исправить").assertDoesNotExist()
     }
+
+    @Test fun categoryAndSearchAndCalculator() {
+        click("Расход")
+        type(0,"100+25,50")
+        awaitText("= 125,50 ₽")
+        click("Выбрать или создать категорию")
+        click("Создать категорию")
+        type(0,"Поездки")
+        click("Сохранить категорию")
+        awaitText("Создать категорию")
+        click("Поездки")
+        click("Сохранить")
+        awaitText("9874,50 ₽")
+        click("Фильтр")
+        type(0,"не найдено")
+        ui.onNodeWithText("Применить").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        awaitText("Найдено · 0")
+        click("Сбросить отбор")
+        awaitText("Поездки")
+    }
+
+    @Test fun exchangeWithFeeHasNoIncome() {
+        click("Обмен")
+        type(0,"8300")
+        type(2,"83")
+        type(3,"15")
+        click("Сохранить")
+        awaitText("1685,00 ₽")
+        awaitText("Наличные   100,00 USD")
+        awaitText("Сбор −15,00 ₽")
+        reverseExchange()
+        awaitText("10000,00 ₽")
+    }
 }

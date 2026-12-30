@@ -34,6 +34,25 @@ class TransferInstrumentation : Instrumentation() {
                 Entry("exchange", "2026-12-30", "Карта → Наличные", -83000, 1000, 2)
             )
             runBlocking {
+                if (!stageCrash) {
+                    val isolated=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
+                    try {
+                        val journal=isolated.journal()
+                        journal.setup(Profile(),legacyWallets[0].copy(opening=2000000),legacyWallets[1])
+                        journal.commit(Draft(kind=0,wallet="card",amount="6000",label="Материалы",business=true))
+                        journal.commit(Draft(kind=0,wallet="card",amount="800",label="Продукты",tags="Дом,Семья"))
+                        val ledger=journal.ledger()
+                        check(ledger.balances["card"]==1320000L && ledger.categories.size==2)
+                        check(totals(ledger.wallets,MoneyFilter(business=false,tags="Дом,Семья").select(ledger))["RUB"]==CashSummary(0,80000))
+                        val fx=Draft(kind=2,wallet="card",target="cash",amount="8300",rate="83",fee="15")
+                        check(journal.commit(fx) && !journal.commit(fx))
+                        val spend=Draft(kind=0,wallet="cash",amount="10",label="Билет")
+                        journal.commit(spend)
+                        check(journal.ledger().valuation.costs[spend.document]?.rub==83000L)
+                        check(journal.ledger().balances["card"]==488500L)
+                        check(journal.ledger().impact(journal.history(fx.document).first().edit(),true).size==1)
+                    } finally { isolated.close() }
+                }
                 if (dao.profile()==null) dao.setup(Profile(),legacyWallets.first(),legacyWallets.last())
                 check(dao.snapshot().isEmpty())
                 if (Build.VERSION.SDK_INT == 34) {

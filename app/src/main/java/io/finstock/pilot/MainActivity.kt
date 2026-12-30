@@ -120,6 +120,8 @@ fun WalletForm(first: Boolean, dao: Journal, close: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var amount by remember { mutableStateOf("0") }
     var date by remember { mutableStateOf(dateLabel(LocalDate.now().toString())) }
+    var type by remember { mutableStateOf(walletTypes.first()) }
+    var basis by remember { mutableStateOf("") }
     var currency by remember { mutableStateOf("RUB") }
     var location by remember { mutableStateOf("") }
     var business by remember { mutableStateOf(false) }
@@ -129,8 +131,10 @@ fun WalletForm(first: Boolean, dao: Journal, close: () -> Unit) {
     Sheet {
         Text(if(first) "Первый кошелёк" else "Новый кошелёк",style=MaterialTheme.typography.headlineSmall)
         Field(name,"Название") { name=it }
+        Choice("Тип",type,walletTypes,{it}) { type=it }
         Field(currency,"Код валюты · RUB, USD, EUR") { currency=it.uppercase().take(3) }
         Field(amount,"Начальный остаток") { amount=it }
+        if(currency!="RUB") Field(basis,"Стоимость остатка, ₽ · если известна") { basis=it }
         Field(date,"На дату · ДД.ММ.ГГГГ") { date=it }
         Row {
             FilterChip(!business,{business=false},{ Text("Личный") })
@@ -146,7 +150,8 @@ fun WalletForm(first: Boolean, dao: Journal, close: () -> Unit) {
                 val value=amount.trim().replace(',','.')
                 require(value.matches(Regex("-?[0-9]{1,12}([.][0-9]{1,2})?")))
                 Wallet(UUID.randomUUID().toString(), name.trim(), currency,
-                    value.toBigDecimal().movePointRight(2).longValueExact(),parseDate(date),business)
+                    value.toBigDecimal().movePointRight(2).longValueExact(),parseDate(date),business,type=type,
+                    openingRub=if(currency=="RUB" || basis.isBlank()) null else minor(basis))
             }.getOrNull()
             scope.launch {
                 try {

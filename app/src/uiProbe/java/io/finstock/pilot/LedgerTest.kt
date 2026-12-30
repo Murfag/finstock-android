@@ -167,4 +167,83 @@ class LedgerTest {
         check(access.enter(recovery,"000000",true,access.newRecovery())==Access.Result.Invalid)
         check(access.enter("908172")==ok)
     }
+
+    @Test fun categoriesAndWalletsRetainHistory() = runBlocking {
+        open("tree").use { db ->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0].copy(opening=2000000),legacyWallets[1].copy(business=true))
+            val parent=Category("car",0,"Автомобиль")
+            val service=Category("repair",0,"Обслуживание","car")
+            val oil=Category("oil",0,"Масло","repair")
+            val income=Category("pay",1,"Оплата")
+            for(c in listOf(parent,service,oil,income)) dao.saveCategory(c)
+            check(runCatching { dao.saveCategory(parent.copy(parent="oil")) }.isFailure)
+            check(runCatching { dao.saveCategory(oil.copy(parent="pay")) }.isFailure)
+            val personal=Draft(kind=0,wallet="card",categoryId="oil",amount="800",tags="Дача,Папа,дача",note="Metro")
+            val raw=Draft(kind=0,wallet="card",label="Материалы",amount="6000",business=true)
+            dao.commit(personal)
+            dao.commit(raw)
+            val ledger=dao.ledger()
+            check(ledger.balances["card"]==1320000L)
+            val selected=MoneyFilter(category="car",tags="дача,Папа",text="metro",business=false).select(ledger)
+            check(selected.single().revision.tags=="Дача,Папа")
+            check(totals(ledger.wallets,MoneyFilter(business=false).select(ledger))["RUB"]==CashSummary(0,80000))
+            dao.saveCategory(oil.copy(parent="car",hidden=true,name="Замена масла"))
+            check(MoneyFilter(category="repair").select(dao.ledger()).isEmpty())
+            check(MoneyFilter(category="car").select(dao.ledger()).size==1)
+            check(runCatching { dao.commit(Draft(wallet="card",kind=0,amount="3",categoryId="oil")) }.isFailure)
+            dao.changeWallet("card","Новая карта",true)
+            check(runCatching { dao.changeWallet("cash","Валюта",true) }.isFailure)
+            check(runCatching { dao.commit(Draft(wallet="card",kind=0,amount="3",label="A")) }.isFailure)
+            check(dao.ledger().live.size==2)
+            dao.commit(selected.single().edit(),true)
+            check(dao.ledger().balances["card"]==1400000L)
+            dao.changeWallet("card","Карта",false)
+        }
+    }
+
+    @Test fun weightedFxFeesRepricingAndUnknownBasis() = runBlocking {
+        open("currency").use { db ->
+            val dao=db.journal()
+            dao.start()
+            val buy=exchange().copy(rate="83",received="",fee="15")
+            dao.commit(buy)
+            val first=Draft(kind=0,wallet="cash",amount="10",label="Обед")
+            dao.commit(first)
+            check(dao.ledger().valuation.state["cash"]==CurrencyState(9000,747000))
+            dao.commit(exchange().copy(amount="930",received="10"))
+            check(dao.ledger().valuation.state["cash"]==CurrencyState(10000,840000))
+            val second=Draft(kind=0,wallet="cash",amount="10",label="Такси")
+            dao.commit(second)
+            val ledger=dao.ledger()
+            check(ledger.valuation.costs[first.document]?.rub==83000L)
+            check(ledger.valuation.costs[second.document]?.rub==84000L)
+            check(ledger.balances==mapOf("card" to 75500L,"cash" to 9000L))
+            check(totals(ledger.wallets,ledger.live)["RUB"]==CashSummary(0,1500))
+            check(runCatching { dao.snapshot() }.isFailure)
+            val correction=dao.history(buy.document).first().edit().copy(amount="8200",rate="82")
+            dao.commit(correction)
+            check(dao.ledger().valuation.costs[first.document]?.rub==82000L)
+            dao.commit(dao.history(buy.document).first().edit(),true)
+            check(dao.ledger().balances["card"]==907000L)
+            check(dao.ledger().valuation.costs[first.document]?.rub==null)
+            val euro=Wallet("eur","Дорожные","EUR",10000,"2001-01-01")
+            dao.addWallet(euro)
+            check(dao.ledger().valuation.state["eur"]?.rub==null)
+            dao.changeWallet("eur","Евро",false,1000000)
+            check(dao.ledger().valuation.state["eur"]?.rub==1000000L)
+        }
+    }
+
+    @Test fun existingPaymentCannotBeAllocatedTwice() = runBlocking {
+        open("links").use { db ->
+            val dao=db.journal()
+            dao.start()
+            val (a,b,c)=List(3) { exchange().also { dao.commit(it) }.document }
+            dao.link(a,b)
+            check(runCatching { dao.link(c,b) }.isFailure)
+            check(runCatching { dao.link(b,a) }.isFailure)
+            check(dao.ledger().live.size==3 && dao.links(b).size==1)
+        }
+    }
 }
