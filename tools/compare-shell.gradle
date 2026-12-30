@@ -1,0 +1,20 @@
+// Analysis only. Resolve the same Compose shell without the persistence layer.
+// Copying the graph leaves every application variant and the checked inventory untouched.
+gradle.beforeProject { p ->
+    if (p.path != ':app') return
+    p.tasks.register('compareShell') {
+        doLast {
+            def full = p.configurations.getByName('debugRuntimeClasspath')
+            def shell = full.copyRecursive { d -> d.group != 'androidx.room' }
+            shell.dependencies.add(p.dependencies.create('org.jetbrains.kotlin:kotlin-stdlib:2.0.21'))
+            def names = { c -> c.resolvedConfiguration.resolvedArtifacts.collect {
+                it.moduleVersion.id.toString()
+            }.toSet() }
+            def base = names(shell)
+            def app = names(full)
+            println "Shell ${base.size()} / application ${app.size()}"
+            println "Added or updated: ${(app-base).sort()}"
+            println "Replaced: ${(base-app).sort()}"
+        }
+    }
+}

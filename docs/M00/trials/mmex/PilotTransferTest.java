@@ -25,4 +25,18 @@ public class PilotTransferTest {
         assertEquals(2L, fx.getToAccountId().longValue());
         assertEquals(0.0, fx.getRealSignedAmount().toDouble(), 0.0);
     }
+
+    @Test public void correctedDepositAndExchange() {
+        var income = AccountTransaction.create(1, 1, TransactionTypes.Deposit, 1, MoneyFactory.fromDouble(800));
+        income.setStatus("");
+        var fx = AccountTransaction.create(1, 1, TransactionTypes.Transfer, 1, MoneyFactory.fromDouble(8300));
+        fx.setStatus("");
+        fx.setToAccountId(2L);
+        fx.setToAmount(MoneyFactory.fromDouble(100));
+        assertEquals(2500, 10000 + income.getRealSignedAmount().toDouble() - fx.getAmount().toDouble(), 0.0);
+        assertEquals(100, fx.getToAmount().toDouble(), 0.0);
+        assertEquals(800, income.getRealSignedAmount().toDouble()+fx.getRealSignedAmount().toDouble(), 0.0);
+        income.setAmount(MoneyFactory.fromDouble(900));
+        assertEquals(900, income.getRealSignedAmount().toDouble(), 0.0);
+    }
 }

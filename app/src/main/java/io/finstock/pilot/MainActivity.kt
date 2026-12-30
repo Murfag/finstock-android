@@ -178,11 +178,8 @@ private fun Home(app: PilotApplication, owner: CoroutineScope, changePin: () -> 
                 app.writer.flush()
                 dao.changes().collect { state=dao.ledger() }
             } catch (e: CancellationException) { throw e }
-            catch (failure: Exception) {
-                // Diagnostics may identify a failing method but never include SQL or user data.
-                val location=failure.stackTrace.firstOrNull()
-                error="Не удалось открыть журнал. Данные не сброшены. " +
-                    failure.javaClass.simpleName + " · " + location?.className + "." + location?.methodName
+            catch (_: Exception) {
+                error="Не удалось открыть журнал. Данные не сброшены. Проверьте свободное место и повторите."
             }
         }
         onDispose { job.cancel() }

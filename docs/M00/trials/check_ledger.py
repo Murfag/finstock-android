@@ -114,6 +114,12 @@ def check(trace):
     for attempt in ('first','again'):
         expect(162987315702,attempt+'-wallets',[start-expense]*2)
         expect(162987315702,attempt+'-journal',[expense])
+    conflict = 163007552252
+    expect(conflict,'first-wallets',[start-expense]*2)
+    expect(conflict,'first-journal',[expense])
+    expect(conflict,'intermediate-wallets',[start-expense+income]*2)
+    expect(conflict,'again-wallets',[start-expense]*2)
+    expect(conflict,'again-journal',[expense])
     currencies = 162987315645
     rub = [Decimal('24394.49'), Decimal('16999.99')]
     eur = Decimal('2.27')

@@ -134,6 +134,23 @@ class LedgerTest {
         }
     }
 
+    @Test fun restoringAnOlderSnapshotCannotEraseNewerIncome() = runBlocking {
+        open("conflict").use { db ->
+            val dao=db.journal()
+            dao.start()
+            val old=listOf(Entry("expense","2026-12-30","Другое",-12550,0,0))
+            check(dao.restoreEmpty(old))
+            check(dao.ledger().balances.getValue("card")==987450L)
+            val added=Draft(kind=1,wallet="card",amount="800",label="Зарплата")
+            check(dao.commit(added))
+            val current=dao.ledger()
+            check(current.balances.getValue("card")==1067450L)
+            check(runCatching { dao.restoreEmpty(old) }.exceptionOrNull() is IllegalStateException)
+            check(dao.ledger()==current && dao.snapshot().size==2)
+            check(dao.history(added.document).single().amount==80000L)
+        }
+    }
+
     @Test fun pinCooldownChangeAndRecovery() {
         var clock=100L
         val access=Access(context) { clock }
