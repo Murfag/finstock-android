@@ -415,6 +415,9 @@ def read_files(stage):
         kind='other'
         if raw.startswith(bytes.fromhex('d0cf11e0a1b11ae1')):
             kind='OLE'
+            if stage=='xls':
+                from workbook import describe
+                describe(raw)
         elif raw.startswith(b'PK'):
             kind='ZIP'
         elif raw.decode('utf-8-sig','ignore').lstrip().startswith('<'):
@@ -477,6 +480,16 @@ def backup(nodes):
         snapshots=[json.loads(p.read_bytes()) for p in paths]
         if [len(d['transactions']) for d in snapshots] != [0,1]:
             raise RuntimeError('Missing expense for the second snapshot')
+        d=snapshots[1]
+        r=d['transactions'][0]
+        acc=d['accounts'][0]
+        cat=next((c for c in d['categories'] if c['id']==r['categoryId']),{})
+        cur=next(c for c in d['currencies'] if c['id']==acc['currencyId'])
+        print('Fixture flags',dict(direction=r['type'], source=r.get('source'),
+              category_type=cat.get('type'), precision=cur['point'], available=r['available'],
+              matching_wallet=r['accountId']==acc['id'], wallet_active=acc['active'],
+              matching_currency=acc['currencyId']==snapshots[0]['accounts'][0]['currencyId'],
+              expense=r['sum']),flush=True)
         subprocess.run(['python3','tools/compare_financepm.py',*paths],check=True)
     for p in paths:
         p.unlink(missing_ok=True)
@@ -571,12 +584,63 @@ def transfer_series(nodes):
             action(restart(),'Кошельки','combined-balances')
 
 
+def new_item(title):
+    nodes=action(restart(),title,'section')
+    button=next((p for p in nodes if p['tap'] and p['point']==[838,2158]),None)
+    if button and find(nodes,title) and not home(nodes):
+        nodes=tap(button,'add')
+        keyboard()
+        nodes=snapshot('ready')
+    return nodes
+
+
+def debt_form(nodes):
+    wallet(nodes)
+    nodes=new_item('Управление долгами')
+    if find(nodes,'Создание долга'):
+        fields=[p for p in nodes if p['widget']=='EditText']
+        if len(fields)>=2:
+            fill(fields[0],'Demo')
+            fill(fields[1],'500')
+        nodes=snapshot('debt-values')
+        purse=next((p for p in nodes if p['id']=='purse'),None)
+        if purse:
+            nodes=tap(purse,'debt-wallet')
+        nodes=action(nodes,'Pilot','wallet-choice')
+        direction=next((p for p in nodes if p['id']=='type_arrear'),None)
+        if direction:
+            nodes=tap(direction,'direction')
+        nodes=action(nodes,'Дать в долг','give')
+        submit=next((p for p in nodes if p['id']=='btn_check'),None)
+        if submit and find(nodes,'Pilot.*') and find(nodes,'500') and find(nodes,'Дать в долг'):
+            nodes=tap(submit,'debt-save')
+            nodes=action(nodes,'Demo','debt-details')
+    action(restart(),'Кошельки','debt-balance')
+
+
+def budget_form(nodes):
+    wallet(nodes)
+    nodes=new_item('Бюджеты')
+    nodes=action(nodes,'Бюджет по кошельку','budget-account')
+    keyboard()
+    nodes=snapshot('budget-fields')
+    if find(nodes,'Кошелек:?|По кошельку|Кошельки:?'):
+        nodes=action(nodes,'Кошелек:?|По кошельку|Кошельки:?','budget-wallet')
+        nodes=action(nodes,'Pilot','pilot')
+    nodes=action(nodes,'Месяц','budget-month')
+    nodes=new_item('Планирование')
+    nodes=action(nodes,'Повторение|Без повторения','periods')
+    nodes=new_item('Шаблоны')
+    action(nodes,'Тип транзакции','operation-kinds')
+
+
 if __name__ == '__main__':
     initial = start()
     if not home(initial):
         raise SystemExit('Home screen differs from the baseline. Inspect launch observations.')
     # Choose the current checkpoints on three independent, empty profiles.
-    suites={'forms':backup,'reports':income_series,'settings':transfer_series,
+    suites={'forms':backup,'reports':debt_form,'settings':budget_form,
+            'income_series':income_series,'transfer_series':transfer_series,
             'combined':forms,'report_matrix':reports,'expense':expense_cycle,'panels':panels}
     suites[os.environ['SCENARIO']](initial)
     from evidence import observed
