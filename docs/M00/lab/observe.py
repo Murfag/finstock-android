@@ -21,7 +21,7 @@ def snapshot(label):
     time.sleep(.55)
     for _ in range(6):
         raw = ''
-        if os.getenv('SCENARIO') in ('settings','reports','search','archive') and label in {'search-tools','search-filter','search-ready','search-text','archive-wallet','commit-archive','calendar','calendar-day','budget-types','budget-wallet','periods','operation-kinds','budget-monthly',
+        if os.getenv('SCENARIO') in ('settings','reports','search','archive') and label in {'search-tools','search-filter','search-ready','search-text','search-value','archive-wallet','commit-archive','calendar','calendar-day','budget-types','budget-wallet','periods','operation-kinds','budget-monthly',
                      'monthly','budget-selected','limit','pilot','budget-save','partial-limit','over-limit','budget-detail'}:
             output = shell('am','instrument','-w','io.finstock.windowprobe/.WindowProbe')
             hit = re.search(r'tree64=([A-Za-z0-9+/=]+)',output)
@@ -827,19 +827,27 @@ def search_trial(nodes):
     expect_amount(journal,r'800[.,]00 ₽','journal')
     tool=next((x for x in journal if x['tap'] and x['widget']=='Button'
                and x['point'][1]<270 and x['point'][0]>950),None)
-    if tool:
-        nodes=tap(tool,'search-tools')
-        nodes=action(nodes,'Фильтр|Фильтры','search-filter')
-        keyboard()
-        nodes=snapshot('search-ready')
-        nodes=action(nodes,'Поиск|Поиск по тексту|Текст','search-text')
-        fields=[n for n in nodes if n['widget']=='EditText']
-        if len(fields)==1 and not fields[0]['label']:
-            fill(fields[0],'Metro')
-            nodes=snapshot('search-value')
-            if find(nodes,'Metro'):
-                action(nodes,'Применить|Показать|Найти|Готово','search-apply')
-                snapshot('search-filtered')
+    if not tool:
+        raise RuntimeError("No filter menu")
+    nodes=tap(tool,'search-tools')
+    if not find(nodes,'По тексту'):
+        raise RuntimeError('No text filter')
+    nodes=action(nodes,'По тексту','search-text')
+    fields=[n for n in nodes if n['widget']=='EditText']
+    if len(fields)!=1:
+        raise RuntimeError('Expected a single search field')
+    fill(fields[0],'Metro')
+    nodes=snapshot('search-value')
+    submit=next((x for x in nodes if x['id']=='btn_check' and x['tap']),None)
+    if not submit or not find(nodes,'.*Metro.*'):
+        raise RuntimeError('Unconfirmed search term')
+    tap(submit,'search-apply')
+    nodes=snapshot('search-filtered')
+    if find(nodes,r'125[.,]50 ₽') and not find(nodes,r'800[.,]00 ₽'):
+        print('Search selected the sole matching description')
+    else:
+        print('Description-only result unconfirmed, see search-filtered')
+    action(restart(),'Кошельки','balance-after-filter')
 
 
 def archive_trial(nodes):
