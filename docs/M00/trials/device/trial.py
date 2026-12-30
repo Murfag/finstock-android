@@ -70,7 +70,13 @@ def inventory(nodes):
     if not (ui.find(nodes, "Film") and ui.find(nodes, r".*195[.,]00.*") and
             ui.find(nodes, r"20(\.0+)? .*")):
         raise RuntimeError("No proof of the average cost after restart")
-    select(nodes, "Inventory", "inventory")
+    nodes = select(nodes, "Inventory", "inventory")
+    nodes = ui.action(nodes, "Analytics", "analytics")
+    nodes = ui.action(nodes, "Home", "home")
+    nodes = ui.action(nodes, "Stock Out|Sell|Sale|New Sale|Record Sale", "stock-out")
+    if ui.find(nodes, "Select Product|Choose product|Select a product"):
+        nodes = ui.action(nodes, "Select Product|Choose product|Select a product", "choose-product")
+        ui.action(nodes, "Film", "film-out")
 
 
 def finance(nodes):
@@ -117,10 +123,25 @@ def finance(nodes):
                                         add = add or next((n for n in nodes if n["id"] == "fab" and n["tap"]), None)
                                         if add:
                                             nodes = ui.tap(add, "first-transaction")
-                                            if ui.find(nodes,"Deposit|Income"):
-                                                nodes = ui.action(nodes,"Deposit|Income","deposit-entry")
-                                            if ui.find(nodes,"Transfer"):
-                                                ui.action(nodes,"Transfer","transfer-entry")
+                                            deposit = next((p for p in nodes if p["id"] == "depositButton"), None)
+                                            if deposit:
+                                                nodes = ui.tap(deposit, "deposit-entry")
+                                                amount = next((p for p in nodes if p["id"] == "textViewAmount"), None)
+                                                if amount:
+                                                    nodes = ui.tap(amount, "deposit-keypad")
+                                                    if all(ui.find(nodes, x) for x in ["5", "0", "OK|="]):
+                                                        for i, digit in enumerate("500"):
+                                                            nodes = ui.action(nodes, digit, "amount-"+str(i))
+                                                        nodes = ui.action(nodes, "OK|=", "deposit-preview")
+                                                        if ui.find(nodes, r"[$] ?500[.,]00") and ui.find(nodes,"Pilot"):
+                                                            nodes = ui.action(nodes, "Save", "deposit-saved")
+                                                            launch("after-deposit")
+                                                            return
+                                                    if not ui.find(nodes, "New transaction"):
+                                                        nodes = ui.back("return-to-transaction")
+                                            transfer = next((p for p in nodes if p["id"] == "transferButton"), None)
+                                            if transfer:
+                                                ui.tap(transfer, "transfer-entry")
                             return
                 break
         button = ui.find(nodes, "Skip|Get started|Start fresh|Start from scratch|Next|Continue|"
@@ -145,12 +166,31 @@ def finance(nodes):
             if ui.find(nodes, "More options"):
                 options = select(nodes, "More options", "transaction-types")
                 if ui.find(options,"Income"):
-                    select(options,"Income","income-form")
+                    form = select(options,"Income","income-form")
+                    amount = next((p for p in form if p["id"] == "AmountEditText"), None)
+                    if amount and ui.find(form, ".*Income"):
+                        ui.fill(amount, "500")
+                        form = ui.snapshot("income-preview")
+                        if ui.find(form, "500([.,]00)?"):
+                            save = next((p for p in form if p["id"] == "fab" and "Save" in p["label"]), None)
+                            if save:
+                                ui.tap(save, "income-result")
                     nodes = launch("return-to-ledger")
                     if ui.find(nodes,"More options"):
                         options = select(nodes,"More options","transfer-options")
                         if ui.find(options,"Transfer"):
-                            select(options,"Transfer","transfer-form")
+                            form = select(options,"Transfer","transfer-form")
+                            if ui.find(form, "Transfer transactions require a second.*"):
+                                form = ui.action(form, "New account", "add-second")
+                                name = next((p for p in form if p["id"] in ("Label", "AccountName", "Name")
+                                             and p["widget"] == "EditText"), None)
+                                if name:
+                                    ui.fill(name, "Pilot")
+                                    form = ui.snapshot("second-preview")
+                                    if ui.find(form, "Pilot"):
+                                        save = next((p for p in form if p["id"] == "fab" and "Save" in p["label"]), None)
+                                        if save:
+                                            ui.tap(save, "second-ready")
 
 
 if __name__ == "__main__":
