@@ -16,6 +16,8 @@
 | [План 1.1](docs/План_реализации_1.1.pdf) · [Контроль](docs/Контроль_реализации_1.1.xlsx) | Последовательность модулей, исходная матрица и реестр решений |
 | [Исходники документов](docs/) · [Архив](docs/archive/) | Редактируемые версии и предыдущий план |
 
+[Журнал](docs/M00/FinStock-Android14.png) · [Форма расхода](docs/M00/FinStock-Expense.png) · [Расчёт для ИП](docs/M00/FinStock-Example.png) — снимки тестового профиля на Android 14.
+
 ## Сборка
 
 Нужны JDK 17, Android SDK Platform 35, Build Tools 34.0.0 и 35.0.0. Укажите ANDROID_HOME либо sdk.dir в локальном local.properties. На Windows используйте gradlew.bat. При первой сборке требуется сеть для зависимостей.
