@@ -24,6 +24,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
     var operation by remember {mutableStateOf("")}
     var file by remember {mutableStateOf<Uri?>(null)}
     var status by remember {mutableStateOf("")}
+    var controls by remember {mutableStateOf<List<String>?>(null)}
     var busy by remember {mutableStateOf(false)}
     var key by remember {mutableStateOf("")}
     var typed by remember {mutableStateOf("")}
@@ -39,6 +40,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
     fun task(block:suspend ()->String) {
         if(busy) return
         busy=true
+        controls=null
         status=""
         scope.launch {
             try {app.writer.flush();status=block()}
@@ -133,8 +135,16 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         return
     }
     if(!visible) return
-    BackHandler {if(!busy) close()}
+    BackHandler {if(controls!=null) controls=null else if(!busy) close()}
     Sheet {
+        val current=controls
+        if(current!=null) {
+            TextButton({controls=null}) {Text("К обмену файлами")}
+            Text("Ведомость профиля",style=MaterialTheme.typography.headlineSmall)
+            Text("Текущие записи за всё время, включая будущие даты. Показаны сохранённые источники, открытые работы и каждый остаток по отдельности.")
+            ControlLines(current)
+            return@Sheet
+        }
         TextButton(close,enabled=!busy) {Text("Назад")}
         Text("Обмен файлами",style=MaterialTheme.typography.headlineSmall)
         if(status.isNotBlank()) Text(status)
@@ -189,6 +199,10 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
             input.launch(arrayOf("*/*"))
         },{task {form.reset();form.archive=db.sourceDao().rows();"Строк в архиве · "+form.archive.size}})
         HorizontalDivider()
+        OutlinedButton({task {
+            controls=withContext(Dispatchers.IO) {db.controlTotals()}
+            ""
+        }}) {Text("Ведомость текущего профиля")}
         Text("Excel и PDF",style=MaterialTheme.typography.titleLarge)
         Text("Только полная книга FinStock загружается обратно. Отчёт предназначен для просмотра.")
         ToggleLabel("Файлы Excel и PDF будут доступны без пароля",consent) {consent=it}

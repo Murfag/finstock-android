@@ -251,4 +251,29 @@ class MigrationDbTest {
             check(db.journal().ledger().live.isEmpty())
         } finally {db.close()}
     }
+
+    @Test fun cutoverListsEveryRollAndPreservesMultiplicitiesOnRestore()=runBlocking {
+        check(controlDelta(listOf("a","a","b"),listOf("b","a"))==listOf("Было · a"))
+        check(controlDelta(listOf("a","b"),listOf("b","a","a"))==listOf("Стало · a"))
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val notes="[ ] ПНД Прозрачная\n[ ] 14см40мк 300р./кг 4кг;4кг;5,2кг;"
+            val t=db.migrate(context,notes,false,opts)
+            val added=t.changes.filter {it.startsWith("Стало · Экземпляр · ")}
+            check(added.size==3 && added.distinct().size==3 && added.count {" · 4 кг · " in it}==2)
+            check(added.single {" · 5,2 кг · " in it}.contains("без стоимости"))
+            check(db.exportAll()==before)
+            db.replace(t.trial)
+            val details=db.controlTotals()
+            check(details==t.totals.drop(t.totals.indexOf("После переноса")+1))
+            check(db.migrate(context,notes,false,opts).changes.isEmpty())
+            val archive=Exchange.read(Exchange.write(db.exportAll()))
+            db.replace(db.inspect(before))
+            check(db.controlTotals().none {it.startsWith("Экземпляр · ")})
+            db.replace(db.inspect(archive))
+            check(db.controlTotals()==details)
+        } finally {db.close()}
+    }
 }

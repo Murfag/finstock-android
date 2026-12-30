@@ -5,7 +5,7 @@ import androidx.room.Room
 import androidx.room.withTransaction
 import java.time.LocalDate
 
-data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,val totals:List<String>)
+data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,val totals:List<String>,val changes:List<String> = emptyList())
 data class Cutover(val day:String,val year:Int?,val place:String,val zone:String,val currencies:Map<String,String>,
                    val ignored:Set<Int> = emptySet(),val edits:Map<Int,String> = emptyMap(),val loans:Set<Int> = emptySet())
 private suspend fun PilotDb.notes(text:String,key:String,options:Cutover):List<SourceRow> {
@@ -59,13 +59,17 @@ private suspend fun PilotDb.notes(text:String,key:String,options:Cutover):List<S
     }
 }
 
-suspend fun PilotDb.controlTotals():List<String> {
+suspend fun PilotDb.controlTotals():List<String> = withTransaction {
     val stats=analytics()
     val book=stats.book
     val sales=stats.sales
     val stock=sales.stock
-    val unparsed=sourceDao().rows().count {it.type==REVIEW}
-    return buildList {
+    val active=stock.active()
+    val byPlace=active.groupBy {it.item.place}
+    val variants=stock.catalog.variants.associateBy {it.id}
+    val sources=sourceDao().rows()
+    val unparsed=sources.count {it.type==REVIEW || it.type==LOAN_REVIEW}
+    buildList {
         add("На сверку · "+unparsed)
         for((label,items) in listOf("Авансы покупателей" to stats.buyerAdvances,
             "Авансы поставщикам" to stats.supplierAdvances,"За отправку клиентам" to stats.carrierDues)) {
@@ -73,8 +77,8 @@ suspend fun PilotDb.controlTotals():List<String> {
         }
         for(w in book.wallets) add(w.name+" · "+display(book.balances.getValue(w.id))+" "+w.currency)
         for(p in stock.places) {
-            val rows=stock.active().filter {it.item.place==p.id}
-            for((unit,lines) in rows.groupBy {stock.catalog.typeOf(stock.catalog.variants.single {v->v.id==it.item.variant}).unit}) {
+            val rows=byPlace[p.id].orEmpty()
+            for((unit,lines) in rows.groupBy {stock.catalog.typeOf(variants.getValue(it.item.variant)).unit}) {
                 add(p.name+" · "+lines.size+" экз. · "+lines.sumOf {it.quantity}.label()+" "+unit+" · без стоимости "+lines.count {it.remainingCost==null})
             }
         }
@@ -89,6 +93,7 @@ suspend fun PilotDb.controlTotals():List<String> {
             if(owed!=0L) add("Долг поставщику "+p.name+" · "+display(owed)+" RUB")
             if(due!=0L) add("Долг клиента "+p.name+" · "+display(due)+" RUB")
         }
+        addAll(sales.cutoverDetails(active,sources))
     }
 }
 
@@ -113,6 +118,7 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         }
         val preview=sandbox.inspect(sandbox.exportAll(),current)
         if(exportAll().sheets!=current.sheets) throw ImportIssue("Данные изменились во время сверки")
-        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+sandbox.controlTotals())
+        val after=sandbox.controlTotals()
+        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after))
     } finally {sandbox.close()}
 }

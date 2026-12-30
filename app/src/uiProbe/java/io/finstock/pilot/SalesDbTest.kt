@@ -22,7 +22,9 @@ class SalesDbTest {
             val b=Production("batch","kit",1,"16","site","site",orderRef="ORD001")
             Workshop(db).start(b)
             db.workshopDao().pause(b)
+            check(db.controlTotals().single {it.startsWith("Производство · ")}.contains("Пауза · этап 1 · batch"))
             finishOrder(db,b.copy(state=PAUSED),day)
+            check(db.controlTotals().none {it.startsWith("Производство · ")})
         } finally {db.close()}
     }
 
@@ -160,6 +162,7 @@ class SalesDbTest {
             val sales=Sales(db)
             val ordered=Ordered("o","v","200","100","шт")
             sales.order(CustomerOrder("o","p",day,"",""),listOf(ordered))
+            check(db.controlTotals().single {it.startsWith("Осталось оформить по заказу")}.endsWith("200 шт"))
             val a=Deal("a","p",day,orderId="o")
             val b=a.copy(id="b",freight=40000,compensation=15000,kg="130")
             for(d in listOf(a,b)) sales.create(d,listOf(Sold(d.id,"v","100","100","шт")))
@@ -167,6 +170,11 @@ class SalesDbTest {
             check(runCatching {sales.create(a.copy(id="new"),listOf(Sold("new","v","1","100","шт")))}.isFailure)
             sales.deliver(Handover("x","a",day,"s"),mapOf(item to "60"))
             check(db.salesState().result(a).fulfilled==null)
+            val controls=db.controlTotals()
+            check(controls.none {it.startsWith("Осталось оформить по заказу")})
+            val pending=controls.filter {it.startsWith("Отгрузить · ")}
+            check(pending.size==2 && " · 40 шт · " in pending.single {"сделка a ·" in it})
+            check(" · 100 шт · " in pending.single {"сделка b ·" in it})
             check(runCatching {sales.deliver(Handover("bad","a",day,"s"),mapOf(item to "60"))}.isFailure)
             sales.deliver(Handover("y","a",day,"s"),mapOf(item to "40"))
             val first=SettlementInput("",day,500000,"card")

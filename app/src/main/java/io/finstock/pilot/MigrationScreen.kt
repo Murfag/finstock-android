@@ -66,7 +66,19 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     var showSummary by remember(rows) {mutableStateOf(false)}
     val edit=migration!=null && !form.pm && !migration.trial.same
     Text("Контрольная ведомость",style=MaterialTheme.typography.titleLarge)
-    migration?.totals?.forEach {Text(it)}
+    if(migration!=null) {
+        val split=migration.totals.indexOf("После переноса")
+        var mode by remember(migration) {mutableStateOf("Изменения")}
+        Choice("Сравнение",mode,listOf("Изменения","До переноса","После переноса"),{it}) {mode=it}
+        val lines=remember(migration,mode) {
+            when(mode) {
+                "До переноса" -> migration.totals.subList(1,split)
+                "После переноса" -> migration.totals.drop(split+1)
+                else -> migration.changes
+            }
+        }
+        key(mode) { ControlLines(lines) }
+    }
     Text(groups.entries.joinToString(" · ") {it.key+" "+it.value})
     if(migration!=null && !migration.trial.same) {
         Text("Строки на сверку останутся в архиве. Их суммы и количества не включены в остатки.")
@@ -133,4 +145,26 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     }
     if(filtered.size>(page+1)*10) TextButton({page++}) {Text("Следующие")}
     if(migration==null) TextButton(close) {Text("Закрыть архив")}
+}
+
+@Composable
+internal fun ControlLines(lines:List<String>) {
+    if(lines.isEmpty()) {
+        Text("Изменений в ведомости нет")
+        return
+    }
+    var query by remember(lines) {mutableStateOf("")}
+    var page by remember(lines) {mutableIntStateOf(0)}
+    if(lines.size>10) Field(query,"Поиск в ведомости") {query=it;page=0}
+    val matching=remember(lines,query) {
+        if(query.isBlank()) lines else lines.filter {it.contains(query.trim(),ignoreCase=true)}
+    }
+    Text("Строк · "+matching.size+" из "+lines.size)
+    if(page>0) TextButton({page--}) {Text("Назад по ведомости")}
+    val start=page*10
+    for(i in start until minOf(start+10,matching.size)) {
+        SelectionContainer { Text(matching[i]) }
+        HorizontalDivider()
+    }
+    if(start+10<matching.size) TextButton({page++}) {Text("Дальше по ведомости")}
 }
