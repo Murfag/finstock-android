@@ -76,7 +76,7 @@ suspend fun acceptance(context:Context,device:Boolean) {
         verify(db)
         val report=statementRows(db.analytics(),first,last,methods.first())
         check(report.table("Итоги").rows.single {it[1]=="Чистая прибыль"}[2]=="3000.00")
-        if(device) check(printReport(report).take(4).toByteArray().decodeToString()=="%PDF")
+        if(device) verifyPrintedReport(context,report)
         else System.getenv("FINSTOCK_TEST_XLSX")?.let {java.io.File(it+".report.xlsx").writeBytes(Exchange.write(report,true))}
         val snapshot=db.exportAll()
         val code=JournalBackup.recoveryCode()
@@ -118,4 +118,43 @@ suspend fun acceptance(context:Context,device:Boolean) {
 
 suspend fun <T> PilotDb.withDatabase(block:suspend (PilotDb)->T):T {
     try {return block(this)} finally {close()}
+}
+
+// Exercise Android's PDF reader as well as the writer. Keep documents in the test sandbox.
+private fun verifyPrintedReport(context:Context,report:Snapshot) {
+    val extra=TableData("Проверка переноса",report.table("Итоги").columns,
+        listOf(listOf(report.day,"Расход 5,73 кг · ".repeat(310)+"КОНЕЦ","125.50","Пример")))
+    val file=java.io.File.createTempFile("statement-",".pdf",context.cacheDir)
+    try {
+        file.writeBytes(printReport(report.copy(sheets=report.sheets+extra)))
+        val fd=android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+        android.graphics.pdf.PdfRenderer(fd).use {pdf->
+            check(pdf.pageCount>=report.sheets.size+2)
+            val bitmap=android.graphics.Bitmap.createBitmap(595,842,android.graphics.Bitmap.Config.ARGB_8888)
+            val row=IntArray(bitmap.width)
+            val text=StringBuilder()
+            try {
+                for(i in 0 until pdf.pageCount) pdf.openPage(i).use {page->
+                    check(page.width==595 && page.height==842)
+                    bitmap.eraseColor(android.graphics.Color.WHITE)
+                    page.render(bitmap,null,null,android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    fun ink(first:Int,last:Int):Boolean {
+                        for(y in first..last) {
+                            bitmap.getPixels(row,0,row.size,0,y,row.size,1)
+                            if(row.any {android.graphics.Color.red(it)<160}) return true
+                        }
+                        return false
+                    }
+                    check(ink(25,41) && ink(45,82) && !ink(818,840)) {"PDF margins or headings on page "+i}
+                    if(i==0 || i>=report.sheets.size) check(ink(86,815))
+                    if(android.os.Build.VERSION.SDK_INT>=35) page.textContents.forEach {text.append(it.text)}
+                }
+            } finally {bitmap.recycle()}
+            if(android.os.Build.VERSION.SDK_INT>=35) {
+                val compact=text.filterNot {it.isWhitespace()}.toString()
+                for(value in listOf("Чистаяприбыль","3000.00","6000.00","5,73","КОНЕЦ"))
+                    check(compact.contains(value)) {"PDF missing "+value}
+            }
+        }
+    } finally {file.delete()}
 }

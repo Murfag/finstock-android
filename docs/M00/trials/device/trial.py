@@ -79,6 +79,17 @@ def inventory(nodes):
         ui.action(nodes, "Film", "film-out")
 
 
+def preview_input(field, value, step):
+    # The hardware keyboard can leave mInputShown stale. Back then discards
+    # the form, so inspect the actual form and keep the keyboard untouched.
+    ui.shell("input", "tap", *field["point"])
+    ui.type_slowly(value)
+    nodes = ui.snapshot(step)
+    if ui.find(nodes, r"Discard[?]"):
+        nodes = ui.action(nodes, "No", step+"-resume")
+    return nodes
+
+
 def finance(nodes):
     # Stop on anything requiring consent, storage permissions or remote accounts.
     for i in range(8):
@@ -135,6 +146,13 @@ def finance(nodes):
                                                         nodes = ui.action(nodes, "OK|=", "deposit-preview")
                                                         if ui.find(nodes, r"[$] ?500[.,]00") and ui.find(nodes,"Pilot"):
                                                             nodes = ui.action(nodes, "Save", "deposit-saved")
+                                                            if ui.find(nodes, "Payee is required"):
+                                                                form = ui.action(nodes, "OK", "payee-required")
+                                                                if ui.find(form, "Payee"):
+                                                                    select(form, "Payee", "payee-list")
+                                                                return
+                                                            if ui.find(nodes, "New transaction|Attention"):
+                                                                raise RuntimeError("Deposit not confirmed")
                                                             launch("after-deposit")
                                                             return
                                                     if not ui.find(nodes, "New transaction"):
@@ -169,8 +187,7 @@ def finance(nodes):
                     form = select(options,"Income","income-form")
                     amount = next((p for p in form if p["id"] == "AmountEditText"), None)
                     if amount and ui.find(form, ".*Income"):
-                        ui.fill(amount, "500")
-                        form = ui.snapshot("income-preview")
+                        form = preview_input(amount, "500", "income-preview")
                         if ui.find(form, "500([.,]00)?"):
                             save = next((p for p in form if p["id"] == "fab" and "Save" in p["label"]), None)
                             if save:
@@ -185,8 +202,7 @@ def finance(nodes):
                                 name = next((p for p in form if p["id"] in ("Label", "AccountName", "Name")
                                              and p["widget"] == "EditText"), None)
                                 if name:
-                                    ui.fill(name, "Pilot")
-                                    form = ui.snapshot("second-preview")
+                                    form = preview_input(name, "Pilot", "second-preview")
                                     if ui.find(form, "Pilot"):
                                         save = next((p for p in form if p["id"] == "fab" and "Save" in p["label"]), None)
                                         if save:

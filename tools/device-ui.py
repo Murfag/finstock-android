@@ -8,8 +8,8 @@ import xml.etree.ElementTree as ET
 PACKAGE = "io.finstock.pilot"
 
 
-def adb(*args, binary=False):
-    data = subprocess.check_output(["adb", *args], timeout=35)
+def adb(*args, binary=False, timeout=35):
+    data = subprocess.check_output(["adb", *args], timeout=timeout)
     return data if binary else data.decode("utf8").strip()
 
 

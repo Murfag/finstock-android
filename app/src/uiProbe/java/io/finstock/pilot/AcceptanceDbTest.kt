@@ -63,4 +63,66 @@ class AcceptanceDbTest {
             }
         }
     }
+
+    @Test fun customTwoStageRunKeepsItsOwnNorms()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val cat=db.catalogDao()
+            cat.seed()
+            val stock=db.stockDao()
+            val recipes=db.recipeDao()
+            val dao=db.workshopDao()
+            val workshop=Workshop(db)
+            val date="2026-03-08"
+            stock.savePlace(Place("s","Цех"))
+            cat.saveTemplate(Template(ItemType("custom",1,"Заготовки","шт"),emptyList()))
+            for(name in listOf("Материал","Заготовка","А","Б")) {
+                cat.createVariant(Variant(name,"custom",1,name,"","шт"),emptyMap())
+            }
+            val raw=stock.receive("open","Материал","s",date,"Партия",START_STOCK,listOf(Intake("10",100001))).single()
+            fun plan(norm:String,version:Int)=ProcessPlan(Recipe("p",version,"Комплект"),listOf(
+                Rule(role=STAGE,name="Подготовка"),
+                Rule(role=INPUT,name="Исходный материал",variant="Материал",unit="шт",formula=norm),
+                Rule(role=OUTPUT,name="Промежуточный продукт",variant="Заготовка",unit="шт",formula="5"),
+                Rule(role=STAGE,name="Сборка"),
+                Rule(role=INPUT,name="Заготовка",variant="Заготовка",unit="шт",formula="5"),
+                Rule(role=OUTPUT,name="Первый",variant="А",unit="шт",formula="3"),
+                Rule(role=OUTPUT,name="Второй",variant="Б",unit="шт",formula="2")))
+            suspend fun state()=stock.snapshot(cat.catalog())
+            recipes.save(plan("10",0),state(),"s","1",false)
+            val batch=Production("b","p",1,"1","s","s")
+            workshop.start(batch)
+            val original=dao.plan("b")
+            workshop.finish(batch,Completion("step1","b",1,date),listOf(Usage("step1",raw,"10")),listOf(OutputPart("Заготовка","5")))
+            val blank=state().active().single()
+            workshop.finish(dao.batches().single(),Completion("step2","b",2,date),listOf(Usage("step2",blank.item.id,"5")),
+                listOf(OutputPart("А","3"),OutputPart("Б","2")))
+            val values=state().active().associate { it.item.variant to it.item.cost }
+            check(values==mapOf("А" to 60000L,"Б" to 40001L))
+            recipes.save(plan("8",1),state(),"s","1",false)
+            workshop.start(batch.copy(id="next",version=2))
+            check(dao.plan("b")==original && dao.batches().single { it.id=="b" }.let {it.version==1 && it.state==FINISHED})
+            check(number(original.first().need).toInt()==10 && number(dao.plan("next").first().need).toInt()==8)
+            check(state().active().associate {it.item.variant to it.item.cost}==values)
+        }
+    }
+
+    @Test fun abortAfterFirstLegAndRetry()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            val input=Draft(kind=2,wallet="card",target="cash",amount="8300",received="100")
+            dao.saveDraft(input)
+            val before=db.exportAll()
+            val sql=db.openHelper.writableDatabase
+            sql.execSQL("""CREATE TRIGGER stop_transfer AFTER INSERT ON Movement WHEN NEW.leg=0
+                BEGIN SELECT RAISE(FAIL,'first_leg_written'); END""")
+            val failure=runCatching {dao.commit(input)}.exceptionOrNull()
+            check(failure?.message?.contains("first_leg_written")==true) {failure.toString()}
+            sql.execSQL("DROP TRIGGER stop_transfer")
+            check(db.exportAll()==before && dao.draft()==input)
+            check(dao.commit(input) && !dao.commit(input))
+            check(dao.draft()==null && db.exportAll().table("Movement").rows.size==2)
+            check(dao.ledger().balances==mapOf("card" to 170000L,"cash" to 10000L))
+        }
+    }
 }

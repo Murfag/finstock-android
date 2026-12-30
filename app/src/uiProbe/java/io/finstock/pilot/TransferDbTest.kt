@@ -91,4 +91,43 @@ class TransferDbTest {
             check(actual==expected) {actual.sheets.zip(expected.sheets).filter {it.first!=it.second}.map {it.first.name}.toString()}
         }
     }
+
+    @Test fun migrateEncryptedVersion12()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val snapshot=fresh().withDatabase { db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            j.commit(Draft(kind=0,wallet="card",amount="15.99",label="Кофе"))
+            db.tradeDao().saveParty(Party("client","Проверка",note="Длинная запись ".repeat(120)))
+            db.exportAll()
+        }
+        // Recreate the 47-table contract independently of the current backup writer.
+        val workbook=Exchange.write(snapshot.copy(sheets=snapshot.sheets.filterNot {it.name=="SourceRow"}))
+        val old=java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(old).use {zip->
+            java.util.zip.ZipInputStream(workbook.inputStream()).use {source->
+                while(true) {
+                    val entry=source.nextEntry ?: break
+                    zip.putNextEntry(java.util.zip.ZipEntry(entry.name))
+                    if(entry.name=="xl/worksheets/sheet1.xml")
+                        zip.write(source.readBytes().decodeToString().replace("FinStock-13.1","FinStock-12.1").toByteArray())
+                    else source.copyTo(zip)
+                    zip.closeEntry()
+                }
+            }
+        }
+        val code=JournalBackup.recoveryCode()
+        val header="FinStock:full:1\n".toByteArray()
+        val aes=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        aes.init(javax.crypto.Cipher.ENCRYPT_MODE,javax.crypto.spec.SecretKeySpec(java.util.Base64.getUrlDecoder().decode(code),"AES"))
+        aes.updateAAD(header)
+        val file=header+aes.iv+aes.doFinal(old.toByteArray())
+        val migrated=FullBackup.open(file,code)
+        check(migrated==snapshot && migrated.table("SourceRow").rows.isEmpty())
+        fresh().withDatabase { target->
+            target.replace(target.inspect(migrated))
+            check(target.exportAll().sheets==snapshot.sheets)
+            check(target.journal().ledger().balances["card"]==998401L)
+        }
+    }
 }

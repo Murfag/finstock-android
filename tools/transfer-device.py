@@ -62,7 +62,7 @@ def main():
                 proc.terminate()
             proc.wait(timeout=10)
         print("Interrupted test process after both legs, before transaction commit")
-    result = adb("shell", "am", "instrument", "-w", package + ".test/" + package + ".TransferInstrumentation")
+    result = adb("shell", "am", "instrument", "-w", package + ".test/" + package + ".TransferInstrumentation", timeout=100)
     if "result=PASS-TRANSFER" not in result:
         print(result[:800])
         print(adb("shell", "logcat", "-d", "-s", "FinStockTest:E")[-1400:])
