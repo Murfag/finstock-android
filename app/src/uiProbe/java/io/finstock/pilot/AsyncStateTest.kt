@@ -118,4 +118,23 @@ class AsyncStateTest {
         ui.onNodeWithText("К первому расхождению").assertDoesNotExist()
         ui.onNodeWithText("Свернуть счета · совпало 2 из 2").assertExists()
     }
+
+    @Test fun drillIntoOneBagLengthShowsOnlyMatchingSourceLines() {
+        val raw="05.08\n23см70мк\n3кг(100шт.20см;20шт.35см)\n2кг(30шт.20см)"
+        val rows=notebook(raw,2026).map {r->SourceRow("note-test",r.line,r.day,r.type,r.raw,r.issue)}
+        fun tap(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        ui.setContent {androidx.compose.foundation.layout.Column {ProductionSizes(rows)}}
+        tap("Выпуск по размерам")
+        tap("2026-08 · 23 см · 70 мкм · 150 шт · 5 кг · 33 м")
+        tap("35 см · 20 шт · 7 м")
+        ui.onNodeWithText("№ 3 ·",substring=true).assertExists()
+        ui.onNodeWithText("№ 4 ·",substring=true).assertDoesNotExist()
+        tap("20 см · 130 шт · 26 м")
+        ui.onNodeWithText("№ 4 ·",substring=true).assertExists()
+        tap("Свернуть размеры")
+        ui.onNodeWithText("№ 3 ·",substring=true).assertDoesNotExist()
+    }
 }

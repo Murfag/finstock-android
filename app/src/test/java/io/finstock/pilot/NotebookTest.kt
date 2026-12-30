@@ -70,4 +70,18 @@ class NotebookTest {
         check(notes.filter {it.type==PRESENT}.map {it.bag?.material}==listOf("ПВД","ПНД"))
         check(notes.filter {it.line>=9}.all {it.type==REVIEW})
     }
+
+    @Test fun malformedArchiveBoundariesDoNotInheritDatesOrDimensions() {
+        val run="12см70мк 3кг (40шт.25см)"
+        for(date in listOf("08.09.26","8.9.","09-09-2026","09/09","2026-09-09","8.9.0000","31.02.2026")) {
+            val rows=notebook("07.09\n$run\n$date\n$run\n10.09\n$run",2026)
+            check(rows[1].type==ARCHIVE && rows[1].day=="2026-09-07")
+            check(rows[2].type==REVIEW && rows[3].type==REVIEW && rows[3].day.isEmpty())
+            check(rows[5].type==ARCHIVE && rows[5].day=="2026-09-10")
+        }
+        for(bad in listOf("0см70мк","12см0мк","-12см70мк")) {
+            val rows=notebook("07.09\n$run\n$bad\n3кг(40шт.25см)\n$run",2026)
+            check(rows[2].type==REVIEW && rows[3].type==REVIEW && rows[4].type==ARCHIVE)
+        }
+    }
 }

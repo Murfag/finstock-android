@@ -160,6 +160,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             if(summaries.isNotEmpty()) {
                 Text("С известным выпуском")
                 summaries.forEach {Text(it)}
+                ProductionSizes(rows)
             }
             if(partial.isNotEmpty()) {
                 Text("Подтверждённый расход без количества изделий. В итоги выпуска не включён.")

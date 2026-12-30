@@ -24,6 +24,8 @@ private val asking=Regex("""($NUM)\s*(?:р\.?|₽|\.(?=/кг))(?:\s*[/\.]?\s*к�
 private val reel=Regex("""($NUM)\s*(?:кг)?\s*(?:\(\s*($NUM)\s*м\s*\))?""",RegexOption.IGNORE_CASE)
 private val heading=Regex("""(?iu)(?:пнд|пвд|рукав|полурукав|полотно|пакет)""")
 private val dateMark=Regex("""([0-9]{1,2})[.]([0-9]{1,2})(?:[.]([0-9]{4}))?""")
+// Never let an ambiguous date silently reuse the preceding day's context.
+private val uncertainDate=Regex("""(?:\d{1,2}[.]\d{1,2}[.]\d{0,3}|\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?|\d{4}[-/]\d{1,2}[-/]\d{1,2})""")
 const val PRESENT="Остатки"
 const val ARCHIVE="История выпуска"
 internal const val MASS_ARCHIVE="Расход без данных о выпуске"
@@ -68,6 +70,20 @@ private fun pastRun(value:String):PastRun {
     return PastRun(kg,sizes)
 }
 
+internal data class MaterialSize(val width:String,val gauge:String)
+internal fun materialSize(value:String):MaterialSize? {
+    val spec=dimensions.matchEntire(value.trim()) ?: return null
+    return runCatching {
+        fun positive(index:Int)=number(spec.groupValues[index]).also {require(it.signum()>0)}.label()
+        MaterialSize(positive(1),positive(2))
+    }.getOrNull()
+}
+
+internal fun recordedRun(row:SourceRow):PastRun?=runCatching {
+    LocalDate.parse(row.day)
+    pastRun(cleanNote(row.note.substringAfter(" · Исправлено на ",row.raw)))
+}.getOrNull()
+
 // Rebuild the summary from the archived text, including explicit corrections.
 // Each run contributes its mass exactly once, even when it yielded several sizes.
 internal fun historyTotals(rows:List<SourceRow>):List<String> {
@@ -75,10 +91,7 @@ internal fun historyTotals(rows:List<SourceRow>):List<String> {
     if(archive.isEmpty()) return emptyList()
     val months=archive.groupBy {it.day.take(7)}.toSortedMap()
     return months.map { (month,entries)->
-        val runs=entries.mapNotNull {row->runCatching {
-            LocalDate.parse(row.day)
-            pastRun(cleanNote(row.note.substringAfter(" · Исправлено на ",row.raw)))
-        }.getOrNull()}
+        val runs=entries.mapNotNull(::recordedRun)
         val kg=runs.fold(java.math.BigDecimal.ZERO) {sum,x->sum+x.kg}
         val m=runs.fold(java.math.BigDecimal.ZERO) {sum,x->sum+x.metres}
         val lost=entries.size-runs.size
@@ -207,11 +220,18 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         val date=dateMark.matchEntire(t)
         val spec=dimensions.find(t)
         val pos=i+1
+        if(date==null && uncertainDate.matches(t)) {
+            history=true
+            day=""
+            product=""
+            result.add(NoteRow(pos,source,REVIEW,issue="Укажите дату выпуска в формате ДД.ММ.ГГГГ"))
+            continue
+        }
         if(date!=null) {
             history=true
             product=""
             val y=date.groupValues[3].toIntOrNull() ?: year
-            day=runCatching {LocalDate.of(requireNotNull(y),date.groupValues[2].toInt(),date.groupValues[1].toInt()).toString()}.getOrDefault("")
+            day=runCatching {LocalDate.of(requireNotNull(y).also {require(it in 1900..2200)},date.groupValues[2].toInt(),date.groupValues[1].toInt()).toString()}.getOrDefault("")
             result.add(NoteRow(pos,source,if(day.isEmpty()) REVIEW else GUIDE,day,issue=if(day.isEmpty()) "Проверьте год и дату" else "Дата"))
             continue
         }
@@ -220,7 +240,14 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
                 product=""
                 result.add(NoteRow(pos,source,GUIDE,issue=if(settingsLine.containsMatchIn(t)) SHOP_SETTINGS else "Справочная запись"))
             } else {
-                if(spec!=null) product=spec.value
+                if(spec!=null) {
+                    if(spec.range.first!=0 || materialSize(spec.value)==null) {
+                        product=""
+                        result.add(NoteRow(pos,source,REVIEW,day,issue="Проверьте ширину и толщину в начале строки"))
+                        continue
+                    }
+                    product=spec.value
+                }
                 result.add(outputHistory(pos,source,t,day,product))
             }
             continue

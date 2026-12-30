@@ -178,6 +178,55 @@ class MigrationDbTest {
             check(db.exportAll()==empty)
         } finally {db.close()}
     }
+    @Test fun archiveSizesPreserveMixedLengthsAndCorrectionsWithoutDoublingWeight()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="""05.08
+24,5см70мк
+3кг(100шт.20см;20шт.35см;15шт.20,0см)
+2кг(-30шт.20см)
+24.50см 70мкм 1,5кг(10шт.35см)
+24,5см80мк 1кг(5шт.40см)
+06.08
+3кг(50шт.20см)
+07.08.26
+24,5см70мк 4кг(10шт.20см)
+01.09
+24,5см70мк 5кг(15шт.35см)
+24,5см70мк 6кг"""
+            val preview=db.migrate(context,raw,false,opts)
+            check(preview.archive.single {it.line==10}.type==REVIEW)
+            check(archiveSizes(preview.archive).groups.sumOf {it.pieces}==165L)
+            val changes=opts.copy(edits=mapOf(4 to "2кг(30шт.20см)",9 to "07.08.2026"),massLines=setOf(13))
+            val ready=db.migrate(context,raw,false,changes)
+            check(ready.archive.single {it.line==8}.type==REVIEW)
+            check(ready.archive.single {it.line==13}.type==MASS_ARCHIVE)
+            val view=archiveSizes(ready.archive)
+            check(view.omitted==0 && view.groups.size==3 && view.groups.first().month=="2026-09")
+            val group=view.groups[1]
+            check(group.size==MaterialSize("24,5","70") && group.month=="2026-08")
+            check(group.kg.label()=="10,5" && group.pieces==185L && group.metres.label()=="41,5")
+            check(group.lengths.map {it.count}==listOf(155L,30L))
+            check(group.lengths.first().rows.map {it.line}==listOf(3,4,10))
+            check(group.lengths.last().rows.map {it.line}==listOf(3,5))
+            check(group.lengths.first().rows[1].raw.contains("-30шт"))
+            check(group.lengths.sumOf {it.metres}.compareTo(group.metres)==0)
+            check(view.groups.sumOf {it.kg}.label()=="16,5")
+            db.replace(ready.trial)
+            check(db.stockDao().items().isEmpty() && db.journal().ledger().live.isEmpty())
+            check(archiveSizes(db.sourceDao().rows())==view)
+            val restored=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+            try {
+                restored.replace(restored.inspect(Exchange.read(Exchange.write(db.exportAll()))))
+                check(archiveSizes(restored.sourceDao().rows())==view)
+            } finally {restored.close()}
+            check(db.migrate(context,raw,false,opts).trial.same)
+            val old=ready.archive.first {it.type==ARCHIVE}.copy(note="Неизвестные размеры")
+            check(archiveSizes(listOf(old)).omitted==1)
+        } finally {db.close()}
+    }
+
     @Test fun explicitChoiceForArchiveRemaindersDoesNotCreateStock()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {
