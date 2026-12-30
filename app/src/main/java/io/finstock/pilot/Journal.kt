@@ -92,8 +92,30 @@ data class Posted(@Embedded val revision: Revision, val wallet: String, val amou
 
 data class Ledger(val wallets: List<Wallet>, val rows: List<Posted>, val draft: Draft?, val categories: List<Category> = emptyList(), val plans:Plans=Plans(),
                   val contracts:List<Contract> = emptyList(),val settlements:List<Settlement> = emptyList()) {
-    val valuation by lazy { Valuation(wallets,rows) }
     val live = rows.filterNot { it.revision.voided }
+    // Room orders current revisions by day DESC and creation DESC. Imported
+    // or manually constructed lists may have a different order: never sort
+    // them here because this changes currency valuation for same-day rows.
+    internal val orderedDays by lazy {
+        (1 until live.size).all {live[it-1].revision.day>=live[it].revision.day}
+    }
+    val valuation by lazy {Valuation(wallets,rows,indexDays=orderedDays)}
+
+    internal fun inPeriod(range:ClosedRange<String>):List<Posted> {
+        if(range.start>range.endInclusive) return emptyList()
+        if(!orderedDays) return live.filter {it.revision.day in range}
+        fun boundary(day:String,skipEqual:Boolean):Int {
+            var low=0
+            var high=live.size
+            while(low<high) {
+                val mid=(low+high) ushr 1
+                val current=live[mid].revision.day
+                if(current>day || (skipEqual && current==day)) low=mid+1 else high=mid
+            }
+            return low
+        }
+        return live.subList(boundary(range.endInclusive,false),boundary(range.start,true))
+    }
     val balances = wallets.associate { it.id to it.opening }.toMutableMap().apply {
         live.forEach { row ->
             this[row.wallet] = Math.subtractExact(Math.addExact(getValue(row.wallet), row.amount),row.fee)

@@ -392,4 +392,61 @@ class ReportDbTest {
             }
         }
     }
+
+    private fun checkBoundaries(book:Ledger,days:List<String>) {
+        val all=book.cashLines("0001-01-01".."9999-12-31")
+        for(first in days) for(last in days.filter {it>=first}) {
+            val range=first..last
+            val expected=book.live.filter {it.revision.day in range}
+            check(book.inPeriod(range)==expected)
+            val reference=book.replayedPeriods(range,all.filter {it.figure.day in range})
+            check(book.walletPeriods(range)==reference) {"Mismatch for "+first+" / "+last}
+        }
+    }
+
+    @Test fun indexedCashPeriodsKeepFeesSameDayOrderAndCorrectedHistory()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            val days=listOf("2026-01-01","2026-01-02","2026-01-03","2026-01-04","2026-01-05","2026-01-07")
+            val buy=Draft(kind=2,wallet="card",target="cash",amount="8300",received="100",day=days[1],fee="5")
+            dao.commit(buy)
+            dao.commit(Draft(wallet="cash",kind=0,label="Кафе",amount="10",day=days[1]))
+            dao.commit(Draft(wallet="card",kind=2,target="cash",amount="930",received="10",day=days[2]))
+            dao.commit(Draft(wallet="cash",kind=2,target="card",amount="10",received="850",fee="1",day=days[4]))
+            val first=dao.ledger()
+            check(first.orderedDays)
+            checkBoundaries(first,days)
+            val focus=days[1]..days[1]
+            check(first.walletPeriods(focus).single {it.wallet.id=="cash"}.end==CurrencyState(9000L,747000L))
+            check(first.walletPeriods(focus).single {it.wallet.id=="card"}.end.quantity==169500L)
+            dao.commit(dao.history(buy.document).first().edit().copy(day=days.first()))
+            val corrected=dao.ledger()
+            checkBoundaries(corrected,days)
+            check(corrected.walletPeriods(focus).single {it.wallet.id=="cash"}.start.quantity==10000L)
+            check(first.walletPeriods(focus).single {it.wallet.id=="cash"}.start.quantity==0L)
+            dao.commit(dao.history(buy.document).first().edit(),cancel=true)
+            val cancelled=dao.ledger()
+            checkBoundaries(cancelled,days)
+            check(cancelled.walletPeriods(focus).single {it.wallet.id=="cash"}.end==CurrencyState(-1000L,null))
+        }
+    }
+
+    @Test fun sparseDaysPreserveUnknownBasisLateWalletAndUnsortedFallback() {
+        val days=listOf("2026-02-01","2026-02-02","2026-02-03","2026-02-04","2026-02-05")
+        val wallets=legacyWallets+Wallet("early","Архив","EUR",2000L,days[1],archived=true)
+        val empty=Ledger(wallets,emptyList(),null)
+        checkBoundaries(empty,days)
+        fun entry(i:Int,day:String,amount:Long,manual:Long?=null)=Posted(
+            Revision("a"+i,"d"+i,1,day,if(amount<0) 0 else 1,"Пример",false,false,"Тест",i.toLong(),incomeRub=manual),
+            "early",amount,null,null)
+        val rows=listOf(entry(3,days[4],300,29000L),entry(2,days[3],-1000),entry(1,days[1],-1000))
+        val book=empty.copy(rows=rows)
+        checkBoundaries(book,days)
+        val euro=book.walletPeriods(days[3]..days[3]).single {it.wallet.id=="early"}
+        check(euro.start==CurrencyState(1000L,null) && euro.end==CurrencyState(0L,0L))
+        val changed=book.copy(rows=rows.reversed())
+        check(!changed.orderedDays && changed.inPeriod(days.last()..days.first()).isEmpty())
+        checkBoundaries(changed,days)
+    }
 }

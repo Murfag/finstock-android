@@ -465,6 +465,11 @@ def main():
     if not series or not extended or "result=PASS-TRANSFER" not in timing:
         print(adb("shell", "logcat", "-d", "-s", "FinStockTest:E")[-1400:])
         raise RuntimeError("Synthetic volume check failed")
+    for rows, key in ((4200, "shortWindows"), (12600, "longWindows")):
+        bounds = re.search(key + r"=([0-9]+,[0-9]+)", timing)
+        if not bounds:
+            raise RuntimeError("Missing repeated period balance timings")
+        print("PASS API", sdk, rows, "movements 12 weekly windows us (full,indexed)", bounds.group(1))
     print("PASS API", sdk, "4200 movements ms (open, full, period, drill, XLSX)", series.group(1))
     print("PASS API", sdk, "12600 movements ms (open, full, period, drill, XLSX)", extended.group(1))
     if sdk == 34:

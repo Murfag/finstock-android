@@ -223,8 +223,9 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
                 if(effort!=null) {timed.add(figure);hours+=effort}
             }
         }
-        if(client.isBlank()) for(row in book.live.filter {it.revision.day in range && it.revision.document !in allocated}) {
+        if(client.isBlank()) for(row in book.inPeriod(range)) {
             val rev=row.revision
+            if(rev.document in allocated) continue
             val cost=book.valuation.costs.getValue(rev.document)
             val figure=Figure(rev.day,rev.label+" · "+rev.title,cost.rub,rev.document)
             if(rev.business && rev.kind==0) common.add(figure)
@@ -414,9 +415,8 @@ internal data class CashLine(val kind:Int,val wallet:Wallet,val category:String,
 internal fun Ledger.cashLines(range:ClosedRange<String>):List<CashLine> {
     val accounts=wallets.associateBy {it.id}
     return buildList {
-        for(p in live) {
+        for(p in inPeriod(range)) {
             val r=p.revision
-            if(r.day !in range) continue
             val cost=valuation.costs.getValue(r.document)
             val source=accounts.getValue(p.wallet)
             fun leg(kind:Int,w:Wallet,label:String,amount:Long,rub:Long?,peer:String="") {
@@ -464,11 +464,15 @@ internal fun List<WalletPeriod>.loanDues(lent:Boolean):List<Figure> =
 // Use the original transaction order, including for different exchanges on the same day.
 // The first balance is after any opening amount and before the first movement of the period.
 internal fun Ledger.walletPeriods(range:ClosedRange<String>,lines:List<CashLine> = cashLines(range)):List<WalletPeriod> {
-    val before=Valuation(wallets,live.filter {it.revision.day<range.start}).state
-    val after=if(live.none {it.revision.day>range.endInclusive}) valuation.state
-        else Valuation(wallets,live.filter {it.revision.day<=range.endInclusive}).state
     val byId=lines.groupBy {it.wallet.id}
-    return wallets.filter {it.since<=range.endInclusive}.map {w->
+    val visible=wallets.filter {it.since<=range.endInclusive}
+    if(orderedDays) return visible.map {w->
+        WalletPeriod(w,range.endInclusive,valuation.atDate(w,range.start,false),
+            valuation.atDate(w,range.endInclusive,true),byId[w.id].orEmpty())
+    }
+    val before=Valuation(wallets,live.filter {it.revision.day<range.start}).state
+    val after=Valuation(wallets,live.filter {it.revision.day<=range.endInclusive}).state
+    return visible.map {w->
         WalletPeriod(w,range.endInclusive,before.getValue(w.id),after.getValue(w.id),byId[w.id].orEmpty())
     }
 }
