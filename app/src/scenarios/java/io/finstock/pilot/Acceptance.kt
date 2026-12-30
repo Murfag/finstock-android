@@ -31,6 +31,10 @@ suspend fun acceptance(context:Context,device:Boolean) {
             val r=a.report(first,last,method)
             check(r.earned.size==1 && r.gross==400000L && r.hourly==100000L)
             check(r.net==300000L && r.personal==300000L && r.before==320000L)
+            check(r.breakdown(false).sumKnown()==r.before)
+            check(r.breakdown(true).map {it.value}==listOf(400000L,-80000L,-20000L))
+            check(r.breakdown(true,true).sumKnown()==r.personal)
+            check(r.breakdown(true).all {it.document.isNotBlank()})
             check(r.inventory.sumKnown()==200000L)
             val workTime=a.periodWork(first,last,r)
             check(workTime.minutes==240L && workTime.before==80000L && workTime.net==75000L && workTime.goal==null)
@@ -95,6 +99,7 @@ suspend fun acceptance(context:Context,device:Boolean) {
         val report=statementRows(db.analytics(),first,last,methods.first())
         check(report.table("Итоги").rows.single {it[1]=="Чистая прибыль"}[2]=="3000.00")
         check(report.table("Итоги").rows.single {it[1]?.startsWith("После налогов за час")==true}[2]=="750.00")
+        check(report.table("Состав чистой прибыли").rows.map {it[2]}==listOf("4000.00","-800.00","-200.00"))
         if(device) verifyPrintedReport(context,report)
         else System.getenv("FINSTOCK_TEST_XLSX")?.let {java.io.File(it+".report.xlsx").writeBytes(Exchange.write(report,true))}
         val snapshot=db.exportAll()

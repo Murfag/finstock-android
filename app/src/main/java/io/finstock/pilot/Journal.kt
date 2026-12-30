@@ -163,6 +163,14 @@ abstract class Journal {
     @Upsert protected abstract suspend fun writeSettlement(row:Settlement)
 
     @Transaction
+    open suspend fun applyRate(quote:RateQuote) {
+        val book=ledger()
+        val current=book.contracts.first {it.wallet==quote.prior.wallet}
+        require(current.quoteRate(book,quote.edit)==quote)
+        saveContract(quote.next)
+    }
+
+    @Transaction
     open suspend fun saveContract(row:Contract) {
         val book=ledger()
         row.validate(book)

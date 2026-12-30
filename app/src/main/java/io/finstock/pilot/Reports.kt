@@ -91,6 +91,16 @@ data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val co
     val net=plusKnown(before,taxes.sumKnown()?.let {Math.negateExact(it)})
     val personal=plusKnown(net,privateIncome.sumKnown())
     val hourly=earnedPerHour(timed.sumKnown(),hours)
+    fun breakdown(afterTax:Boolean,withPersonal:Boolean=false):List<Figure> {
+        require(!withPersonal || afterTax)
+        fun expense(x:Figure,kind:String)=x.copy(title=kind+" · "+x.title,value=x.value?.let {Math.negateExact(it)})
+        return buildList {
+            addAll(earned)
+            common.forEach {add(expense(it,"Расход"))}
+            if(afterTax) taxes.forEach {add(expense(it,"Налог ИП"))}
+            if(withPersonal) privateIncome.forEach {add(it.copy(title="Личный доход · "+it.title))}
+        }
+    }
     val noTime=earned.size-timed.size
 }
 

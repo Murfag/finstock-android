@@ -42,6 +42,8 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     table("Сделки",r.earned)
     table("Ожидается",r.expected)
     if(client=="") {
+        table("Состав чистой прибыли",r.breakdown(true))
+        table("Другие личные доходы",r.privateIncome)
         table("Расходы ИП",r.common)
         table("Налоги",r.taxes)
         table("Остатки",r.inventory)

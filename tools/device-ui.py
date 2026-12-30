@@ -96,6 +96,9 @@ def reveal(label):
         panels = [list(map(int, re.findall(r"-?\d+", n["bounds"]))) for n in nodes
                   if n.get("scrollable") == "true"]
         if not panels:
+            match = next((n for n in nodes if n["text"] == label), None)
+            if match:
+                return match, attempt
             time.sleep(.5)
             continue
         x, y, right, bottom = max(panels, key=lambda a: (a[2]-a[0])*(a[3]-a[1]))

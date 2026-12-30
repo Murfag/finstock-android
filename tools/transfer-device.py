@@ -95,6 +95,47 @@ def reboot_test():
     print("PASS API 36: new boot, rescheduled alarm and in-app reminders with notifications disabled")
 
 
+def order_path():
+    # The transfer files have already been collected. Populate only the
+    # disposable emulator's synthetic journal, then verify using a new process.
+    def run(mode):
+        result = adb("shell", "am", "instrument", "-w", "-e", "mode", mode,
+                     package + ".test/" + package + ".TransferInstrumentation", timeout=80)
+        if "result=PASS-TRANSFER" not in result:
+            raise RuntimeError("Order fixture failed at " + mode)
+        return result
+
+    day = re.search(r"routeDay=(\d{2}\.\d{2}\.\d{4})", run("prepareOrder"))
+    if not day:
+        raise RuntimeError("Missing date for test order")
+    adb("shell", "am", "force-stop", package)
+    ui.start()
+    ui.credentials(False)
+    ui.tap(ui.text("Настройки"))
+    ui.text("Склад")
+    ui.tap(ui.reveal("Продажи и услуги")[0])
+    ui.tap(ui.text("Покупатель · Город"))
+    ui.text("Новый заказ")
+    ui.tap(ui.reveal("Заказ ORD001 · " + day.group(1) + " · Комплекты")[0])
+    ui.tap(ui.text("Запланировать 16 шт"))
+    ui.text("Подобран процесс по позиции заказа")
+    ui.tap(ui.reveal("Создать копию")[0])
+    ui.text("Шаблон")
+    ui.tap(ui.reveal("Сохранить черновик")[0])
+    ui.text("Выпускают позицию заказа")
+    ui.tap(ui.text("Сборка набора · версия 1"))
+    ui.text("Версия 1")
+    ui.tap(ui.reveal("Проверить потребность")[0])
+    ui.text("План без списания со склада")
+    ui.text("32 шт")
+    ui.tap(ui.text("Запустить производство"))
+    ui.tap(ui.text("Пауза"))
+    ui.text("Продолжить")
+    adb("shell", "am", "force-stop", package)
+    run("verifyOrder")
+    print("PASS API 34: order 20, need 16, copy as draft, plan 32, start, pause, reopen, no stock issue")
+
+
 def main():
     if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or adb("shell", "getprop", "ro.kernel.qemu") != "1":
         raise RuntimeError("Only disposable CI emulators")
@@ -186,6 +227,7 @@ def main():
                 print("PASS offline MIME simulation: encrypted attachment unchanged")
             (area / name).write_bytes(blob)
         print("PASS API 34: K01-K08, Excel and full snapshot exported offline")
+        order_path()
     else:
         # Instrumentation closes and reopens Room. Start a new process after
         # test teardown, without clearing the database or authentication state.

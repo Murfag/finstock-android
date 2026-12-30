@@ -168,6 +168,9 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                             Text("План процентов за срок · "+display(periods.sumOf { it.expected }))
                             Text("Подтверждено · "+display(periods.sumOf { it.actual ?: 0L }))
                             Text("Прогноз не меняет баланс.")
+                            if(connected!=null) RateChange(c,book,account.currency,busy) {quote->
+                                run {dao.applyRate(quote)}
+                            }
                             for(p in periods) {
                                 HorizontalDivider()
                                 Text(dateLabel(p.date)+" · план "+display(p.expected))

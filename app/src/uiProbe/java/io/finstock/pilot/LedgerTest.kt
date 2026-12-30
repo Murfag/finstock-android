@@ -327,6 +327,34 @@ class LedgerTest {
             check(dao.ledger().balances==changed && left()==2000000L)
         }
     }
+    @Test fun editRateRangeKeepsHistoryAndCannotChangeConfirmedPeriods()=runBlocking {
+        open("rates").use {db->
+            val dao=db.journal()
+            val deposit=Wallet("safe","Сбережения","RUB",3650000,"2026-01-30")
+            dao.setup(Profile(),legacyWallets[0],deposit)
+            val base=Contract("safe",1,SAVINGS,"card","2026-01-30","2026-02-02",
+                terms="30.01.2026 31.01.2026 10\n01.02.2026 02.02.2026 20",calendar=365)
+            dao.saveContract(base)
+            val edit=RateEdit("2026-01-31","2026-02-01","15","Уточнение договора")
+            val quote=base.quoteRate(dao.ledger(),edit)
+            check(quote.before.map {it.expected}==listOf(2000L,4000L))
+            check(quote.after.map {it.expected}==listOf(2500L,3500L))
+            check(quote.next.rates().map {it.percent}==listOf("10","15","20"))
+            check(runCatching {dao.applyRate(quote.copy(next=quote.next.copy(daily=true)))}.isFailure)
+            check(dao.ledger().contracts==listOf(base))
+            dao.applyRate(quote)
+            check(runCatching {dao.applyRate(quote)}.isFailure)
+            check(dao.ledger().contracts==listOf(quote.next,base) && dao.ledger().live.isEmpty())
+            dao.settle("safe",2,"2026-01-31","2026-01-31",2500L,0,"")
+            check(runCatching {quote.next.quoteRate(dao.ledger(),edit)}.isFailure)
+            val future=quote.next.quoteRate(dao.ledger(),edit.copy(start="2026-02-01",percent="25"))
+            check(future.after.map {it.expected}==listOf(2500L,4500L))
+            dao.applyRate(future)
+            check(dao.ledger().live.single().amount==2500L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
     @Test fun depositForecastIsNotIncomeAndSettlementIsUnique() = runBlocking {
         open("bank").use { db ->
             val dao=db.journal()

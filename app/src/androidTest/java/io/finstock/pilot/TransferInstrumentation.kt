@@ -11,12 +11,14 @@ import java.io.File
 
 /** Only in the test APK. Never open or clear a user's existing journal. */
 class TransferInstrumentation : Instrumentation() {
+    private var route=""
     private var volume=false
     private var stageCrash = false
     private var noticeTest = false
     private var denied = false
     override fun onCreate(arguments: Bundle?) {
-        volume=arguments?.getString("mode")=="volume"
+        route=arguments?.getString("mode").orEmpty()
+        volume=route=="volume"
         denied = arguments?.getString("mode") == "denied"
         noticeTest = arguments?.getString("mode") == "notice"
         stageCrash = arguments?.getString("mode") == "interrupt"
@@ -40,6 +42,44 @@ class TransferInstrumentation : Instrumentation() {
                 Entry("exchange", "2026-12-30", "Карта → Наличные", -83000, 1000, 2)
             )
             runBlocking {
+                if(route=="prepareOrder" || route=="verifyOrder") {
+                    check(Build.VERSION.SDK_INT==34 && dao.snapshot()==example)
+                    val day=java.time.LocalDate.now().toString()
+                    val catalog=db.catalogDao()
+                    val stock=db.stockDao()
+                    if(route=="prepareOrder") {
+                        check(stock.items().isEmpty() && db.tradeDao().parties().isEmpty())
+                        db.withTransaction {
+                            catalog.seed()
+                            catalog.createVariant(Variant("kit","pack",1,"Набор","99","шт"),emptyMap())
+                            catalog.createVariant(Variant("part","cap",1,"Деталь","5","шт"),emptyMap())
+                            stock.savePlace(Place("site","Цех"))
+                            stock.receive("ready","kit","site",day,"",START_STOCK,listOf(Intake("4",800)))
+                            stock.receive("parts","part","site",day,"",START_STOCK,listOf(Intake("50",5000)))
+                            val plan=ProcessPlan(Recipe("kit",0,"Сборка набора"),listOf(
+                                Rule(role=STAGE,name="Сборка"),
+                                Rule(role=INPUT,name="Деталь",unit="шт",variant="part",formula="2"),
+                                Rule(role=OUTPUT,name="Набор",unit="шт",variant="kit",formula="1")))
+                            db.recipeDao().save(plan,stock.snapshot(catalog.catalog()),"site","1",false)
+                            db.tradeDao().saveParty(Party("client","Покупатель",city="Город",supplier=false,customer=true))
+                            Sales(db).order(CustomerOrder("ORD001","client",day,"","Комплекты"),
+                                listOf(Ordered("ORD001","kit","20","99","шт")))
+                        }
+                        result.putString("routeDay",dateLabel(day))
+                    } else {
+                        val state=db.salesState()
+                        val b=state.shop.batches.single()
+                        check(b.orderRef==state.data.orders.single().id && b.qty=="16" && b.state==PAUSED)
+                        check(state.shop.plans.single {it.role==INPUT}.need=="32")
+                        check(state.stock.active().map {it.quantity.label()}==listOf("4","50"))
+                        val recipes=db.recipeDao().versions()
+                        val copy=recipes.single {it.draft}
+                        check(recipes.single {!it.draft}.id==b.recipe && b.version==1)
+                        check(copy.id!=b.recipe && copy.name=="Сборка набора · копия")
+                        check(db.recipeDao().rules(copy.id,0).size==3)
+                    }
+                    return@runBlocking
+                }
                 if(volume) {
                     result.putString("volume",volumeProbe(ctx))
                     return@runBlocking

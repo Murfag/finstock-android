@@ -156,10 +156,12 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     metric("Ожидается по исполненным на конец периода",r.expected)
                     if(client.isBlank()) {
                         metric("Общие расходы",r.common)
-                        Text("До налогов · "+rubles(r.before))
+                        TextButton({details=r.breakdown(false)}) {Text("До налогов · "+rubles(r.before))}
                         metric("Налоги ИП",r.taxes)
                         if(r.adjustments>0) Text("Проверьте начисления · "+r.adjustments)
-                        Text("Чистая прибыль · "+rubles(r.net),style=MaterialTheme.typography.titleLarge)
+                        FilledTonalButton({details=r.breakdown(true)}) {
+                            Text("Чистая прибыль · "+rubles(r.net),style=MaterialTheme.typography.titleLarge)
+                        }
                         val time=remember(a,r,range) {a.periodWork(range.start,range.endInclusive,r)}
                         Text("Время по датам работ · "+time.duration)
                         if(time.untimed>0) Text("Без длительности · "+time.untimed+". Ставка учитывает только записанные минуты.")
@@ -173,7 +175,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                             Text("Прибыль периода разделена на записанное за эти даты время, включая поездки и работу по неоплаченным заказам.")
                         } else Text("Для расчёта за час укажите длительность работы")
                         metric("Другие личные доходы",r.privateIncome)
-                        Text("Личные доходы с прибылью ИП · "+rubles(r.personal))
+                        TextButton({details=r.breakdown(true,true)}) {Text("Личные доходы с прибылью ИП · "+rubles(r.personal))}
                         val other=a.book.live.filter {it.revision.business && it.revision.kind==1 && it.revision.day in range && it.revision.document !in a.allocated}
                         if(other.isNotEmpty()) metric("Поступления ИП вне сделок · не включены",other.map {Figure(it.revision.day,it.revision.label,a.book.valuation.costs[it.revision.document]?.rub,it.revision.document)})
                     }
