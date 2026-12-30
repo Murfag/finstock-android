@@ -191,11 +191,12 @@ def mmex_fx():
     if not currency or not ui.find(form,"Other"):
         return
     opts=ui.tap(currency,"fx-choices")
-    euro=ui.find(opts,r"Euro( .*|)|EUR|Eurozone Euro|EUR .*")
-    if not euro:
+    # Same synthetic counter-currency as My Expenses. Do not fetch a market rate.
+    foreign=ui.find(opts,r"Afghan afghani|Australian dollar|Euro|EUR")
+    if not foreign:
         return
-    form=ui.tap(euro,"fx-selected")
-    if not (ui.find(form,"Other") and ui.find(form,"Save") and ui.find(form,".*Euro.*|EUR")):
+    form=ui.tap(foreign,"fx-selected")
+    if not (ui.find(form,"Other") and ui.find(form,"Save") and ui.find(form,re.escape(foreign["label"]))):
         return
     ui.action(form,"Save","fx-created")
     home=launch("fx-home")
@@ -209,14 +210,14 @@ def mmex_fx():
         return
     form=ui.tap(field(form,"transferButton"),"fx-transfer")
     if not ui.find(form,"Other"):
-        target=field(form,"spinnerAccountTo","spinnerToAccount")
+        target=field(form,"spinnerAccountTo","spinnerToAccount","textViewAccountTo","textViewToAccount")
         if target:
             options=ui.tap(target,"fx-targets")
             if ui.find(options,"Other"):
                 form=ui.action(options,"Other","fx-target")
     if not (ui.find(form,"Other") and ui.find(form,"Pilot")):
         return
-    for keys,amount in [(("textViewAmount",),"100"),(("textViewAmountTo","textViewToAmount"),"91")]:
+    for keys,amount in [(("textViewAmount",),"100"),(("textViewAmountTo","textViewToAmount","textViewDestinationAmount","textViewTransferAmount"),"91")]:
         box=field(form,*keys)
         if not box:
             return
@@ -226,7 +227,7 @@ def mmex_fx():
         for i,digit in enumerate(amount):
             pad=ui.action(pad,digit,"fx-digit-"+amount+"-"+str(i))
         form=ui.action(pad,"OK|=","fx-preview-"+amount)
-    if ui.find(form,r"[$] ?100[.,]00") and ui.find(form,r"€ ?91[.,]00|91[.,]00 ?€") and ui.find(form,"Save"):
+    if ui.find(form,r"[$] ?100[.,]00") and ui.find(form,r"[^0-9]*91([.,]00)?[^0-9]*") and ui.find(form,"Save"):
         ui.action(form,"Save","fx-post")
         launch("fx-reopen")
 
