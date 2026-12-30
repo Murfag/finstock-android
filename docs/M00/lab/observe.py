@@ -174,12 +174,16 @@ def wallet(nodes, name='Pilot', amount='10000'):
         elif name in ('Cash','Euro'):
             nodes = action(nodes, 'Российский рубль','currencies')
             query = next((p for p in nodes if p['widget']=='EditText'),None)
+            code, title = ('EUR','Евро') if name=='Euro' else ('USD','Доллар США')
             if query:
-                fill(query,'EUR' if name=='Euro' else 'USD')
-                nodes = snapshot('usd-results')
-            usd=next((p for p in nodes if p['label'] in ('Доллар США','USD') and p['widget']!='EditText'),None)
-            if usd:
-                nodes=tap(usd,'choose-usd')
+                fill(query,code)
+                nodes = snapshot(code.lower()+'-results')
+            choice=next((p for p in nodes if p['label'] == title and p['widget']!='EditText'),None)
+            if not choice:
+                raise RuntimeError('No matching currency '+code)
+            nodes=tap(choice,'choose-'+code.lower())
+            if not find(nodes,title):
+                raise RuntimeError('Unable to verify currency '+code)
         nodes = snapshot('wallet-values')
         if not find(nodes,name) or not find(nodes,amount+'([.,]0+)?'):
             raise RuntimeError('Unexpected wallet name or initial balance')
@@ -413,7 +417,9 @@ def open_export(first):
     nodes = action(nodes,'ОК|OK','picker')
     if not find(nodes,FOLDER):
         return nodes
-    nodes = action(nodes,FOLDER,'child-directory')
+    if not find(nodes,'Use this folder|Использовать эту папку') or not any(
+            n['id']=='breadcrumb_text' and n['label']==FOLDER for n in nodes):
+        nodes = action(nodes,FOLDER,'child-directory')
     if not find(nodes,FOLDER) or not find(nodes,'Use this folder|Использовать эту папку'):
         return nodes
     nodes = action(nodes,'Use this folder|Использовать эту папку','selected-folder')
@@ -741,7 +747,9 @@ def currency_share(nodes):
     record(restart(),'Расходы','16999.99','Другое')
     record(restart(),'Расходы','24394.49','Друзья')
     record(restart(),'Расходы','2.27','Другое',account='Euro')
-    action(restart(),'Кошельки','currency-balances')
+    balances=action(restart(),'Кошельки','currency-balances')
+    expect_amount(balances,r'8\s*605[.,]52 ₽','RUB account')
+    expect_amount(balances,r'7[.,]73 €','EUR account')
     action(restart(),'Денежные перемещения','currency-journal')
     nodes=action(restart(),'Отчеты','currency-reports')
     nodes=action(nodes,'Расходы по категориям','currency-share')
@@ -773,6 +781,11 @@ def previous_day(nodes):
     return nodes
 
 
+def expect_amount(nodes, pattern, context):
+    if not find(nodes,pattern):
+        raise RuntimeError('Missing expected amount in '+context)
+
+
 def growth(nodes):
     calculator(nodes)
     record(restart(),'Расходы','1200','Другое')
@@ -781,7 +794,9 @@ def growth(nodes):
     nodes=action(restart(),'Отчеты','compare-list')
     nodes=action(nodes,'Сравнение - Расходы','compare-today')
     prev=next(p for p in nodes if p['id']=='btn_prev_by_period')
-    tap(prev,'compare-two-days')
+    nodes=tap(prev,'compare-two-days')
+    for amount in (r'1\s*000[.,]00 ₽', r'1\s*200[.,]00 ₽', r'45[.,]45%', r'54[.,]55%'):
+        expect_amount(nodes,amount,'expense comparison')
 
 
 def restore_trial(nodes):
@@ -800,9 +815,13 @@ def restore_trial(nodes):
     # Drop this test installation's private data, never touch shared storage.
     if shell('pm','clear',PKG)!='Success':
         raise RuntimeError('Could not reset disposable reference profile')
-    start()
-    nodes=action(restart(),'Кошельки','clean-wallets')
-    if find(nodes,'Pilot'):
+    # Android clears per-application locales along with private data.
+    shell('cmd','locale','set-app-locales',PKG,'--locales','ru-RU')
+    nodes=start()
+    if not home(nodes):
+        raise RuntimeError('Expected empty Russian home screen after reset')
+    nodes=action(nodes,'Кошельки','clean-wallets')
+    if not find(nodes,'Кошельки') or find(nodes,'Pilot'):
         raise RuntimeError('Old profile still visible')
     nodes=open_export(True)
     if not find(nodes,'Импорт'):
@@ -811,7 +830,9 @@ def restore_trial(nodes):
     for i in ('first','again'):
         nodes=action(open_export(False),'Импорт',i+'-import')
         nodes=action(nodes,'Укажите файл',i+'-choose')
-        nodes=action(nodes,'sample.data',i+'-select')
+        if not find(nodes,r'sample[.]data') and find(nodes,FOLDER):
+            nodes=action(nodes,FOLDER,i+'-open-folder')
+        nodes=action(nodes,r'sample[.]data',i+'-select')
         if not find(nodes,'.*sample[.]data') or not find(nodes,'Импорт'):
             break
         button=next((p for p in nodes if p['id']=='import_data'),None)
@@ -841,7 +862,8 @@ def calculator(nodes):
         if index==3 and not find(nodes,key):
             break
         nodes=action(nodes,key,'calc-'+str(index))
-    action(restart(),'Кошельки','after-calculator')
+    balance=action(restart(),'Кошельки','after-calculator')
+    expect_amount(balance,r'10\s*000[.,]00 ₽','calculator cancellation')
 
 
 def budget_form(nodes):
@@ -866,10 +888,16 @@ def budget_form(nodes):
         if find(nodes,r'1\s*000([.,]0+)?'):
             action(nodes,'Сохранить','budget-save')
             record(restart(),'Расходы','600','Другое')
-            action(restart(),'Бюджеты','partial-limit')
+            progress=action(restart(),'Бюджеты','partial-limit')
+            expect_amount(progress,r'60\s*%','budget after first purchase')
+            expect_amount(progress,r'400[.,]00 ₽','remaining amount')
             record(restart(),'Расходы','500','Другое')
             nodes=action(restart(),'Бюджеты','over-limit')
+            expect_amount(nodes,r'110\s*%','budget after second purchase')
+            expect_amount(nodes,r'-100[.,]00 ₽','overdraft')
             action(nodes,'Бюджет','budget-detail')
+    if not any(r['step']=='over-limit' for r in report):
+        raise RuntimeError('No evidence of exceeding the limit')
     nodes=new_item('Планирование')
     nodes=action(nodes,'Без повторения','periods')
     nodes=action(nodes,'Ежемесячно','monthly-plan')
