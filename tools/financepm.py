@@ -4,6 +4,26 @@ import json
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
+import re
+
+
+def amount(value):
+    # Reject binary floats and unbounded exponents. Preserve source digits.
+    if not isinstance(value, str) or not re.fullmatch(r"-?[0-9]{1,18}(?:[.][0-9]{1,9})?", value):
+        raise ValueError("Invalid money text")
+    return Decimal(value)
+
+
+def read_v2(path):
+    def unique(items):
+        fields = dict(items)
+        if len(fields) != len(items):
+            raise ValueError("Duplicate JSON field")
+        return fields
+    if path.stat().st_size > 64 * 1024**2:
+        raise ValueError("Input exceeds the pilot limit")
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+
 
 
 def audit(data):
@@ -21,12 +41,15 @@ def audit(data):
     accounts, categories = tables["accounts"], tables["categories"]
     tx, currencies = tables["transactions"], tables["currencies"]
     sums = {}
+    for c in currencies.values():
+        if type(c["point"]) is not int or not 0 <= c["point"] <= 9:
+            raise ValueError("Currency precision outside pilot limits")
     for a in accounts.values():
         if a["currencyId"] not in currencies:
             stats["missing_currency"] += 1
         if not a["active"]:
             stats["inactive_accounts"] += 1
-        Decimal(a["balance"])
+        amount(a["balance"])
     for key in categories:
         seen = set()
         parent = key
@@ -39,12 +62,14 @@ def audit(data):
         if parent not in (0, -1, None):
             stats["unresolved_ancestor"] += 1
     for key, row in tx.items():
-        value = Decimal(row["sum"])
-        if not value.is_finite() or value < 0:
+        value = amount(row["sum"])
+        if type(row["available"]) is not int or row["available"] not in (0, 1):
+            raise ValueError("Unknown transaction availability")
+        if value < 0:
             raise ValueError("Invalid transaction amount")
         if not value:
             stats["zero_sum"] += 1
-        if not row["date"].isdigit() or len(row["date"]) != 13:
+        if not re.fullmatch(r"[0-9]{13}", row["date"]):
             stats["unknown_date"] += 1
         a = row["accountId"]
         if a not in accounts:
@@ -62,7 +87,7 @@ def audit(data):
         elif categories[row["categoryId"]]["type"] != row["type"]:
             stats["category_type_mismatch"] += 1
     stats["net_equals_balance"] = sum(
-        sums.get(i, Decimal(0)) == Decimal(a["balance"]) for i, a in accounts.items()
+        sums.get(i, Decimal(0)) == amount(a["balance"]) for i, a in accounts.items()
     )
     legs = set()
     for tr in tables["transfers"].values():
@@ -111,6 +136,10 @@ def audit(data):
     )
     stats["dangling_debt_account"] = sum(r["accountId"] not in accounts for r in tables["arrears"].values())
     stats["plans_without_account"] = sum(r["accountId"] not in accounts for r in tables["plan_operations"].values())
+    stats["unmapped_auxiliary_rows"] = sum(len(data.get(k, [])) for k in
+        ("limits", "limit_parameters", "patterns", "transaction_photos"))
+    stats["unknown_sections"] = len(set(data) - set(tables) -
+        {"version", "limits", "limit_parameters", "patterns", "transaction_photos"})
     return dict(stats)
 
 
@@ -121,6 +150,6 @@ if __name__ == "__main__":
     if path.stat().st_size > 64 * 1024**2:
         raise SystemExit("Input exceeds the pilot limit")
     try:
-        print(json.dumps(audit(json.loads(path.read_text(encoding="utf-8-sig"))), indent=2))
+        print(json.dumps(audit(read_v2(path)), indent=2))
     except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError) as error:
         raise SystemExit("Check failed: " + type(error).__name__) from None
