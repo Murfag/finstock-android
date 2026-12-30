@@ -10,15 +10,17 @@ spec.loader.exec_module(ui)
 
 
 class LaunchTest(unittest.TestCase):
-    def simulate(self, windows, failure=None, crash=False, first=False):
+    def simulate(self, windows, failure=None, crash=False, first=False, events=""):
         windows = iter(windows)
         starts = []
 
         def fake(*args):
-            if args[1] == "am":
+            if args[1:3] == ("am", "start"):
                 starts.append(args)
             if args[1] == "dumpsys":
                 return "mCurrentFocus=" + next(windows)
+            if "events" in args:
+                return events
             if args[1] == "logcat" and crash:
                 return ui.PACKAGE
             return ""
@@ -29,7 +31,21 @@ class LaunchTest(unittest.TestCase):
                     ui.start(first_install=first)
             else:
                 ui.start(first_install=first)
+        self.starts = starts
         return len(starts)
+
+    def test_only_unused_profile_can_replace_the_task(self):
+        self.simulate(["launcher"]*10 + [ui.PACKAGE], first=True)
+        self.assertEqual(["0x10008000" in s for s in self.starts], [False, False, True])
+        self.simulate(["launcher"]*3 + [ui.PACKAGE])
+        self.assertFalse(any("0x10008000" in s for s in self.starts))
+
+    def test_anr_and_error_dialog_do_not_count_as_success(self):
+        self.assertEqual(self.simulate(["Application Error: " + ui.PACKAGE], "dialog"), 1)
+        self.assertEqual(self.simulate(["launcher"]*5, "ANR", first=True,
+                                       events="am_anr: " + ui.PACKAGE), 1)
+        self.assertEqual(self.simulate(["launcher"]*5 + [ui.PACKAGE], first=True,
+                                       events="am_anr: other"), 2)
 
     def test_wait_and_recover_only_from_launcher(self):
         self.assertEqual(self.simulate(["null", "launcher", "Launcher", ui.PACKAGE]), 3)

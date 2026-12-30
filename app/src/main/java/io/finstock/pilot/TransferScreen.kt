@@ -76,6 +76,12 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
     val excel=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),::chosen)
     val pdf=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf"),::chosen)
     val input=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(),::chosen)
+    // A separate result registration survives activity recreation while the
+    // picker is open. Never restore a write mode, PIN, raw document or key.
+    val auditInput=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
+        operation="transfer-check"
+        chosen(uri)
+    }
     fun read(uri:Uri)=requireNotNull(resolver.openInputStream(uri)).use {it.bounded()}
     LaunchedEffect(file,visible) {
         val uri=file
@@ -241,7 +247,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         OutlinedButton({operation="restore";input.launch(arrayOf("*/*"))},enabled=typed.trim().length==43) {Text("Проверить копию")}
         HorizontalDivider()
         if(trial==null && form.archive.isEmpty()) {
-            OutlinedButton({operation="transfer-check";input.launch(arrayOf("*/*"))}) {
+            OutlinedButton({auditInput.launch(arrayOf("*/*"))}) {
                 Text("Проверить переводы в файле FinancePM")
             }
             OutlinedButton({operation="compare-finance";input.launch(arrayOf("*/*"))}) {

@@ -15,6 +15,85 @@ spec.loader.exec_module(ui)
 adb, package = ui.adb, ui.PACKAGE
 
 
+def document_nodes():
+    import xml.etree.ElementTree as ET
+    raw = adb("exec-out", "uiautomator", "dump", "/dev/tty")
+    if "<hierarchy" not in raw or "</hierarchy>" not in raw:
+        return []
+    root = ET.fromstring(raw[raw.index("<hierarchy"):raw.index("</hierarchy>")+12])
+    return [n.attrib for n in root.iter("node") if n.get("package") in
+            ("com.android.documentsui", "com.google.android.documentsui")]
+
+
+def pick_example(name):
+    # Only interact with the system file picker. No coordinates or raw UI dumps.
+    opened = False
+    entered = False
+    for _ in range(12):
+        time.sleep(1)
+        nodes = document_nodes()
+        match = next((n for n in nodes if n.get("text") in (name, name[:-5])), None)
+        if match:
+            ui.tap(match)
+            return
+        if not opened:
+            drawer = next((n for n in nodes if n.get("content-desc") in
+                           ("Show roots", "Show navigation drawer", "Open navigation drawer",
+                            "Показать корневые папки", "Открыть панель навигации")), None)
+            if drawer:
+                ui.tap(drawer)
+                opened = True
+                continue
+        if not entered:
+            folder = next((n for n in nodes if n.get("text") in ("Downloads", "Загрузки")
+                           and (opened or n.get("resource-id") == "android:id/title")), None)
+            if folder:
+                ui.tap(folder)
+                entered = True
+    raise RuntimeError(f"Example unavailable in DocumentsUI (drawer={opened}, downloads={entered})")
+
+
+def fresh_finance_check():
+    if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("Synthetic profiles require hosted CI")
+    root = Path(__file__).resolve().parents[1] / "docs/M14/fixtures"
+    examples = [("paired", 2, 0), ("unlinked", 1, 2)]
+    paths = []
+    try:
+        for source, _, _ in examples:
+            filename = "qa" + uuid.uuid4().hex[:8] + ".json"
+            path = "/sdcard/Download/" + filename
+            adb("push", str(root / (source + ".json")), path)
+            paths.append(path)
+            adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                "-d", "file://" + path)
+        ui.wait_for_home()
+        ui.start(first_install=True)
+        ui.credentials(True)
+        ui.text("Начать учёт")
+        ui.tap(ui.text("Загрузить полную копию или Excel"))
+        for (_, count, issues), path in zip(examples, paths):
+            ui.text("Обмен файлами")
+            ui.tap(ui.reveal("Проверить переводы в файле FinancePM")[0])
+            pick_example(path.split("/")[-1])
+            ui.text("Введите PIN")
+            if any("Активных пар" in n.get("text", "") for n in ui.screen()):
+                raise RuntimeError("Transfer review visible while locked")
+            ui.credentials(False)
+            ui.text("Переводы в файле FinancePM")
+            ui.text(f"Активных пар {count} · неактивных 0 · замечаний {issues}")
+            ui.tap(ui.text("К обмену файлами"))
+            print("PASS API 36: FinancePM DocumentsUI, PIN, pairs", count, "issues", issues)
+        ui.text("Обмен файлами")
+        ui.tap(ui.text("Назад"))
+        ui.text("Начать учёт")
+        print("PASS API 36: no profile created during transfer checks")
+    finally:
+        adb("shell", "am", "force-stop", package)
+        for path in paths:
+            adb("shell", "rm", "-f", path)
+
+
 def notice_test():
     # The caller has verified the clean hosted API 36 emulator and restored the
     # synthetic journal. No screen tree, customer detail or PIN is persisted.
@@ -297,6 +376,7 @@ def main():
         if package in adb("shell", "pm", "list", "packages", package):
             raise RuntimeError("Not a clean target")
         adb("install", "-t", "app/build/outputs/apk/debug/app-debug.apk")
+        fresh_finance_check()
         adb("shell", "run-as", package, "mkdir", "-p", "files")
         for name in files:
             path = area / name
@@ -402,7 +482,7 @@ def main():
         print("PASS API 36: restored network triggered Android JobScheduler, fake Gmail accepted once, money and stock unchanged")
         print("PASS API 36: denied token, 401, interrupted upload, no duplicate, stale consent, replaced and missing archives, broken queue slot")
         ui.start()
-        ui.credentials(True)
+        ui.credentials(False)
         ui.text("9544,50 ₽")
         ui.text("Наличные   10,00 USD")
         # Small screens can show only two rows below the wallet summary.

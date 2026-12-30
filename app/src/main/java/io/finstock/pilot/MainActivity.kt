@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -70,7 +71,7 @@ class MainActivity : ComponentActivity() {
                 background = Color(0xfff6f8f6), surface = Color(0xfff6f8f6))) {
                 Surface(Modifier.fillMaxSize()) {
                     var backup by remember { mutableStateOf(false) }
-                    var exchange by remember { mutableStateOf(false) }
+                    var exchange by rememberSaveable { mutableStateOf(false) }
                     if(exchange) TransferScreen(app,unlocked) {exchange=false}
                     if (backup) BackupScreen(app.db.journal(), unlocked) { backup=false }
                     if (!unlocked) key(session) {
