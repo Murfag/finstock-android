@@ -722,8 +722,14 @@ class JournalScreenTest {
             check(book.quote(v,book.active()).second==88146L)
             id
         }
+        fun reveal(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            val node=ui.onNodeWithText(label)
+            if(!node.isDisplayed()) node.performScrollTo()
+            node.assertIsDisplayed()
+        }
         fun tap(label:String) {
-            awaitText(label)
+            reveal(label)
             ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         }
         click("Настройки")
@@ -734,15 +740,15 @@ class JournalScreenTest {
         ui.onAllNodes(hasSetTextAction())[3].performTextReplacement("0,5")
         ui.onNodeWithText("Добавить строку").assertIsNotEnabled()
         ui.onAllNodes(hasSetTextAction())[3].performTextReplacement("2")
-        awaitText("К отгрузке · 200 шт")
+        reveal("К отгрузке · 200 шт")
         tap("Переключить на · шт")
         ui.onAllNodes(hasSetTextAction())[3].assertTextContains("200")
         tap("Переключить на · коробка")
-        awaitText("По каталогу · 354 ₽/коробка · 708,00 ₽")
+        reveal("По каталогу · 354 ₽/коробка · 708,00 ₽")
         tap("Добавить строку")
-        awaitText("Указано строк 1 · 708,00 ₽")
+        reveal("Указано строк 1 · 708,00 ₽")
         tap("Открыть продажу")
-        awaitText("Отгрузить")
+        reveal("Отгрузить")
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
             val s=db.salesState()
             val d=s.data.deals.single()
