@@ -57,6 +57,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         form.result=null
         replace=false
         val migration=withContext(Dispatchers.IO) {db.migrate(context,form.raw,form.pm,form.options())}
+        form.pendingRub=false
         form.result=migration
         preview=migration.trial
         return if(migration.trial.same) "Этот файл уже загружен" else "Пробный перенос. Данные не изменены."
@@ -175,7 +176,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                         "Загружено записей · "+trial.next.size()+
                             if(issues==0) "" else ". Проверьте напоминания. Не удалось обновить в Android · "+issues
                     }
-                },enabled=!scheduled && replace && safe && (form.result==null || form.approved)) {Text("Подтвердить замену")}
+                },enabled=!scheduled && replace && safe && (form.result==null || (form.approved && !form.pendingRub))) {Text("Подтвердить замену")}
             }
             TextButton({preview=null;replace=false;status="";form.reset()}) {Text("Закрыть сверку")}
         }

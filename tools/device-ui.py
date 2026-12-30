@@ -69,11 +69,12 @@ def credentials(first):
     tap(text("Сохранить PIN" if first else "Войти"))
 
 
-def start():
+def start(first_install=False):
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     adb("shell", "wm", "dismiss-keyguard")
     for attempt in range(4):
-        result = adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
+        result = adb("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN",
+                     "-c", "android.intent.category.LAUNCHER", "-n", PACKAGE + "/.MainActivity")
         if "Error:" in result or "Status: timeout" in result:
             raise RuntimeError("Activity did not start")
         # A launcher may return after the first frame during a cold emulator boot.
@@ -94,7 +95,15 @@ def start():
         else:
             raise RuntimeError("No focused application window")
         if attempt < 3:
-            print("System launcher retained focus. Bringing the same task to the front.")
+            if first_install and attempt == 1:
+                # The pre-upgrade APK has never displayed its setup screen. Restart
+                # only this disposable task, without resetting any stored data.
+                print("Fresh emulator kept the launcher in front. Restarting the baseline task.")
+                adb("shell", "am", "force-stop", PACKAGE)
+                adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+                adb("shell", "wm", "dismiss-keyguard")
+            else:
+                print("System launcher retained focus. Bringing the same task to the front.")
             time.sleep(2 * (attempt + 1))
     raise RuntimeError("Launcher retained focus after four starts")
 
@@ -198,7 +207,7 @@ def main():
     apk = os.path.join(os.environ["RUNNER_TEMP"], "finstock-room12.apk") if upgrade else latest
     adb("install", "-t", apk)
     try:
-        start()
+        start(first_install=True)
         credentials(True)
         tap(text("Пример M00"))
         text("10000,00 ₽")

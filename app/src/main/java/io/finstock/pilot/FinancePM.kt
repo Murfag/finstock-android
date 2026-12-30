@@ -11,6 +11,7 @@ private data class PmRow(val section:String,val line:Int,val fields:Map<String,S
     operator fun get(field:String)=fields[field].orEmpty()
     val id get()=this["id"].also {require(it.isNotBlank() && it.length<=128)}
     val active get()=this["available"]=="1"
+    val activityKnown get()=this["available"] in listOf("0","1")
     fun minor(field:String)=number(this[field],2).movePointRight(2).longValueExact()
     fun time()=Instant.ofEpochMilli(this["date"].toLong())
     fun kind()=when(this["type"]) {"1"->1;"2"->0;else->throw ImportIssue("Неизвестный тип · "+line)}
@@ -101,7 +102,13 @@ private fun reviewLoan(debt:PmRow,links:List<PmRow>,uses:Map<String,Int>,moves:M
     LoanPreview(w,entries,principal,left,lent)
 }.getOrNull()
 
-suspend fun PilotDb.financePM(text:String,key:String,options:Cutover):List<SourceRow> {
+data class PmBasis(val line:Int,val name:String,val currency:String,val amount:Long,val opening:Boolean,val rub:Long?) {
+    fun note()=if(rub==null) "Рублёвая стоимость неизвестна"
+        else "Рублёвая стоимость введена при сверке · "+display(rub)+" ₽"
+}
+
+suspend fun PilotDb.financePM(text:String,key:String,options:Cutover,
+                             valuations:MutableList<PmBasis> = mutableListOf()):List<SourceRow> {
     val j=journal()
     if(j.wallets().isNotEmpty()) throw ImportIssue("Перенос FinancePM выполняется в пустой профиль до ввода остатков")
     val rows=readPm(text)
@@ -109,8 +116,32 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover):List<Sourc
     fun items(s:String)=groups[s].orEmpty()
     val zone=ZoneId.of(options.zone)
     val result=mutableMapOf<Int,SourceRow>()
+    val basis=mutableMapOf<Int,PmBasis>()
+    fun supplement(r:PmRow,title:String,currency:String,quantity:Long,opening:Boolean):Long? {
+        if(currency=="RUB" || quantity<=0) return null
+        val rub=options.manualRub[r.line]
+        if(rub!=null && rub<=0) throw ImportIssue("Проверьте рублёвую стоимость · строка "+r.line)
+        basis[r.line]=PmBasis(r.line,title,currency,quantity,opening,rub)
+        return rub
+    }
     fun mark(r:PmRow,kind:String,note:String="",day:String="") {
-        result[r.line]=SourceRow(key,r.line,day,kind,JSONObject(r.fields).toString(),r.section+" · "+note)
+        val details=buildList {
+            add(r.section)
+            if(note.isNotBlank()) add(note)
+            if(kind==REVIEW) when(note) {
+                "Позже даты среза" -> add("Сверьте дату, часовой пояс и срез перед повторной проверкой")
+                "Долговое движение, нужна отдельная сверка" -> add("Проверьте связь с займом и сумму возврата. Не дублируйте их доходом или расходом")
+                "Не разрешена категория" -> add("Сверьте ID и направление категории в исходном журнале")
+                "Сумма или точность" -> add("Сверьте исходную сумму и число дробных знаков. Автоматического округления нет")
+                "Только архив, без движений" -> add("Сравните строку с исходным разделом до ручного ввода недостающих данных")
+                "Источник требует проверки" -> add("Уточните тип операции в исходном приложении до ручного ввода")
+            }
+            basis[r.line]?.let {add(it.note())}
+            if(r.section=="transactions" && kind in listOf("Операция","Перевод",LOAN_IMPORTED) &&
+                (r["name"].length>256 || r["description"].length>256))
+                add("Длинный текст · полные значения сохранены в архиве")
+        }
+        result[r.line]=SourceRow(key,r.line,day,kind,JSONObject(r.fields).toString(),details.joinToString(" · "))
     }
     val currencies=items("currencies").associateBy {it.id}
     val accounts=items("accounts").associateBy {it.id}
@@ -119,12 +150,17 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover):List<Sourc
     val tied=items("arrear_transaction_relations").map {it["transactionId"]}.toSet()
     val wallets=mutableMapOf<String,Wallet>()
     val since=moves.values.minOfOrNull {it.time().atZone(zone).toLocalDate().toString()}?.let {minOf(options.day,it)} ?: options.day
+    for(a in accounts.values) if(a["active"] !in listOf("0","1"))
+        throw ImportIssue("Не указано состояние кошелька · строка "+a.line+". Сверьте active с исходным приложением")
     if(accounts.values.none {it["active"]=="1"}) throw ImportIssue("Не найден активный кошелёк")
     for(a in accounts.values) {
         val currency=currencies.getValue(a["currencyId"])
         val code=currency.currency(options.currencies)
         mark(currency,GUIDE,code)
-        val wallet=Wallet("pm-"+a.id,a["name"].trim().ifEmpty {"Счёт "+a.id},code,a.minor("balance"),since)
+        val opening=a.minor("balance")
+        val name=a["name"].trim().ifEmpty {"Счёт "+a.id}
+        val wallet=Wallet("pm-"+a.id,name,code,opening,since,
+            openingRub=supplement(a,name,code,opening,true))
         if(wallets.isEmpty()) j.setup(Profile(),wallet) else j.addWallet(wallet)
         wallets[a.id]=wallet
         mark(a,"Кошелёк",wallet.name+" · начальный остаток "+display(wallet.opening)+" "+code)
@@ -203,7 +239,9 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover):List<Sourc
             mark(a,LOAN_IMPORTED,draft.document+" · "+loan.name,day)
             continue
         }
+        val known=a.activityKnown && b?.activityKnown!=false && p?.activityKnown!=false
         val reason=when {
+            !known->"Не указано состояние. Сверьте проведение в FinancePM"
             !a.active->"Неактивно"
             day>options.day->"Позже даты среза"
             a.id in tied || a["source"] in listOf("2","3")->"Долговое движение, нужна отдельная сверка"
@@ -213,14 +251,16 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover):List<Sourc
             else->""
         }
         if(reason.isNotBlank()) {
-            for(r in listOfNotNull(a,b,p)) mark(r,if(a.active) REVIEW else GUIDE,reason,day)
+            for(r in listOfNotNull(a,b,p)) mark(r,if(a.active || !known) REVIEW else GUIDE,reason,day)
             continue
         }
         requireNotNull(amount)
         if(right!=null && left.currency==right.currency && amount!=received) throw ImportIssue("Суммы перевода различаются · "+a.line)
         val kind=if(b!=null) 2 else a.kind()
         val doc=if(p==null) "pm-t-"+a.id else "pm-p-"+p.id
+        val rub=if(kind==1) supplement(a,left.name+" · "+day+" · "+a["name"].take(48),left.currency,amount,false) else null
         val draft=Draft(action=doc,day=day,kind=kind,wallet=left.id,target=right?.id.orEmpty(),amount=display(amount),
+            incomeRub=rub?.let(::display).orEmpty(),
             received=received?.let(::display).orEmpty(),categoryId=if(p==null) "pm-"+requireNotNull(category).id else null,
             title=a["name"].take(256),note=a["description"].take(256))
         check(j.commit(draft,source="FinancePM"))
@@ -239,5 +279,8 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover):List<Sourc
     }
     for(c in cats.values.filter {it["available"]=="0"}) j.saveCategory(ledger.categories.single {it.id=="pm-"+c.id}.copy(hidden=true))
     for(r in rows) if(r.line !in result) mark(r,REVIEW,"Только архив, без движений")
+    val extra=options.manualRub.keys.firstOrNull {it !in basis}
+    if(extra!=null) throw ImportIssue("Стоимость не относится к валютному остатку или поступлению · строка "+extra)
+    valuations.addAll(basis.values)
     return rows.map {result.getValue(it.line)}
 }

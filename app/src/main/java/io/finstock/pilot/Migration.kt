@@ -5,9 +5,11 @@ import androidx.room.Room
 import androidx.room.withTransaction
 import java.time.LocalDate
 
-data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,val totals:List<String>,val changes:List<String> = emptyList())
+data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,val totals:List<String>,val changes:List<String> = emptyList(),
+                          val valuations:List<PmBasis> = emptyList())
 data class Cutover(val day:String,val year:Int?,val place:String,val zone:String,val currencies:Map<String,String>,
-                   val ignored:Set<Int> = emptySet(),val edits:Map<Int,String> = emptyMap(),val loans:Set<Int> = emptySet())
+                   val ignored:Set<Int> = emptySet(),val edits:Map<Int,String> = emptyMap(),val loans:Set<Int> = emptySet(),
+                   val manualRub:Map<Int,Long> = emptyMap())
 private suspend fun PilotDb.notes(text:String,key:String,options:Cutover):List<SourceRow> {
     if(journal().wallets().isEmpty()) throw ImportIssue("Сначала создайте кошелёк или перенесите FinancePM")
     val original=text.lines()
@@ -109,9 +111,12 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         val old=sandbox.sourceDao().rows()
         val seen=old.filter {it.source==key}
         val before=sandbox.controlTotals()
+        val valuations=mutableListOf<PmBasis>()
+        if(options.manualRub.isNotEmpty() && (!finance || seen.isNotEmpty()))
+            throw ImportIssue("Рублёвую стоимость можно дополнить при первом переносе FinancePM")
         val archive=if(seen.isNotEmpty()) seen else sandbox.withTransaction {
             if(old.any {it.source.startsWith(prefix)}) throw ImportIssue("Срез уже перенесён. Для другой версии восстановите копию до переноса")
-            val rows=if(finance) sandbox.financePM(text,key,options) else sandbox.notes(text,key,options)
+            val rows=if(finance) sandbox.financePM(text,key,options,valuations) else sandbox.notes(text,key,options)
             require(rows.isNotEmpty())
             sandbox.sourceDao().store(rows)
             rows
@@ -119,6 +124,6 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         val preview=sandbox.inspect(sandbox.exportAll(),current)
         if(exportAll().sheets!=current.sheets) throw ImportIssue("Данные изменились во время сверки")
         val after=sandbox.controlTotals()
-        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after))
+        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations)
     } finally {sandbox.close()}
 }

@@ -276,4 +276,73 @@ class MigrationDbTest {
             check(db.controlTotals()==details)
         } finally {db.close()}
     }
+
+    @Test fun optionalBasisDoesNotCreateIncomeOrChangeTheForeignBalance()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val file="""{"version":2,
+                "accounts":[{"id":"u","name":"Поездка","active":1,"currencyId":2,"balance":"90"}],
+                "currencies":[{"id":2,"shortName":"USD","point":2}],
+                "categories":[{"id":1,"type":1,"name":"Поступление","parentId":0},
+                    {"id":2,"type":2,"name":"Оплата","parentId":0}],
+                "transactions":[
+                    {"id":"one","type":1,"available":1,"source":0,"categoryId":1,"sum":"10","date":"1704067200000","accountId":"u"},
+                    {"id":"two","type":2,"available":1,"source":0,"categoryId":2,"sum":"10","date":"1704153600000","accountId":"u"}],
+                "transfers":[]}"""
+            val before=db.exportAll()
+            val trial=db.migrate(context,file,true,opts)
+            val opening=trial.valuations.single {it.opening}
+            val income=trial.valuations.single {!it.opening}
+            check(opening.rub==null && income.rub==null)
+            check(trial.archive.count {"Рублёвая стоимость неизвестна" in it.note}==2)
+            val form=MigrationForm()
+            form.approved=true
+            form.updateRub(income.line,"930,00")
+            form.updateRub(opening.line,"7470")
+            check(!form.approved && form.pendingRub)
+            val values=form.rublesByLine()
+            check(values==mapOf(income.line to 93000L,opening.line to 747000L))
+            form.updateRub(opening.line,"1,001")
+            check(runCatching {form.rublesByLine()}.exceptionOrNull() is ImportIssue)
+            form.reset()
+            check(form.rublesByLine().isEmpty() && !form.pendingRub)
+            for(bad in listOf(mapOf(2 to 100L),mapOf(opening.line to -1L),mapOf(income.line to 0L))) {
+                check(runCatching {db.migrate(context,file,true,opts.copy(manualRub=bad))}.exceptionOrNull() is ImportIssue)
+            }
+            val ready=db.migrate(context,file,true,opts.copy(manualRub=values))
+            check(db.exportAll()==before && ready.archive.map {it.raw}==trial.archive.map {it.raw})
+            db.replace(trial.trial)
+            val unknown=db.journal().ledger()
+            check(unknown.valuation.costs.getValue("pm-t-two").rub==null)
+            db.replace(db.inspect(before))
+            db.replace(ready.trial)
+            val known=db.journal().ledger()
+            check(known.balances==unknown.balances && known.balances.getValue("pm-u")==9000L)
+            check(known.live.size==2 && known.valuation.costs.getValue("pm-t-two").rub==84000L)
+            check(known.valuation.state.getValue("pm-u")==CurrencyState(9000L,756000L))
+            check(db.migrate(context,file,true,opts).trial.same)
+            check(runCatching {db.migrate(context,file,true,opts.copy(manualRub=values))}.exceptionOrNull() is ImportIssue)
+            val copy=Exchange.read(Exchange.write(db.exportAll()))
+            db.replace(db.inspect(before))
+            db.replace(db.inspect(copy))
+            check(db.journal().ledger().valuation.state==known.valuation.state)
+        } finally {db.close()}
+    }
+
+    @Test fun missingActivityIsNotMistakenForAnInactiveEntry()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val unknown=sample.replaceFirst("\"available\":1,","")
+            val result=db.migrate(context,unknown,true,opts)
+            val suspect=result.archive.single {"Не указано состояние" in it.note}
+            check(suspect.type==REVIEW)
+            check(result.archive.count {it.type=="Операция"}==1)
+            val noFlag=sample.replaceFirst("\"active\":1,","")
+            check(runCatching {db.migrate(context,noFlag,true,opts)}.exceptionOrNull() is ImportIssue)
+            val form=MigrationForm()
+            form.codes="2=USD, 2=EUR"
+            check(runCatching {form.options()}.exceptionOrNull() is ImportIssue)
+            check(db.journal().wallets().isEmpty())
+        } finally {db.close()}
+    }
 }

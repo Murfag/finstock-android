@@ -18,16 +18,30 @@ class MigrationForm {
     var ignored by mutableStateOf(emptySet<Int>())
     var loans by mutableStateOf(emptySet<Int>())
     var approved by mutableStateOf(false)
+    var manual by mutableStateOf(emptyMap<Int,String>())
+        private set
+    var pendingRub by mutableStateOf(false)
+    fun updateRub(line:Int,text:String) {
+        manual=if(text.isBlank()) manual-line else manual+(line to text)
+        pendingRub=true
+        approved=false
+    }
+    fun rublesByLine():Map<Int,Long> = manual.mapValues { (line,value)->
+        importValue(value) ?: throw ImportIssue("Проверьте сумму в рублях · строка "+line)
+    }
     fun reset() {
+        manual=emptyMap();pendingRub=false
         loans=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList();approved=false
     }
     fun options():Cutover {
-        val map=codes.split(",").filterNot {it.isBlank()}.associate {
+        val entries=codes.split(",").filterNot {it.isBlank()}.map {
             val parts=it.split("=")
-            require(parts.size==2)
+            if(parts.size!=2 || parts.any {it.isBlank()}) throw ImportIssue("Для каждой валюты укажите ID и код, например 10=RUB")
             parts.first().trim() to parts.last().trim()
         }
-        return Cutover(parseDate(day),year.takeUnless {it.isBlank()}?.toInt(),place,zone.trim(),map,ignored,edits,loans)
+        val map=entries.toMap()
+        if(map.size!=entries.size) throw ImportIssue("ID валюты повторяется. Оставьте один код на ID")
+        return Cutover(parseDate(day),year.takeUnless {it.isBlank()}?.toInt(),place,zone.trim(),map,ignored,edits,loans,rublesByLine())
     }
 }
 @Composable
@@ -82,7 +96,9 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     Text(groups.entries.joinToString(" · ") {it.key+" "+it.value})
     if(migration!=null && !migration.trial.same) {
         Text("Строки на сверку останутся в архиве. Их суммы и количества не включены в остатки.")
-        ToggleLabel("Сверены все счета, остатки и пропуски",form.approved) {form.approved=it}
+        if(migration.valuations.isNotEmpty()) ReviewCurrencies(form,migration.valuations,recheck)
+        if(!form.pendingRub)
+            ToggleLabel("Сверены все счета, остатки и пропуски",form.approved) {form.approved=it}
     }
     if(summaries.isNotEmpty()) {
         OutlinedButton({showSummary=!showSummary}) {Text(if(showSummary) "Свернуть итоги" else "История выпуска по месяцам")}
@@ -105,7 +121,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             OutlinedButton({
                 form.loans=if(row.line in form.loans) form.loans-row.line else form.loans+row.line
                 recheck()
-            }) {Text(if(row.line in form.loans) "Убрать заём из расчёта" else "Включить заём в расчёт")}
+            },enabled=!form.pendingRub) {Text(if(row.line in form.loans) "Убрать заём из расчёта" else "Включить заём в расчёт")}
         }
         if(edit) {
             val variants=remainderChoices(row,form.edits[row.line] ?: row.raw)
@@ -167,4 +183,46 @@ internal fun ControlLines(lines:List<String>) {
         HorizontalDivider()
     }
     if(start+10<matching.size) TextButton({page++}) {Text("Дальше по ведомости")}
+}
+
+internal fun importValue(text:String):Long?=runCatching {
+    number(text,2).movePointRight(2).longValueExact().takeIf {it>0}
+}.getOrNull()
+
+@Composable
+private fun ReviewCurrencies(form:MigrationForm,records:List<PmBasis>,recheck:()->Unit) {
+    var open by remember(records) {mutableStateOf(false)}
+    val missing=remember(records) {records.count {it.rub==null}}
+    val invalid=remember(form.manual) {form.manual.values.any {importValue(it)==null}}
+    OutlinedButton({open=!open}) {
+        Text("Стоимость валюты · без оценки "+missing+" из "+records.size)
+    }
+    if(open) {
+        Text("Введите полную стоимость в рублях по своим документам. Оставьте поле пустым, если стоимость неизвестна. Переводы сохраняют стоимость автоматически, когда она известна.")
+        var query by remember(records) {mutableStateOf("")}
+        var page by remember(records) {mutableIntStateOf(0)}
+        if(records.size>5) Field(query,"Поиск по кошельку, дате, валюте или номеру") {query=it;page=0}
+        val lines=remember(records,query) {
+            val term=query.trim()
+            records.filter {term.isEmpty() || it.name.contains(term,true) ||
+                it.currency.contains(term,true) || it.line.toString()==term}
+        }
+        Text("Строк · "+lines.size)
+        if(page>0) TextButton({page--}) {Text("Предыдущие оценки")}
+        val start=page*5
+        for(i in start until minOf(start+5,lines.size)) key(lines[i].line) {
+            val row=lines[i]
+            val raw=form.manual[row.line].orEmpty()
+            Text("№ "+row.line+" · "+row.name)
+            Text((if(row.opening) "Начальный остаток" else "Поступление")+" · "+display(row.amount)+" "+row.currency)
+            Field(raw,"Стоимость всей суммы, ₽") {if(it.length<=18) form.updateRub(row.line,it)}
+            if(raw.isNotBlank() && importValue(raw)==null)
+                Text("Нужна положительная сумма с точностью до копейки",color=MaterialTheme.colorScheme.error)
+        }
+        if(start+5<lines.size) TextButton({page++}) {Text("Следующие оценки")}
+    }
+    if(form.pendingRub) {
+        Text(if(invalid) "Исправьте суммы в разделе стоимости валюты" else "Оценки изменены. Пересчитайте ведомость перед подтверждением.")
+        Button(recheck,enabled=!invalid) {Text("Пересчитать с оценками")}
+    }
 }
