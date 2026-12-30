@@ -48,7 +48,7 @@ private fun RuleEditor(initial:Rule,c:Catalog,done:(Rule)->Unit) {
 }
 
 @Composable
-fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",close:()->Unit) {
+fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVariant:String="",close:()->Unit) {
     val dao=db.recipeDao()
     val scope=journalScope()
     var stock by remember { mutableStateOf<Stock?>(null) }
@@ -119,6 +119,11 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",close:()->Unit)
             if(problem.isNotEmpty()) Text(problem,color=MaterialTheme.colorScheme.error)
             val s=stock ?: return@Sheet
             if(busy) {LinearProgressIndicator();return@Sheet}
+            val requested=s.catalog.variants.find {it.id==requestedVariant}
+            if(requested!=null) {
+                val unit=s.catalog.typeOf(requested).unit
+                Text("Заказ "+orderId.take(6)+" · "+requested.name+" · требуется "+amount+" "+unit)
+            }
             if(p==null) {
                 Text("Производство",style=MaterialTheme.typography.headlineSmall)
                 Button({batch=""}) {Text("Работы и выпуск")}
@@ -150,11 +155,22 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",close:()->Unit)
                     var dest by remember {mutableStateOf(place)}
                     val sites=s.places.filterNot {it.archived}
                     Choice("Склад выпуска",dest,sites.map {it.id},{id->sites.first {it.id==id}.name}) {dest=it}
+                    val output=rows.filter {it.rule.role==OUTPUT && it.rule.variant==requestedVariant}
+                        .fold(java.math.BigDecimal.ZERO) {sum,r->sum+r.base}
+                    val input=rows.filter {it.rule.role==INPUT && it.rule.variant==requestedVariant}
+                        .fold(java.math.BigDecimal.ZERO) {sum,r->sum+r.base}
+                    val mismatch=requested!=null && (output-input).compareTo(number(amount))!=0
+                    var approved by remember(rows,requestedVariant) {mutableStateOf(false)}
+                    if(mismatch) {
+                        Text("Изменение запаса «"+requested.name+"» по этому плану · "+(output-input).label()+
+                            " "+s.catalog.typeOf(requested).unit+". Проверьте шаблон и объём.")
+                        ToggleLabel("Подтверждаю отличие от потребности заказа",approved) {approved=it}
+                    }
                     Button({perform {
                         val b=Production(uid(),p.template.id,p.template.version,qty,place,dest,order)
                         Workshop(db).start(b)
                         leave();batch=b.id
-                    }}) {Text("Запустить производство")}
+                    }},enabled=!mismatch || approved) {Text("Запустить производство")}
                 } else Text("Для запуска сохраните версию и откройте её из списка.")
                 for(row in rows) {
                     val r=row.rule
@@ -177,7 +193,7 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",close:()->Unit)
             val places=s.places.filterNot {it.archived}
             Choice("Склад",place,places.map {it.id},{id->places.find {it.id==id}?.name ?: "Создайте склад"}) {place=it}
             Field(qty,"Объём плана") {qty=it}
-            Field(order,"Заказ") {order=it}
+            if(orderId.isBlank()) Field(order,"Заказ") {order=it}
             fun checkPlan():List<Projection>? = try {
                 require(place.isNotBlank() && h.name.isNotBlank())
                 p.evaluate(qty,s,place).also {problem=""}

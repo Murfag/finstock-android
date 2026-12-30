@@ -340,4 +340,58 @@ class JournalScreenTest {
         ui.onNodeWithText("Раздел · Склад").assertExists()
         ui.onNodeWithText(item).assertExists()
     }
+    @Test fun orderShortageStartsLinkedProductionWithoutReducingStock() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val catalog=db.catalogDao()
+            catalog.seed()
+            catalog.createVariant(Variant("kit","pack",1,"Набор","99","шт"),emptyMap())
+            catalog.createVariant(Variant("part","cap",1,"Деталь","5","шт"),emptyMap())
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Ангар"))
+            val day=java.time.LocalDate.now().toString()
+            dao.receive("ready","kit","s",day,"",START_STOCK,listOf(Intake("4",800)))
+            dao.receive("pieces","part","s",day,"",START_STOCK,listOf(Intake("50",5000)))
+            val plan=ProcessPlan(Recipe("kit",0,"Сборка набора"),listOf(
+                Rule(role=STAGE,name="Сборка"),Rule(role=INPUT,name="Деталь",unit="шт",variant="part",formula="2"),
+                Rule(role=OUTPUT,name="Набор",unit="шт",variant="kit",formula="1")))
+            db.recipeDao().save(plan,dao.snapshot(catalog.catalog()),"s","1",false)
+            db.tradeDao().saveParty(Party("client","Покупатель",city="Город",customer=true))
+        }
+        fun tap(label:String) {
+            try {
+                ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            } catch(e:ComposeTimeoutException) {throw AssertionError("Missing test control: "+label,e)}
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Продажи и услуги")
+        tap("Покупатель · Город")
+        tap("Новый заказ")
+        ui.onAllNodes(hasSetTextAction())[4].performTextReplacement("20")
+        tap("Добавить строку")
+        tap("Сохранить заказ")
+        tap("Запланировать 16 шт")
+        tap("Сборка набора · версия 1")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("Проверить потребность").fetchSemanticsNodes().size==1}
+        ui.onAllNodes(hasSetTextAction())[2].performTextReplacement("15")
+        tap("Проверить потребность")
+        ui.onNodeWithText("Запустить производство").assertIsNotEnabled()
+        ui.onNodeWithText("Подтверждаю отличие от потребности заказа").assertExists()
+        tap("Назад")
+        ui.onAllNodes(hasSetTextAction())[2].performTextReplacement("16")
+        tap("Проверить потребность")
+        ui.onNodeWithText("Запустить производство").assertIsEnabled()
+        ui.onNodeWithText("32 шт").assertExists()
+        tap("Запустить производство")
+        tap("Пауза")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("Продолжить").fetchSemanticsNodes().size==1}
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val s=db.salesState()
+            val b=s.shop.batches.single()
+            check(b.orderRef==s.data.orders.single().id && b.qty=="16" && b.state==PAUSED)
+            check(s.shop.plans.single {it.role==INPUT}.need=="32")
+            check(s.stock.active().map {it.quantity.label()}==listOf("4","50"))
+        }
+    }
 }

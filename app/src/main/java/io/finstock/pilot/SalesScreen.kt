@@ -10,6 +10,7 @@ import java.time.LocalDate
 fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
     val scope=journalScope()
     val context=androidx.compose.ui.platform.LocalContext.current
+    var requestedVariant by remember { mutableStateOf("") }
     var required by remember { mutableStateOf("1") }
     var selectedBatch by remember { mutableStateOf("") }
     var selectedBill by remember { mutableStateOf("") }
@@ -63,7 +64,7 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
         }
     }
     when(page) {
-        "process"->{ProcessScreen(db,order,required) {write("order") {}};return}
+        "process"->{ProcessScreen(db,order,required,requestedVariant) {write("order") {}};return}
         "batch"->{WorkshopScreen(db,selectedBatch) {write("order") {}};return}
         "bill"->{TradeScreen(db,initialBill=selectedBill) {write("order") {}};return}
     }
@@ -118,10 +119,13 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                     val jobs=s.shop.batches.filter {it.orderRef==order}
                     val made=s.shop.stages.filter {stage->jobs.any {it.id==stage.batch}}.map {it.id}.toSet()
                     if(positions.any {s.outstanding(it).signum()>0}) Button({go("goods")}) {Text("Выделить продажу")}
+                    val availableByProduct=remember(s) {s.stock.active().groupBy {it.item.variant}}
+                    val sentByProduct=deals.flatMap {s.shipments(it.id)}.groupBy {it.variant}
+                    val madeByProduct=s.stock.moves.filter {it.reason=="Выпуск" && it.reference in made}.groupBy {s.items.getValue(it.item).variant}
                     for(p in positions) {
-                        val available=s.stock.active().filter {it.item.variant==p.variant}.fold(java.math.BigDecimal.ZERO) {a,x->a+x.quantity}
-                        val shipped=deals.flatMap {s.shipments(it.id)}.filter {it.variant==p.variant}.fold(java.math.BigDecimal.ZERO) {a,x->a+number(x.quantity)}
-                        val produced=s.stock.moves.filter {it.reason=="Выпуск" && it.reference in made && s.items.getValue(it.item).variant==p.variant}
+                        val available=availableByProduct[p.variant].orEmpty().fold(java.math.BigDecimal.ZERO) {a,x->a+x.quantity}
+                        val shipped=sentByProduct[p.variant].orEmpty().fold(java.math.BigDecimal.ZERO) {a,x->a+number(x.quantity)}
+                        val produced=madeByProduct[p.variant].orEmpty()
                             .fold(java.math.BigDecimal.ZERO) {a,x->a+number(x.after)}
                         val waiting=number(p.quantity)-shipped
                         val need=(waiting-available).max(java.math.BigDecimal.ZERO)
@@ -129,7 +133,7 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                         Text(s.trade.item(p.variant).name+" · "+p.quantity+" "+p.unit+" × "+p.price+" ₽")
                         Text("На складах "+available.label()+" · выпущено "+produced.label()+" · отгружено "+shipped.label())
                         Text("Осталось исполнить "+waiting.label()+" · вне продаж "+s.outstanding(p).label())
-                        if(need.signum()>0) OutlinedButton({required=need.label();go("process")}) {Text("Запланировать "+need.label()+" "+p.unit)}
+                        if(need.signum()>0) OutlinedButton({requestedVariant=p.variant;required=need.label();go("process")}) {Text("Запланировать "+need.label()+" "+p.unit)}
                     }
                     for(h1 in deals) TextButton({deal=h1.id;go("deal")}) {Text(h1.caption()+" · долг "+display(s.result(h1).due)+" ₽")}
                     for(j in jobs) TextButton({selectedBatch=j.id;go("batch")}) {Text("Производство "+j.id.take(6)+" · "+j.state)}
