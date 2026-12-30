@@ -86,6 +86,47 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+    @Test fun optInLoansRequireCompleteLinksAndNeverEnterIncome()=runBlocking {
+        val raw="""{"version":2,
+            "accounts":[{"id":11,"name":"Дом","active":1,"currencyId":1,"balance":"10000.0"}],
+            "currencies":[{"id":1,"shortName":"руб.","point":0}],
+            "categories":[],"transfers":[],
+            "arrears":[{"id":"out","available":1,"accountId":11,"name":"Выданный"},
+                {"id":"in","available":1,"accountId":11,"name":"Полученный"}],
+            "transactions":[
+                {"id":"a","available":1,"source":2,"type":2,"sum":"500","date":"1704067200000","accountId":11},
+                {"id":"b","available":1,"source":3,"type":1,"sum":"200","date":"1704067300000","accountId":11},
+                {"id":"c","available":1,"source":2,"type":1,"sum":"700","date":"1704067400000","accountId":11},
+                {"id":"d","available":1,"source":3,"type":2,"sum":"700","date":"1704067500000","accountId":11}],
+            "arrear_transaction_relations":[
+                {"id":1,"arrearId":"out","transactionId":"a"},
+                {"id":2,"arrearId":"out","transactionId":"b"},
+                {"id":3,"arrearId":"in","transactionId":"c"},
+                {"id":4,"arrearId":"in","transactionId":"d"}]}"""
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val review=db.migrate(context,raw,true,opts)
+            val choices=review.archive.filter {it.type==LOAN_REVIEW}
+            check(choices.size==2 && "вам должны 300,00" in choices.first().note)
+            check(review.trial.next.table("Movement").rows.isEmpty())
+            val opts2=opts.copy(loans=choices.map {it.line}.toSet())
+            for(broken in listOf(raw.replace("\"b\"}","\"missing\"}"),raw.replace("\"200\"","\"501\""),
+                raw.replace("\"b\"}","\"a\"}"))) {
+                check(runCatching {db.migrate(context,broken,true,opts2)}.exceptionOrNull() is ImportIssue)
+                check(db.journal().wallets().isEmpty())
+            }
+            val transfer=db.migrate(context,raw,true,opts2)
+            db.replace(transfer.trial)
+            val book=db.journal().ledger()
+            check(book.balances==mapOf("pm-11" to 970000L,"loan-out" to 30000L,"loan-in" to 0L))
+            check(book.wallets.single {it.archived}.id=="loan-in")
+            check(book.live.size==4 && book.live.all {it.revision.kind==2})
+            check(book.cashLines("2024-01-01".."2026-12-30").all {it.kind in 2..3})
+            check(db.migrate(context,raw,true,opts2).trial.same)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        } finally {db.close()}
+    }
+
     @Test fun stageAndRestore()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {

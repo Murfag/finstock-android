@@ -16,9 +16,10 @@ class MigrationForm {
     var archive by mutableStateOf(emptyList<SourceRow>())
     var edits by mutableStateOf(emptyMap<Int,String>())
     var ignored by mutableStateOf(emptySet<Int>())
+    var loans by mutableStateOf(emptySet<Int>())
     var approved by mutableStateOf(false)
     fun reset() {
-        raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList();approved=false
+        loans=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList();approved=false
     }
     fun options():Cutover {
         val map=codes.split(",").filterNot {it.isBlank()}.associate {
@@ -26,7 +27,7 @@ class MigrationForm {
             require(parts.size==2)
             parts.first().trim() to parts.last().trim()
         }
-        return Cutover(parseDate(day),year.takeUnless {it.isBlank()}?.toInt(),place,zone.trim(),map,ignored,edits)
+        return Cutover(parseDate(day),year.takeUnless {it.isBlank()}?.toInt(),place,zone.trim(),map,ignored,edits,loans)
     }
 }
 @Composable
@@ -57,7 +58,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     val migration=form.result
     val rows=migration?.archive ?: form.archive
     val groups=remember(rows) {rows.groupingBy {it.archiveSection()}.eachCount()}
-    var filter by remember(rows) {mutableStateOf(if(REVIEW in groups) REVIEW else "Все")}
+    var filter by remember(rows) {mutableStateOf(if(LOAN_REVIEW in groups) LOAN_REVIEW else if(REVIEW in groups) REVIEW else "Все")}
     var page by remember(rows) {mutableIntStateOf(0)}
     var query by remember(rows) {mutableStateOf("")}
     val filtered=remember(rows,filter,query) {filterSources(rows,filter,query)}
@@ -87,6 +88,13 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         Text("№ "+row.line+" · "+row.type+" "+row.day)
         SelectionContainer {Text(row.raw)}
         Text(row.note)
+        if(form.pm && migration!=null && !migration.trial.same && (row.type==LOAN_REVIEW || row.line in form.loans)) {
+            Text("При выборе появится отдельный расчётный кошелёк. Выдача и возврат пройдут переводами без доходов и расходов. Сверьте исходную сумму и остаток. Закрытый кошелёк попадёт в архив.")
+            OutlinedButton({
+                form.loans=if(row.line in form.loans) form.loans-row.line else form.loans+row.line
+                recheck()
+            }) {Text(if(row.line in form.loans) "Убрать заём из расчёта" else "Включить заём в расчёт")}
+        }
         if(edit && row.note.startsWith(BAG_REVIEW)) {
             for(material in listOf("ПВД","ПНД")) OutlinedButton({
                 val body=cleanNote(form.edits[row.line] ?: row.raw).replaceFirst(Regex("""(?iu)^пакет(?:ы)?\s+"""),"")

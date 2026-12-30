@@ -7,7 +7,7 @@ import java.time.LocalDate
 
 data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,val totals:List<String>)
 data class Cutover(val day:String,val year:Int?,val place:String,val zone:String,val currencies:Map<String,String>,
-                   val ignored:Set<Int> = emptySet(),val edits:Map<Int,String> = emptyMap())
+                   val ignored:Set<Int> = emptySet(),val edits:Map<Int,String> = emptyMap(),val loans:Set<Int> = emptySet())
 private suspend fun PilotDb.notes(text:String,key:String,options:Cutover):List<SourceRow> {
     if(journal().wallets().isEmpty()) throw ImportIssue("Сначала создайте кошелёк или перенесите FinancePM")
     val original=text.lines()

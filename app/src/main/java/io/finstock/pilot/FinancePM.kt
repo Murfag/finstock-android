@@ -63,6 +63,44 @@ private fun PmRow.currency(overrides:Map<String,String>):String {
         throw ImportIssue("Укажите код валюты для ID "+id+" · "+this["name"]+" "+this["shortName"]+". Например "+id+"=RUB")
     return code
 }
+internal const val LOAN_REVIEW="Сверка займа"
+internal const val LOAN_IMPORTED="Расчёты по займу"
+private data class LoanPreview(val account:Wallet,val entries:List<PmRow>,val principal:Long,val remaining:Long,val lent:Boolean) {
+    val total=if(lent) remaining else Math.negateExact(remaining)
+    val summary=(if(lent) "Выдано " else "Получено ")+display(principal)+" ₽ · возвращено "+
+        display(principal-remaining)+" ₽ · "+(if(lent) "вам должны " else "вы должны ")+display(remaining)+" ₽"
+}
+
+// Only the principal movements observed together in the two 3.5.27 trials.
+// An orphan, a shared line, fees, inactive records or overpayment make the whole group uncertain.
+private fun reviewLoan(debt:PmRow,links:List<PmRow>,uses:Map<String,Int>,moves:Map<String,PmRow>,
+    wallets:Map<String,Wallet>,zone:ZoneId,day:String):LoanPreview?=runCatching {
+    val w=wallets.getValue(debt["accountId"])
+    require(w.currency=="RUB" && debt.active && links.isNotEmpty())
+    val linked=links.map {link->
+        val id=link["transactionId"]
+        require(uses[id]==1)
+        moves.getValue(id)
+    }
+    val start=linked.single {it["source"]=="2"}
+    val lent=start.kind()==0
+    val entries=linked.sortedBy {it.time()}
+    require(entries.first()==start)
+    val principal=start.minor("sum")
+    require(principal>0)
+    var left=principal
+    for(r in entries) {
+        require(r.active && r["accountId"]==debt["accountId"] && r.time().atZone(zone).toLocalDate().toString()<=day)
+        if(r!=start) {
+            require(r["source"]=="3" && r.kind()!=start.kind())
+            val value=r.minor("sum")
+            require(value in 1..left)
+            left-=value
+        }
+    }
+    LoanPreview(w,entries,principal,left,lent)
+}.getOrNull()
+
 suspend fun PilotDb.financePM(text:String,key:String,options:Cutover):List<SourceRow> {
     val j=journal()
     if(j.wallets().isNotEmpty()) throw ImportIssue("Перенос FinancePM выполняется в пустой профиль до ввода остатков")
@@ -119,6 +157,27 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover):List<Sourc
         pairs[b.id]=p
         to.add(b.id)
     }
+    val relations=items("arrear_transaction_relations")
+    val uses=relations.groupingBy {it["transactionId"]}.eachCount()
+    val byLoan=relations.groupBy {it["arrearId"]}
+    val posted=mutableMapOf<String,Wallet>()
+    val selected=mutableMapOf<Int,Pair<Wallet,Long>>()
+    for(debt in items("arrears")) {
+        val links=byLoan[debt.id].orEmpty()
+        val preview=reviewLoan(debt,links,uses,moves,wallets,zone,options.day) ?: continue
+        val label="Заём №"+debt.line+" · "+debt["name"].ifBlank {preview.account.name}.trim().take(52)
+        if(debt.line !in options.loans) {
+            mark(debt,LOAN_REVIEW,preview.account.name+" · "+preview.summary+" · в остатки не включено")
+            continue
+        }
+        val account=Wallet("loan-"+debt.id,label,"RUB",0L,since,type=if(preview.lent) "Другое" else LOAN)
+        j.addWallet(account)
+        selected[debt.line]=account to preview.total
+        mark(debt,LOAN_IMPORTED,account.name+" · "+preview.summary)
+        for(r in preview.entries) posted[r.id]=account
+        for(link in links) mark(link,LOAN_IMPORTED,"Связь · "+account.name)
+    }
+    if(options.loans!=selected.keys) throw ImportIssue("Проверьте выбранные займы и дату среза")
     val expected=wallets.mapValues {it.value.opening}.toMutableMap()
     for(a in moves.values.sortedBy {it.time()}) {
         if(a.id in to) continue
@@ -131,6 +190,19 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover):List<Sourc
         val category=cats[a["categoryId"]]
         val amount=runCatching {a.minor("sum")}.getOrNull()
         val received=runCatching {b?.minor("sum")}.getOrNull()
+        val loan=posted[a.id]
+        if(loan!=null) {
+            val value=requireNotNull(amount)
+            val sent=a.kind()==0
+            val draft=Draft(action="pm-d-"+a.id,day=day,kind=2,
+                wallet=if(sent) left.id else loan.id,target=if(sent) loan.id else left.id,
+                amount=display(value),title=if(a["source"]=="2") "Открытие займа" else "Возврат займа",
+                note=listOf(a["name"],a["description"]).filter {it.isNotBlank()}.joinToString(" · ").take(256))
+            check(j.commit(draft,source="FinancePM"))
+            expected[a["accountId"]]=Math.addExact(expected.getValue(a["accountId"]),if(sent) -value else value)
+            mark(a,LOAN_IMPORTED,draft.document+" · "+loan.name,day)
+            continue
+        }
         val reason=when {
             !a.active->"Неактивно"
             day>options.day->"Позже даты среза"
@@ -157,6 +229,10 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover):List<Sourc
         for(r in listOfNotNull(a,b,p)) mark(r,if(p==null) "Операция" else "Перевод",doc,day)
     }
     val ledger=j.ledger()
+    for((w,total) in selected.values) {
+        check(ledger.balances.getValue(w.id)==total)
+        if(total==0L) j.changeWallet(w.id,w.name,true)
+    }
     for((id,w) in wallets) {
         check(expected.getValue(id)==ledger.balances.getValue(w.id))
         if(accounts.getValue(id)["active"]!="1") j.changeWallet(w.id,w.name,true)
