@@ -47,6 +47,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     var last by remember {mutableStateOf(todayLabel())}
     var method by remember {mutableStateOf(methods.first())}
     var client by remember {mutableStateOf("")}
+    var compareBy by remember {mutableStateOf("Деятельность")}
     var clientsBy by remember {mutableStateOf("Клиент")}
     var group by remember {mutableStateOf("Категория")}
     var mode by remember {mutableStateOf("Бизнес")}
@@ -114,7 +115,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 return@Sheet
             }
             Text("Отчёты",style=MaterialTheme.typography.headlineSmall)
-            Choice("Раздел",mode,listOf("Бизнес","Деньги","Склад","Производство","Клиенты","Долги","Сверка расходов"),{it}) {mode=it}
+            Choice("Раздел",mode,listOf("Бизнес","Деньги","Склад","Производство","Клиенты","Долги","Доходность","Сверка расходов"),{it}) {mode=it}
             Field(first,"С") {first=it}
             Field(last,"По") {last=it}
             Choice("Оценка",method,methods,{it}) {method=it}
@@ -220,6 +221,23 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         metric("Признанная выручка",g.recognized)
                         metric("Поступило",g.received)
                         metric("Осталось оплатить сейчас",g.open)
+                    }
+                }
+                "Доходность"-> {
+                    Choice("Сравнить",compareBy,listOf("Деятельность","Товар или услуга","Заказ"),{it}) {compareBy=it}
+                    Text("По дате признания прибыли, до общих расходов. В расчёт за час входят только сделки с указанным временем.")
+                    val groups=remember(r,compareBy) {a.compareWork(r,compareBy)}
+                    if(groups.isEmpty()) Text("Нет полностью оплаченных и исполненных сделок за период")
+                    for(g in groups) {
+                        HorizontalDivider()
+                        Text(g.name,style=MaterialTheme.typography.titleMedium)
+                        metric("Результат всех сделок",g.earned)
+                        metric("Результат сделок с временем",g.timed)
+                        Text("Часов "+g.hours.setScale(2,java.math.RoundingMode.HALF_UP).label()+" · без времени "+g.noTime)
+                        Text("За час · "+rubles(g.hourly))
+                        val goal=s.shop.goal
+                        if(goal!=null && g.hourly!=null) Text("Отклонение от цели · "+rubles(g.hourly-goal))
+                        Bars(g.earned,::selectRows)
                     }
                 }
                 "Сверка расходов"->ReconcilePanel(a,range,busy) {target,row,party,remove->

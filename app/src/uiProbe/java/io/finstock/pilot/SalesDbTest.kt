@@ -40,6 +40,10 @@ class SalesDbTest {
             db.workshopDao().record(WorkLog("l","svc",day,"Услуга",120))
             val result=db.salesState().result(svc)
             check(result.hourly==125000L && result.recognized=="2026-04-04" && db.stockDao().items().isEmpty())
+            val stats=db.analytics()
+            val summary=stats.report(day,"2026-04-04",methods.first())
+            val comparison=stats.compareWork(summary,"Деятельность").single()
+            check(comparison.name=="Услуги" && comparison.hourly==125000L && comparison.hours.label()=="2")
             check(db.salesState().advance(doc)==10000L)
             sales.assign(doc,mapOf("a" to 10000L))
             check(db.salesState().advance(doc)==0L && db.salesState().result(a).due==15000L)
@@ -91,7 +95,10 @@ class SalesDbTest {
             check(second.expected==375000L && second.due==915000L && second.earned==null)
             val stats=db.analytics()
             val year="2026-01-01".."2026-12-31"
-            val revenue=stats.report(year.start,year.endInclusive,methods.first()).revenue
+            val report=stats.report(year.start,year.endInclusive,methods.first())
+            val orderStats=stats.compareWork(report,"Заказ").single()
+            check(orderStats.noTime==1 && orderStats.hourly==null && orderStats.earned.sumKnown()==400000L)
+            val revenue=report.revenue
             for(group in listOf("Клиент","Город","Канал")) {
                 val g=stats.clientsFor(year,"",group,revenue).single()
                 check(g.quantities.getValue("шт").label()=="200" && g.delivered.size==3)

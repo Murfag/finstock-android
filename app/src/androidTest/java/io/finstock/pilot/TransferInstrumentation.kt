@@ -12,7 +12,9 @@ import java.io.File
 /** Only in the test APK. Never open or clear a user's existing journal. */
 class TransferInstrumentation : Instrumentation() {
     private var stageCrash = false
+    private var noticeTest = false
     override fun onCreate(arguments: Bundle?) {
+        noticeTest = arguments?.getString("mode") == "notice"
         stageCrash = arguments?.getString("mode") == "interrupt"
         super.onCreate(arguments)
         start()
@@ -34,6 +36,32 @@ class TransferInstrumentation : Instrumentation() {
                 Entry("exchange", "2026-12-30", "Карта → Наличные", -83000, 1000, 2)
             )
             runBlocking {
+                if(noticeTest) {
+                    check(Build.VERSION.SDK_INT==36 && dao.snapshot()==example && db.salesDao().deals().isEmpty())
+                    val service=Sales(db)
+                    val day=java.time.LocalDate.now().toString()
+                    db.tradeDao().saveParty(Party("qa-client","Тестовый клиент",customer=true))
+                    service.create(Deal("qa-due","qa-client",day,note="Проверка уведомления",service="Проверка"),
+                        listOf(Sold("qa-due","work","1","1234","услуга")))
+                    val n=DueNotice("qa-due",java.time.LocalDateTime.now().minusMinutes(1).toString(),"Только после PIN")
+                    service.setNotice(n)
+                    schedule(ctx,n)
+                    val manager=ctx.getSystemService(android.app.NotificationManager::class.java)
+                    val posted=kotlinx.coroutines.withTimeout(35000) {
+                        var active=manager.activeNotifications.firstOrNull {it.tag==n.deal}
+                        while(active==null) {
+                            kotlinx.coroutines.delay(500)
+                            active=manager.activeNotifications.firstOrNull {it.tag==n.deal}
+                        }
+                        requireNotNull(active).notification
+                    }
+                    check(posted.visibility==android.app.Notification.VISIBILITY_SECRET)
+                    check(posted.contentIntent?.creatorPackage==ctx.packageName && posted.contentIntent.isImmutable)
+                    check(posted.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString()==
+                        "Откройте приложение, чтобы проверить напоминание")
+                    check(dao.snapshot()==example)
+                    return@runBlocking
+                }
                 if (!stageCrash) {
                     acceptance(ctx,true)
                     val isolated=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()

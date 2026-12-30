@@ -220,3 +220,40 @@ fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,re
             members.flatMap {debt[it.id].orEmpty()},members.flatMap {recognized[it.id].orEmpty()})
     }
 }
+
+data class WorkResult(val name:String,val earned:List<Figure>,val timed:List<Figure>,val hours:BigDecimal) {
+    val hourly=earnedPerHour(timed.sumKnown(),hours)
+    val noTime=earned.size-timed.size
+}
+
+fun Analytics.compareWork(result:PeriodResult,by:String):List<WorkResult> {
+    val deals=sales.data.deals.associateBy {it.id}
+    val orders=sales.data.orders.associateBy {it.id}
+    val products=sales.stock.catalog.variants.associateBy {it.id}
+    val transfers=sales.data.transfers.associate {it.id to it.deal}
+    val sources=sales.stock.moves.filter {it.reason==SHIP}.groupBy {transfers[it.reference]}
+    fun key(d:Deal):String=when(by) {
+        "Заказ"->if(d.orderId.isBlank()) "Вне заказов" else d.orderId
+        "Товар или услуга"->when {
+            d.service.isNotBlank()->"Услуга · "+d.service
+            sales.sold(d.id).size!=1->"Несколько товаров"
+            else->"Товар · "+products.getValue(sales.sold(d.id).single().variant).name
+        }
+        else->if(d.service.isNotBlank()) "Услуги" else {
+            val kinds=sources[d.id].orEmpty().map {sales.items.getValue(it.item).source}.toSet()
+            when {
+                kinds==setOf("Выпуск")->"Собственное производство"
+                kinds==setOf(RECEIPT)->"Перепродажа"
+                kinds==setOf(START_STOCK)->"Из начальных остатков"
+                else->"Смешанные партии"
+            }
+        }
+    }
+    return result.earned.groupBy {key(deals.getValue(it.document))}.map { (group,lines)->
+        val timed=lines.filter {results.getValue(it.document).hours!=null}
+        val total=timed.fold(BigDecimal.ZERO) {sum,f->sum+requireNotNull(results.getValue(f.document).hours)}
+        val order=if(by=="Заказ") orders[group] else null
+        val name=order?.let {sales.trade.name(it.customer)+" · "+dateLabel(it.day)+" · "+group.take(6)} ?: group
+        WorkResult(name,lines,timed,total)
+    }.sortedBy {it.name}
+}

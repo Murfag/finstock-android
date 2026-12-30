@@ -73,7 +73,9 @@ def inventory(nodes):
     nodes = select(nodes, "Inventory", "inventory")
     nodes = ui.action(nodes, "Analytics", "analytics")
     nodes = ui.action(nodes, "Home", "home")
-    nodes = ui.action(nodes, "Stock Out|Sell|Sale|New Sale|Record Sale", "stock-out")
+    if ui.find(nodes, "Actions"):
+        nodes = ui.action(nodes, "Actions", "actions")
+    nodes = ui.action(nodes, "Stock Out|Sell|Sale|New Sale|Record Sale|Add Sale", "stock-out")
     if ui.find(nodes, "Select Product|Choose product|Select a product"):
         nodes = ui.action(nodes, "Select Product|Choose product|Select a product", "choose-product")
         ui.action(nodes, "Film", "film-out")
@@ -88,6 +90,27 @@ def preview_input(field, value, step):
     if ui.find(nodes, r"Discard[?]"):
         nodes = ui.action(nodes, "No", step+"-resume")
     return nodes
+
+
+def create_payee(nodes):
+    form = select(nodes, "Payee", "payee-list")
+    add = next((p for p in form if p["id"] == "fab" and p["tap"]), None)
+    if not add or not ui.find(form, "No payee has been found.*"):
+        return
+    form = ui.tap(add, "new-payee")
+    name = next((p for p in form if p["widget"] == "EditText"), None)
+    if not name:
+        return
+    form = preview_input(name, "PilotShop", "payee-preview")
+    save = ui.find(form, "OK|Save|Create")
+    if save and ui.find(form, "PilotShop"):
+        form = ui.tap(save, "payee-created")
+        if not ui.find(form, "New transaction") and ui.find(form, "PilotShop"):
+            form = ui.action(form, "PilotShop", "select-new-payee")
+        if ui.find(form, "New transaction") and ui.find(form, "PilotShop") and ui.find(form, r"[$] ?500[.,]00"):
+            form = ui.action(form, "Save", "deposit-retry")
+            if not ui.find(form, "New transaction|Attention"):
+                launch("deposit-reopened")
 
 
 def finance(nodes):
@@ -149,7 +172,7 @@ def finance(nodes):
                                                             if ui.find(nodes, "Payee is required"):
                                                                 form = ui.action(nodes, "OK", "payee-required")
                                                                 if ui.find(form, "Payee"):
-                                                                    select(form, "Payee", "payee-list")
+                                                                    create_payee(form)
                                                                 return
                                                             if ui.find(nodes, "New transaction|Attention"):
                                                                 raise RuntimeError("Deposit not confirmed")
@@ -194,7 +217,8 @@ def finance(nodes):
                                 ui.tap(save, "income-result")
                     nodes = launch("return-to-ledger")
                     if ui.find(nodes,"More options"):
-                        options = select(nodes,"More options","transfer-options")
+                        quick = max((n for n in nodes if n["label"] == "More options"), key=lambda n: n["point"][1])
+                        options = ui.tap(quick,"transfer-options")
                         if ui.find(options,"Transfer"):
                             form = select(options,"Transfer","transfer-form")
                             if ui.find(form, "Transfer transactions require a second.*"):
@@ -206,7 +230,11 @@ def finance(nodes):
                                     if ui.find(form, "Pilot"):
                                         save = next((p for p in form if p["id"] == "fab" and "Save" in p["label"]), None)
                                         if save:
-                                            ui.tap(save, "second-ready")
+                                            second = ui.tap(save, "second-ready")
+                                            if ui.find(second, "Transfer|New Transaction"):
+                                                amount = next((n for n in second if n["id"] == "AmountEditText"), None)
+                                                if amount:
+                                                    preview_input(amount, "100", "transfer-preview")
 
 
 if __name__ == "__main__":

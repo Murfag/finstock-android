@@ -20,6 +20,10 @@ suspend fun acceptance(context:Context,device:Boolean) {
             check(r.earned.size==1 && r.gross==400000L && r.hourly==100000L)
             check(r.net==300000L && r.personal==300000L && r.before==320000L)
             check(r.inventory.sumKnown()==200000L)
+            val work=a.compareWork(r,"Деятельность").single()
+            check(work.name=="Собственное производство" && work.hourly==100000L && work.noTime==0)
+            check(a.compareWork(r,"Товар или услуга").single().name=="Несколько товаров")
+            check(a.compareWork(r,"Заказ").single().name=="Вне заказов")
         }
     }
     val db=open()

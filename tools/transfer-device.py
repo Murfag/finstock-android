@@ -13,6 +13,39 @@ spec.loader.exec_module(ui)
 adb, package = ui.adb, ui.PACKAGE
 
 
+def notice_test():
+    # The caller has verified the clean hosted API 36 emulator and restored the
+    # synthetic journal. No screen tree, customer detail or PIN is persisted.
+    import xml.etree.ElementTree as ET
+    adb("shell", "pm", "grant", package, "android.permission.POST_NOTIFICATIONS")
+    runner = package + ".test/" + package + ".TransferInstrumentation"
+    result = adb("shell", "am", "instrument", "-w", "-e", "mode", "notice", runner, timeout=70)
+    if "result=PASS-TRANSFER" not in result:
+        print(adb("shell", "logcat", "-d", "-s", "FinStockTest:E")[-1100:])
+        raise RuntimeError("Scheduled reminder did not arrive")
+    adb("shell", "cmd", "statusbar", "expand-notifications")
+    prompt = "Откройте приложение, чтобы проверить напоминание"
+    for _ in range(6):
+        time.sleep(1)
+        raw = adb("exec-out", "uiautomator", "dump", "/dev/tty")
+        if "<hierarchy" not in raw or "</hierarchy>" not in raw:
+            continue
+        tree = ET.fromstring(raw[raw.index("<hierarchy"):raw.index("</hierarchy>")+12])
+        matches = [n.attrib for n in tree.iter("node") if n.get("package") == "com.android.systemui"
+                   and n.get("text", "").startswith(prompt[:25])]
+        if matches:
+            ui.tap(matches[0])
+            break
+    else:
+        raise RuntimeError("Could not locate notification in the shade")
+    ui.text("Введите PIN")
+    if any("Проверка уведомления" in n.get("text", "") for n in ui.screen()):
+        raise RuntimeError("Deal was visible before authentication")
+    ui.credentials(False)
+    ui.text("Проверка уведомления")
+    print("PASS API 36: scheduled private notification, PIN and destination deal")
+
+
 def main():
     if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or adb("shell", "getprop", "ro.kernel.qemu") != "1":
         raise RuntimeError("Only disposable CI emulators")
@@ -114,6 +147,7 @@ def main():
             adb("shell", "input", "swipe", "420", "900", "420", "350", "400")
         ui.text("Пример")
         print("PASS API 36: wrong key, truncation, recovery, replay, conflict, reopen and balances")
+        notice_test()
 
 
 if __name__ == "__main__":
