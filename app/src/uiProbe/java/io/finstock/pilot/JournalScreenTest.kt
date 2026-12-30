@@ -308,6 +308,36 @@ class JournalScreenTest {
         click("Шнур")
         awaitText("Длина · 2,5 м")
     }
+    @Test fun annualChartOpensRecognizedMonthAndServiceTime() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("client","Покупатель",customer=true))
+            val sales=Sales(db)
+            val d=Deal("job","client",day,service="Уход")
+            sales.create(d,listOf(Sold(d.id,"hours","1","2500","услуга")))
+            db.workshopDao().record(WorkLog("time",d.id,day,"Услуга",120,"Визит"))
+            sales.deliver(Handover("done",d.id,day),emptyMap())
+            sales.receipt("client",SettlementInput("",day,250000L,"card"),mapOf(d.id to 250000L))
+        }
+        fun tap(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap(day.take(7)+" · 2500,00 ₽")
+        ui.onNodeWithTag("monthly-results").assertDoesNotExist()
+        awaitText("Расшифровка · 2500,00 ₽")
+        tap(dateLabel(day)+" · Покупатель · Уход · job · 2500,00 ₽")
+        awaitText("Трудозатраты · 120 мин")
+        ui.onNodeWithText(dateLabel(day)+" · Услуга · 120 мин · Визит").assertExists()
+        tap("Назад")
+        tap("Назад")
+        ui.waitUntil(15000) {ui.onAllNodesWithText(day.take(7)+" · 2500,00 ₽").fetchSemanticsNodes().size==1}
+        ui.onNodeWithTag("monthly-results").assertExists()
+    }
+
     @Test fun walletReportKeepsCurrencyAndTransferLegOnReturn() {
         val db=(ui.activity.application as PilotApplication).db
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {

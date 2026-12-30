@@ -2,6 +2,12 @@ package io.finstock.pilot
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.*
@@ -18,14 +24,27 @@ fun rubles(value:Long?)=value?.let {display(it)+" ₽"} ?: "Нет полной 
 
 @Composable
 private fun Bars(rows:List<Figure>,select:(List<Figure>)->Unit) {
-    val groups=rows.groupBy {it.day.take(7)}.toSortedMap()
-    val series=groups.values.map {it.sumKnown()}
+    val years=remember(rows) {rows.groupBy {it.day.take(4)}.toSortedMap()}
+    if(years.isEmpty()) {Text("Нет операций за период");return}
+    var year by rememberSaveable {mutableStateOf(years.lastKey())}
+    val shown=year.takeIf {it in years} ?: years.lastKey()
+    if(years.size>1) Choice("Год графика",shown,years.keys.toList(),{it}) {year=it}
+    val months=remember(rows,shown) {years.getValue(shown).groupBy {it.day.take(7)}.toSortedMap()}
+    val groups=remember(months) {months.values.toList()}
+    val series=remember(groups) {groups.map {it.sumKnown()}}
     val max=series.filterNotNull().maxOfOrNull {kotlin.math.abs(it.toDouble())}?.coerceAtLeast(1.0) ?: 1.0
     val positive=MaterialTheme.colorScheme.primary
     val negative=MaterialTheme.colorScheme.error
     val gray=MaterialTheme.colorScheme.outline
-    if(groups.isEmpty()) {Text("Нет операций за период");return}
-    Canvas(Modifier.fillMaxWidth().height(132.dp)) {
+    Text("Месяцы со сделками · "+shown+". Нажмите столбец или сумму ниже.")
+    if(series.any {it==null}) Text("Точка означает неполную оценку. Откройте месяц для проверки.")
+    Canvas(Modifier.fillMaxWidth().height(132.dp).testTag("monthly-results")
+        .semantics {contentDescription="График результата сделок за "+shown+". Суммы по месяцам ниже."}
+        .pointerInput(groups) {
+        detectTapGestures {point->
+            if(size.width>0) select(groups[(point.x/size.width*groups.size).toInt().coerceIn(groups.indices)])
+        }
+    }) {
         val w=size.width/series.size
         val base=size.height/2
         drawLine(gray,Offset(0f,base),Offset(size.width,base))
@@ -37,7 +56,7 @@ private fun Bars(rows:List<Figure>,select:(List<Figure>)->Unit) {
             }
         }
     }
-    groups.forEach {(period,list)->TextButton({select(list)}) {Text(period+" · "+rubles(list.sumKnown()))}}
+    months.forEach {(period,list)->TextButton({select(list)}) {Text(period+" · "+rubles(list.sumKnown()))}}
 }
 
 @Composable
@@ -105,6 +124,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     else {
                     s.data.deals.find {it.id==doc}?.let {d->
                         Text(d.note)
+                        DealTime(s,d,a.results.getValue(d.id))
                         s.sold(doc).forEach {l->Text(d.service.ifBlank {s.trade.item(l.variant).name}+" · "+l.quantity+" "+l.unit+" × "+l.price+" ₽")}
                         Text("Доставка "+rubles(d.shipping)+" · возмещение "+rubles(d.compensation)+" · прямые "+rubles(d.direct))
                         if(d.freight>0) {
@@ -272,7 +292,14 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     Text("Передано за период",style=MaterialTheme.typography.titleMedium)
                     val delivered=remember(groups) {groups.orEmpty().filter {it.delivered.isNotEmpty()}.map {it.name to it.delivered}}
                     if(groups!=null) GroupChart("Передано · "+clientsBy,delivered,order,::selectRows)
-                    ReportPage(groups.orEmpty()) {g->
+                    val sorted=remember(groups,order) {
+                        when(order) {
+                            "По сумме"->groups.orEmpty().sortedByDescending {it.delivered.sumKnown()}
+                            "По названию"->groups.orEmpty().sortedBy {it.name.lowercase()}
+                            else->groups.orEmpty()
+                        }
+                    }
+                    ReportPage(sorted) {g->
                         HorizontalDivider()
                         Text(g.name,style=MaterialTheme.typography.titleMedium)
                         for((unit,q) in g.quantities) Text(q.label()+" "+unit)
@@ -285,9 +312,18 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 "Доходность"-> {
                     Choice("Сравнить",compareBy,listOf("Деятельность","Товар или услуга","Заказ"),{it}) {compareBy=it}
                     Text("По дате признания прибыли, до общих расходов. В расчёт за час входят только сделки с указанным временем.")
-                    val groups=remember(r,compareBy) {a.compareWork(r,compareBy)}
-                    if(groups.isEmpty()) Text("Нет полностью оплаченных и исполненных сделок за период")
-                    for(g in groups) {
+                    val sort=ChartOrder()
+                    val groups by produceState<List<WorkResult>?>(null,r,compareBy,sort) {
+                        value=null
+                        value=withContext(Dispatchers.Default) {
+                            val all=a.compareWork(r,compareBy)
+                            if(sort=="По сумме") all.sortedByDescending {it.earned.sumKnown()} else all
+                        }
+                    }
+                    val result=groups
+                    if(result==null) {LinearProgressIndicator();return@Sheet}
+                    if(result.isEmpty()) Text("Нет полностью оплаченных и исполненных сделок за период")
+                    ReportPage(result) {g->
                         HorizontalDivider()
                         Text(g.name,style=MaterialTheme.typography.titleMedium)
                         metric("Результат всех сделок",g.earned)

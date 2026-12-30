@@ -28,7 +28,8 @@ class ReleaseContents(unittest.TestCase):
     def test_excluded_content_and_missing_feature(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp)/"candidate.apk"
-            for bad in [dict(probe=b"org/apache/poi/"), dict(unwanted="assets/test.XLSX"),
+            for bad in [dict(probe=b"org/apache/poi/"), dict(probe=b"com/patrykandpatrick/vico/"),
+                        dict(probe=b"OrderCheckKt;"), dict(unwanted="assets/test.XLSX"),
                         dict(unwanted="file.jks"), dict(missing=True)]:
                 self.fixture(path, **bad)
                 with self.assertRaises(ValueError):

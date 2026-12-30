@@ -93,13 +93,13 @@ fun PurchaseDetails(a:Analytics,row:Figure) {
 
 @Composable
 fun WorkChart(times:List<WorkLog>) {
-    var byDay by remember {mutableStateOf(false)}
+    var byDay by rememberSaveable {mutableStateOf(false)}
     ToggleLabel("По дням работы",byDay) {byDay=it}
     val groups=remember(times,byDay) {times.groupBy {if(byDay) it.day else it.activity}.toSortedMap().toList()}
     val max=groups.maxOfOrNull {(_,rows)->rows.sumOf {it.minutes?.toLong() ?: 0L}}?.coerceAtLeast(1L) ?: 1L
     key(byDay) {
         ReportPage(groups) { (title,list)->
-            var open by remember(title) {mutableStateOf(false)}
+            var open by rememberSaveable(title) {mutableStateOf(false)}
             val total=list.sumOf {it.minutes?.toLong() ?: 0L}
             val missing=list.count {it.minutes==null}
             TextButton({open=!open}) {Text((if(byDay) dateLabel(title) else title)+" · "+total+" мин"+
@@ -109,5 +109,26 @@ fun WorkChart(times:List<WorkLog>) {
                 Text(dateLabel(r.day)+" · "+r.activity+" · "+(r.minutes?.let {"$it мин"} ?: "Время неизвестно")+" · "+r.note)
             }
         }
+    }
+}
+
+@Composable
+internal fun DealTime(s:SalesState,d:Deal,result:DealResult) {
+    val entries=remember(s,d) {s.shop.times.filter {it.reference==d.id}}
+    if(result.hours==null && entries.isEmpty()) {
+        Text("Трудозатраты не указаны")
+        return
+    }
+    val total=result.hours?.multiply(60.toBigDecimal())?.setScale(4,java.math.RoundingMode.HALF_UP)
+    if(total!=null) {
+        Text("Трудозатраты · "+total.label()+" мин")
+        val own=entries.sumOf {it.minutes?.toLong() ?: 0L}
+        val made=total-own.toBigDecimal()
+        if(made.signum()>0) Text("Из них на выпуск этой продукции · "+made.label()+" мин")
+    }
+    if(entries.any {it.minutes==null}) Text("Есть записи без длительности")
+    if(entries.isNotEmpty()) ReportPage(entries) {t->
+        Text(listOf(dateLabel(t.day),t.activity,t.minutes?.let {"$it мин"} ?: "Без времени",t.note)
+            .filter {it.isNotBlank()}.joinToString(" · "))
     }
 }

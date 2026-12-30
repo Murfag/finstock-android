@@ -135,6 +135,23 @@ def order_path():
     run("verifyOrder")
     print("PASS API 34: order 20, need 16, copy as draft, plan 32, start, pause, reopen, no stock issue before completion")
     print("PASS API 34: two-line order, resume production, two sales, split receipts, XLSX round trip")
+    adb("shell", "am", "force-stop", package)
+    ui.start()
+    ui.credentials(False)
+    ui.tap(ui.text("Настройки"))
+    ui.text("Склад")
+    ui.tap(ui.reveal("Отчёты")[0])
+    ui.text("Раздел · Бизнес")
+    month = day.group(1)[6:] + "-" + day.group(1)[3:5]
+    ui.reveal(month + " · 1948,00 ₽")
+    chart = ui.find("Business chart", lambda n: n.get("content-desc", "").startswith("График результата сделок за "))
+    ui.tap(chart)
+    ui.text("Расшифровка · 1948,00 ₽")
+    ui.text(day.group(1) + " · Покупатель · Продажа · one · 396,00 ₽")
+    ui.text(day.group(1) + " · Покупатель · Продажа · two · 1552,00 ₽")
+    ui.tap(ui.text("Назад"))
+    ui.reveal(month + " · 1948,00 ₽")
+    print("PASS API 34: tap chart, two sales recognized, 1948 RUB and return to same month")
 
 
 def main():

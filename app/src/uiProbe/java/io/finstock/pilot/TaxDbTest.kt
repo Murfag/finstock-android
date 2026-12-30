@@ -109,6 +109,21 @@ class TaxDbTest {
             val revised=db.taxes()
             check(revised.stale(h) && revised.summary(h).unresolved==setOf(cash.document))
             check(revised.summary(h).income==0L && revised.sources(h).contains(income))
+            val current=income.copy(version=2,revision=2,amount=150000L,reason="Новая выписка")
+            val replacement=h.copy(version=2,adjustment=850L,reason="Уточнение")
+            val change=listOf(expense.copy(version=2),current)
+            val trial=revised.preview(replacement,change)
+            check(trial.income==150000L && trial.excluded==90000L && trial.unresolved.isEmpty())
+            check(revised.preview(replacement,listOf(current.copy(amount=150001L))).unresolved==setOf(cash.document))
+            check(revised.preview(replacement.copy(start="2026-03-02"),change).unresolved.size==2)
+            check(revised.history.none {it.version==2})
+            t.record(replacement,change)
+            j.commit(j.ledger().live.single {it.revision.document==cash.document}.edit().copy(amount="1600"))
+            val again=db.taxes()
+            check(again.stale(replacement) && again.due(replacement)==850L)
+            check(again.sources(h).contains(income) && again.history.single {it.id==h.id && it.version==1}.total==1000L)
+            check(again.latest.single {it.id==h.id}.reason=="Уточнение")
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
         }
     }
 }

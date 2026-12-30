@@ -27,9 +27,11 @@ data class Taxes(val history:List<TaxBill>,val basis:List<TaxBasis>,val payments
 
     val latest=history.distinctBy {it.id}.sortedBy {it.due}
     val cash=book.live.associateBy {it.revision.document}
-    fun sources(h:TaxBill)=basis.filter {it.bill==h.id && it.version==h.version}
+    private val byBill by lazy {basis.groupBy {it.bill to it.version}}
+    private val paidByBill by lazy {payments.groupBy {it.bill}}
+    fun sources(h:TaxBill)=byBill[h.id to h.version].orEmpty()
     fun stale(h:TaxBill)=changedScope(h) || sources(h).any {cash[it.document]?.revision?.version!=it.revision}
-    fun paid(id:String)=payments.filter {it.bill==id}.fold(0L) {a,p->Math.addExact(a,p.amount)}
+    fun paid(id:String)=paidByBill[id].orEmpty().fold(0L) {a,p->Math.addExact(a,p.amount)}
     fun due(h:TaxBill)=h.total-paid(h.id)
 }
 
@@ -118,7 +120,12 @@ class TaxBook(private val db:PilotDb) {
 // A reconciliation of manually selected transactions, not a statutory formula.
 data class BasisSummary(val income:Long,val expenses:Long,val excluded:Long,val unresolved:Set<String>,val overlaps:Set<String>)
 
-fun Taxes.summary(h:TaxBill):BasisSummary {
+fun Taxes.summary(h:TaxBill):BasisSummary = preview(h,sources(h))
+
+// Re-evaluate only explicitly chosen evidence. The owner still enters the
+// amount from a verified document. An unknown rule never silently becomes zero.
+internal fun Taxes.preview(h:TaxBill,items:Collection<TaxBasis>):BasisSummary {
+    val rub=book.wallets.filter {it.currency=="RUB"}.map {it.id}.toSet()
     val unresolved=mutableSetOf<String>()
     val overlaps=mutableSetOf<String>()
     val otherBills=latest.filter {it.id!=h.id && it.business==h.business}.associate {it.id to it.version}
@@ -126,9 +133,11 @@ fun Taxes.summary(h:TaxBill):BasisSummary {
     var income=0L
     var expense=0L
     var excluded=0L
-    for(item in sources(h)) {
+    for(item in items) {
         val row=cash[item.document]
-        if(row==null || row.revision.version!=item.revision) {
+        if(row==null || row.revision.version!=item.revision || row.revision.kind==2 ||
+            row.wallet !in rub || row.revision.day !in h.start..h.end ||
+            item.amount<0 || item.amount>kotlin.math.abs(row.amount) || (item.included && item.amount==0L)) {
             unresolved+=item.document
             continue
         }

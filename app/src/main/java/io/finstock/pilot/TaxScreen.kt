@@ -21,7 +21,6 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxS
     var adjustment by remember {mutableStateOf(old?.adjustment?.let(::display).orEmpty())}
     var source by remember {mutableStateOf(old?.source.orEmpty())}
     var reason by remember {mutableStateOf("")}
-    var confirmed by remember {mutableStateOf(false)}
     var error by remember {mutableStateOf(false)}
     var chosen by remember {mutableStateOf(old?.let {state.sources(it).associateBy {r->r.document}}.orEmpty())}
     var show by remember {mutableStateOf(false)}
@@ -38,7 +37,6 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxS
             direction=entry.direction
             business=entry.business
             if(old==null) {from=dateLabel(entry.start);to=dateLabel(entry.end)}
-            confirmed=false
         }
     }
     var detach by remember {mutableStateOf(false)}
@@ -60,29 +58,70 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxS
     Field(adjustment,"Уточнённая сумма, ₽ · заменяет исходную") {adjustment=it}
     Field(reason,"Причина изменения") {reason=it}
     ToggleLabel("Показать исходные операции · выбрано "+chosen.size,show) {show=it}
-    if(show) {
-        val start=runCatching {parseDate(from)}.getOrDefault("")
-        val end=runCatching {parseDate(to)}.getOrDefault("")
-        val accounts=state.book.wallets.filter {it.currency=="RUB"}.map {it.id}
-        val all=state.book.live.filter {it.wallet in accounts && it.revision.kind!=2 && it.revision.day in start..end}
-        for(doc in chosen.keys.filter {id->all.none {it.revision.document==id}}) {
+    val start=runCatching {parseDate(from)}.getOrDefault("")
+    val end=runCatching {parseDate(to)}.getOrDefault("")
+    val validPeriod=start.isNotEmpty() && start<=end
+    val current=remember(state,start,end,chosen,business) {
+        if(!validPeriod) null else runCatching {
+            state.preview(TaxBill(key,version,business,regime,name,start,end,end,direction,0L),chosen.values)
+        }.getOrNull()
+    }
+    if(current!=null) {
+        Text("Выбрано доходов "+rubles(current.income)+" · расходов "+rubles(current.expenses))
+        Text("Исключено "+rubles(current.excluded)+" · разница выбранных доходов и расходов "+rubles(current.income-current.expenses))
+        if(current.unresolved.isNotEmpty()) Text("Нужно проверить строки · "+current.unresolved.size+". Их суммы временно исключены из сводки.")
+        if(current.overlaps.isNotEmpty()) Text("В других обязательствах отмечено тех же операций · "+current.overlaps.size+". Сверьте распределение.")
+    } else Text(if(validPeriod) "Суммы слишком велики для сводки" else "Уточните даты периода")
+    if(show && validPeriod) {
+        var query by remember {mutableStateOf("")}
+        var markedOnly by remember {mutableStateOf(false)}
+        Field(query,"Поиск по названию, категории и заметке") {query=it}
+        ToggleLabel("Только выбранные",markedOnly) {markedOnly=it}
+        val all=remember(state,start,end) {
+            val rub=state.book.wallets.filter {it.currency=="RUB"}.map {it.id}.toSet()
+            state.book.live.filter {it.wallet in rub && it.revision.kind!=2 && it.revision.day in start..end}
+        }
+        val choicesById=remember(all) {all.associateBy {it.revision.document}}
+        for(doc in chosen.keys.filterNot {it in choicesById}) {
             TextButton({chosen=chosen-doc}) {Text("Убрать недоступную операцию "+doc.take(6))}
         }
-        for(r in all) key(r.revision.document) {
-            val id=r.revision.document
-            val v=chosen[id]
-            ToggleLabel(dateLabel(r.revision.day)+" · "+r.revision.label+" · "+display(r.amount)+" ₽",v!=null) {
-                chosen=if(it) chosen+(id to TaxBasis(key,version,id,r.revision.version,kotlin.math.abs(r.amount),false,"")) else chosen-id
+        val visible=remember(all,query,markedOnly,if(markedOnly) chosen.keys else null) {
+            all.filter {r->
+                val rev=r.revision
+                (!markedOnly || rev.document in chosen) &&
+                    (query.isBlank() || listOf(rev.label,rev.title,rev.note).any {it.contains(query.trim(),ignoreCase=true)})
             }
-            if(v!=null) {
-                var raw by remember {mutableStateOf(display(v.amount))}
-                if(r.revision.version!=v.revision) Text("Операция изменилась. Сверьте запись и выберите её заново.")
-                ToggleLabel("Включено в расчёт",v.included) {chosen=chosen+(id to v.copy(included=it))}
-                Field(raw,"Учитываемая сумма, ₽") {raw=it;chosen=chosen+(id to v.copy(amount=runCatching {moneyOrZero(it)}.getOrDefault(-1L)))}
-                Field(v.reason,"Основание включения или исключения") {chosen=chosen+(id to v.copy(reason=it))}
+        }
+        key(start,end,query,markedOnly) {
+            ReportPage(visible) {r->
+                val id=r.revision.document
+                key(id) {
+                    val v=chosen[id]
+                    val title=listOf(dateLabel(r.revision.day),r.revision.label,r.revision.title,display(r.amount)+" ₽",id.take(6))
+                        .filter {it.isNotBlank()}.joinToString(" · ")
+                    ToggleLabel(title,v!=null) {
+                        chosen=if(it) chosen+(id to TaxBasis(key,version,id,r.revision.version,kotlin.math.abs(r.amount),false,"")) else chosen-id
+                    }
+                    if(v!=null) {
+                        var raw by remember(v.revision) {mutableStateOf(if(v.amount<0) "" else display(v.amount))}
+                        if(r.revision.version!=v.revision) {
+                            Text("Операция изменена. В прежней версии выбрано "+rubles(v.amount)+". Сверьте сумму и основание.")
+                            OutlinedButton({chosen=chosen+(id to v.copy(revision=r.revision.version,version=version,
+                                amount=kotlin.math.abs(r.amount),reason="",included=false))}) {Text("Сверить по новой версии")}
+                        }
+                        ToggleLabel("Включено в расчёт",v.included) {chosen=chosen+(id to v.copy(included=it))}
+                        Field(raw,"Учитываемая сумма, ₽") {raw=it;chosen=chosen+(id to v.copy(amount=runCatching {moneyOrZero(it)}.getOrDefault(-1L)))}
+                        Field(v.reason,"Основание включения или исключения") {chosen=chosen+(id to v.copy(reason=it))}
+                    }
+                }
             }
         }
     }
+    if(old?.adjustment!=null) Text("Прежняя ручная корректировка · "+rubles(old.adjustment)+". Проверьте сумму после изменения источников.")
+    val pending=chosen.values.count {it.reason.isBlank()}
+    if(pending>0) Text("Не указано основание · "+pending)
+    val ready=current!=null && current.unresolved.isEmpty() && pending==0 && (!needsDecision || detach)
+    var confirmed by remember(chosen,selected,detach,regime,direction,business,name,from,to,due,source,amount,adjustment,reason) {mutableStateOf(false)}
     ToggleLabel("Сумма сверена с документом",confirmed) {confirmed=it}
     Button({
         try {
@@ -91,7 +130,7 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxS
                 adjustment.takeIf {it.isNotBlank()}?.let(::moneyOrZero),reason,source,confirmed=confirmed),
                 chosen.values.map {it.copy(version=version)},selected)
         } catch (_:Exception) {error=true}
-    },enabled=!needsDecision || detach) {Text("Записать начисление")}
+    },enabled=ready) {Text("Записать начисление")}
     if(error) Text("Проверьте даты и суммы")
 }
 
@@ -186,7 +225,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                         Text("Версия "+x.version+" · "+dateLabel(x.changed)+" · "+x.rule)
                         s.scope(x)?.let {Text(it.caption()+" · "+it.source)}
                         Text(x.source+" · "+display(x.amount)+" ₽ · итог "+display(x.total)+" ₽ · "+x.reason)
-                        for(r in s.sources(x)) {
+                        if(s.sources(x).isNotEmpty()) ReportPage(s.sources(x)) {r->
                             val original=s.cash[r.document]
                             val label=if(original==null || original.revision.version!=r.revision) "Версия изменена или отменена"
                                 else dateLabel(original.revision.day)+" · "+original.revision.label

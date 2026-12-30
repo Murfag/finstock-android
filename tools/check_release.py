@@ -7,7 +7,9 @@ from zipfile import ZipFile
 
 EXCLUDED = (".keystore", ".jks", ".p12", ".pem", ".data", ".fsb", ".sqlite", ".db", ".xls", ".xlsx")
 PROBES = (b"org/robolectric/", b"org/dhatim/fastexcel/", b"org/apache/poi/",
-          b"AcceptanceDbTest;", b"AcceptanceKt;", b"TransferInstrumentation;")
+          b"AcceptanceDbTest;", b"AcceptanceKt;", b"TransferInstrumentation;",
+          b"com/patrykandpatrick/vico/", b"ChartInstrumentation;", b"io/finstock/pilot/ChartCheck;",
+          b"OrderCheckKt;", b"io/finstock/pilot/VolumeKt;")
 FEATURES = (b"MigrationForm;", b"DirectExpenseScreenKt;", b"MailPlan;", b"ReportScreenKt;")
 
 

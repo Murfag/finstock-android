@@ -1,0 +1,59 @@
+code	test	fixture	expected
+A01	k01ThroughK08	Сквозной пример К01–К08 с повторным открытием базы	Сходятся деньги, прибыль и остатки после восстановления
+A02	noDemoBalanceAndGateAfterLock	Новый профиль и возврат после блокировки	Открывается профиль без демонстрационных сумм, доступ закрывается
+A03	pinCooldownChangeAndRecovery	Ошибки PIN, смена кода и восстановление	Повтор ограничен, код можно сменить и восстановить
+A04	noDoubleDeductionAfterPaymentOrRestore	Расход ИП, привязка, повторное открытие	Связанный расход не уменьшает прибыль второй раз
+A05	categoryAndSearchAndCalculator	Обычный расход с вычислением в поле суммы	Сохранена вычисленная сумма в выбранной категории
+F01	incomeThenExchangeAndReverseBothLegs	Приход, обмен, отмена передачи	При отмене восстановлены оба кошелька
+F02	categoriesAndWalletsRetainHistory	Дерево категорий и история счетов	У операций сохранена связь с историей категорий
+F03	tagsSpanBranchesAndRespectDatesWalletAndDirection	Одинаковая метка из нескольких категорий	Выбрано 755 ₽, нет частичных совпадений
+F04	tagsSpanBranchesAndRespectDatesWalletAndDirection	Период, кошелёк, направление, сумма и сортировка	Выборка ограничена указанными условиями
+F05	independentWalletTypesAndCrossCurrencyFee	Счета разных типов и банковские карты	Раздельные остатки, включая две карты
+F06	independentWalletTypesAndCrossCurrencyFee	100 USD, обмен 50 USD на 40 EUR с комиссией	После комиссии 1 USD остаётся 49 USD
+F07	personalWalletDualUseAndChangedSourceRequireReview	Бизнес-расход 900 ₽ с личной карты	Исключённые 900 ₽ остаются расходом ИП
+F08	weightedFxFeesRepricingAndUnknownBasis	Валютные переводы по разным курсам	Средняя стоимость меняется при правке, неизвестная остаётся неизвестной
+F09	recognitionRentTaxPersonalTransferAndLoss	Доход, убыток и перевод собственнику	Личный итог включает 70 000 ₽ прибыли, отдельно проверен убыток
+F10	editRateRangeKeepsHistoryAndCannotChangeConfirmedPeriods	Редактирование интервалов ставок после сверки	Сохранена версия, изменение сверенного периода отклонено
+F11	twoCardsPartialPaymentsDeadlinesAndReversal	Две карты, два срока, отмена части платежа	Задолженность корректируется на часть платежа с учётом отмены
+F12	warnBeforeLimitAndConfirmOnce	Подтверждение расхода сверх лимита	Есть предупреждение, одно подтверждение создаёт одну запись
+F13	warningAndGoalLinksAreRecomputed	Взнос и изменение связанного перевода	Остаток к цели меняется вслед за операцией
+N01	retainProfileHistoryAndRejectInvalidAssignmentBeforeWriting	Два направления ИП и личные вклады	Пересечение и некорректная привязка отклонены, старые версии доступны
+N02	taxesAreNotDoubleExpenses	Начисление 12 000 ₽, уточнение и платежи частями	После корректировки долг 6 500 ₽, затем переплата 500 ₽
+N03	taxesAreNotDoubleExpenses	Одновременно патент, УСН и личный налог	Платежи не вычитаются повторно, личный налог отделён от ИП
+N04	personalWalletDualUseAndChangedSourceRequireReview	Исправление ранее выбранного поступления	Изменённая версия требует сверки, старое основание сохранено
+S01	customProductWithoutCode	Собственная карточка через экран приложения	Новый тип сохранён без правок программы
+S02	filterSortDuplicateAndPreserveOldTemplate	Ширина 20 см, толщины 75 и 80 мкм	Выбор 75 перед 80, старая версия типа сохранена
+S03	unitsNeedDimensionOrExplicitRatio	Совместимые единицы и переход разных размерностей	Для разных размерностей нужен явный коэффициент
+S04	examplesAndCalculatedFields	Встроенные типы и формулы	Примеры загружены и расчётные поля вычисляются
+S05	movementsAndBalancesMatchBySiteAndDate	Движения между местами хранения	Остатки сверены на дату по каждому месту
+S06	identicalRollsPartialConsumptionAndRacingShipment	Одинаковые рулоны и попытка двойной отгрузки	Одновременная отгрузка того же экземпляра не дублирует списание
+S07	preselectedUnitsAreNotReservedAndCannotSilentlyChange	Экземпляры 5, 5 и 4,7 кг	Выбраны два рулона общей массой 9,7 кг
+S08	keepTheSourceAndDiscrepancyOnTheIndividualRoll	Измеренный и расчётный метраж	Показания хранятся отдельно, расхождение сохраняется
+Z01	purchasesDeliveryPaymentsAndValuation	Поставщик, приёмка, изменение накладной	Приёмка, доставка, платёж и стоимость сверены
+Z02	unknownWeightsThenCorrectedFreightConservesCentsAndJournal	Общая перевозка при неполном весе	Сохранены копейки, затраты не продублированы
+Z03	creditInvoiceAndAdvanceInRublesWithActualForeignDebits	100 USD, три списания 10, 1 и 11 USD	Остаётся 78 USD и 80 ₽ свободного аванса
+Z04	oneClientMixedDeliveriesAndAlternativeLayers	Несколько закупок одного товара	Три метода дают свои итоги при тех же физических остатках
+Z05	directCarrierAndExistingFreightExpenseDoNotDuplicateCosts	Доставка с частичной компенсацией	Затраты продавца и возмещение показаны раздельно
+Z06	directCarrierAndExistingFreightExpenseDoNotDuplicateCosts	Оплата перевозчику и старый расход	Повторная привязка не создаёт второе списание
+P01	customTwoStageRunKeepsItsOwnNorms	Пользовательский процесс в два этапа	Сохранены собственные нормы и промежуточный продукт
+P02	shortageAndVersionHistory	Заказ 2 000 единиц, доступны 600 м	Нужно 740 м, дефицит 140 м
+P03	stageReviewCorrectsCostAndDatesButCannotRewriteDownstreamStock	Исправление расхода и устаревшая попытка	Изменить уже отгруженное нельзя, остаток после сверки 222,22 ₽
+P04	k01ThroughK08	Два размера выпуска из одного рулона	200 и 250 пакетов, расходы по 1 000 ₽ на группу
+P05	estimateMixedRollsByWeightAndKeepAllowanceSeparate	Смешанный раскрой с припусками	191 м изделий, 9 м припуска и 10 м отходов
+P06	splitTimeAndMoney	Два размера и общее время	Стоимость разделена на 1 465 и 1 956 ₽
+P07	kitsAndIntermediate	12 комплектов из разных компонентов	Потребность по трём строкам 24, 12 и 12
+T01	allTimeInPeriodIncludesTravelOnlyOnceAndSeparatesUnpaidWork	Работа, дорога и незакрытая сделка	145 минут, отдельно контакт без длительности
+T02	allTimeInPeriodIncludesTravelOnlyOnceAndSeparatesUnpaidWork	Ставка за период с учётом цели	931,03 ₽ за час, отклонение от цели −68,97 ₽
+C01	splitAcrossYearsMultipleUnitsAndCentRounding	Исполнение в разные годы, разные единицы	Доли сохранены до копейки, единицы не смешаны
+C02	clientPricesAndServiceWithoutGoods	Два клиента, цена 250 ₽ при общей 295 ₽	Цена относится только к выбранному клиенту
+C03	orderShortageStartsLinkedProductionWithoutReducingStock	Потребность в 20 комплектах, готово 4	В плане 32 детали, до расхода склад не меняется
+C04	splitOrderWithPausedBatchAndTwoReceipts	Два товара, две отгрузки, два платежа	Полная оплата 1 990 ₽, осталось 16 деталей, Excel совпадает
+C05	orderAndPartialPayment	Частичная оплата, долг и напоминание	После первого платежа сохраняется долг до погашения
+C06	clientPricesAndServiceWithoutGoods	Услуга 2 500 ₽ за 120 минут	1 250 ₽ в час, склад без изменений
+R01	orderAndPartialPayment	Продажа на 10 000 ₽ с первым платежом 5 000 ₽	До доплаты прибыль остаётся ожидаемой
+R02	k01ThroughK08	Сделки 4 000 ₽, аренда 800 ₽, обязательство 200 ₽	После расходов и налога 3 000 ₽
+R03	extendedJournalExceedsPreviousExchangeLimit	Журнал 12 600 операций и обмен книгой	Чтение и запись большого журнала без потерь
+D01	optInLoansRequireCompleteLinksAndNeverEnterIncome	Синтетический JSON с двумя займами	После возврата на карте 9 700 ₽, к получению 300 ₽
+D02	separateNotesMessagesLengthsSettingsAndUncertainStockBeforeApplying	Неоднозначная запись из блокнота	Справка и спорные строки не зачислены на склад автоматически
+D03	migrateEncryptedVersions12To15	Предыдущие схемы и актуальная книга	Старая копия читается и переносится в действующую схему
+D04	formerQueueIsNeverDisplayedAsActive	Смена локальной очереди резервных копий	Старая очередь не отображается действующей

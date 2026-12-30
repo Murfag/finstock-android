@@ -1,8 +1,36 @@
 """Publish only the allowlisted names and outcomes from the synthetic JVM run."""
 from pathlib import Path
+import csv
 import re
 import subprocess
 from xml.etree import ElementTree
+
+
+def requirement_checks(proof):
+    here = Path(__file__).parent
+    with (here/"Checks.tsv").open(encoding="utf-8") as file:
+        cases = list(csv.DictReader(file, delimiter="\t"))
+    coverage=(here/"Coverage.md").read_text(encoding="utf-8")
+    keys = set(re.findall(r"^\| ([A-Z]\d{2}) \|",coverage,re.MULTILINE))
+    if len(cases)!=58 or {row["code"] for row in cases}!=keys or len(keys)!=58:
+        raise ValueError("Check all 58 requirement IDs")
+    output = ["## Контрольные примеры по требованиям", "",
+              "Каждая строка указывает один проверенный пример для требования. "
+              "Код теста по ссылке содержит точные входные данные и ожидаемые значения. "
+              "«Совпало» означает, что все проверки этого примера выполнены. "
+              "Прочие условия и ограничения приёмки перечислены в [матрице](Coverage.md). "
+              "Данные вымышленные. Результаты относятся к версии и ревизии в начале протокола.", "",
+              "| Код | Среда | Входные данные или действие | Ожидается | Получено | Проверка |",
+              "|---|---|---|---|---|---|"]
+    for row in cases:
+        choices=proof.get(row["test"],[])
+        if len(choices)!=1:
+            raise ValueError(f"{row['code']} needs one passing test, got {len(choices)}")
+        environment, link=choices[0]
+        if not all(row.get(k) and "|" not in row[k] for k in ("fixture","expected")):
+            raise ValueError(row["code"])
+        output.append(f"| {row['code']} | {environment} | {row['fixture']} | {row['expected']} | Совпало | {link} |")
+    return output+[""]
 
 
 def main():
@@ -16,6 +44,7 @@ def main():
     groups = []
     count = 0
     suites = set()
+    proof = {}
     for path in sorted(base.glob("TEST-io.finstock.pilot.*.xml")):
         xml = ElementTree.parse(path).getroot()
         name = xml.attrib["name"].removeprefix("io.finstock.pilot.")
@@ -30,6 +59,13 @@ def main():
         source_path = source.relative_to(root)
         url = f"https://github.com/Murfag/finstock-android/blob/{ref}/{source_path}"
         groups.append(f"| [{name}]({url}) | {len(tests)} | "+", ".join(f"`{t}`" for t in tests)+" |")
+        body=source.read_text(encoding="utf-8")
+        for method in tests:
+            found=re.search(r"\b(?:fun|void)\s+"+re.escape(method)+r"\s*\(",body)
+            if found:
+                line=body.count("\n",0,found.start())+1
+                environment="Robolectric 34" if "RobolectricTestRunner" in body else "JVM 17"
+                proof.setdefault(method,[]).append((environment, f"[{name}.{method}]({url}#L{line})"))
         count += len(tests)
         suites.add(name)
     if not {"AcceptanceDbTest", "JournalScreenTest", "ExcelTest", "DirectExpenseDbTest",
@@ -41,6 +77,7 @@ def main():
               "Каждая ссылка ведёт к входным данным и проверяемым значениям на момент прогона. "
               "JVM 17 и Robolectric API 34. Результаты эмуляторов Android и испытания на телефоне учитываются отдельно.", "",
               "| Группа | Прошли | Сценарии |", "|---|---:|---|", *groups, ""]
+    output.extend(requirement_checks(proof))
     Path(__file__).with_name("Verification.md").write_text("\n".join(output), encoding="utf-8")
     print(count, "verified in", len(groups), "suites")
 
