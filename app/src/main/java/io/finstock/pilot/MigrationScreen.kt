@@ -17,6 +17,8 @@ class MigrationForm {
     var edits by mutableStateOf(emptyMap<Int,String>())
     var ignored by mutableStateOf(emptySet<Int>())
     var loans by mutableStateOf(emptySet<Int>())
+    var massLines by mutableStateOf(emptySet<Int>())
+    var retry by mutableStateOf(false)
     var approved by mutableStateOf(false)
     var balances by mutableStateOf(emptyMap<String,String>())
         private set
@@ -27,7 +29,7 @@ class MigrationForm {
     fun hasDifferences()=result?.statements.orEmpty().any {row->
         balances[row.id]?.let {!row.matches(it)}==true
     }
-    fun readyToApply()=approved && !pendingRub && !hasDifferences()
+    fun readyToApply()=approved && !retry && !pendingRub && !hasDifferences()
     var manual by mutableStateOf(emptyMap<Int,String>())
         private set
     var pendingRub by mutableStateOf(false)
@@ -40,8 +42,8 @@ class MigrationForm {
         importValue(value) ?: throw ImportIssue("Проверьте сумму в рублях · строка "+line)
     }
     fun reset() {
-        manual=emptyMap();balances=emptyMap();pendingRub=false
-        loans=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList();approved=false
+        retry=false;manual=emptyMap();balances=emptyMap();pendingRub=false
+        loans=emptySet();massLines=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList();approved=false
     }
     fun options():Cutover {
         val entries=codes.split(",").filterNot {it.isBlank()}.map {
@@ -51,7 +53,11 @@ class MigrationForm {
         }
         val map=entries.toMap()
         if(map.size!=entries.size) throw ImportIssue("ID валюты повторяется. Оставьте один код на ID")
-        return Cutover(parseDate(day),year.takeUnless {it.isBlank()}?.toInt(),place,zone.trim(),map,ignored,edits,loans,rublesByLine())
+        val archiveYear=if(pm || year.isBlank()) null else {
+            year.trim().toIntOrNull()?.takeIf {it in 1900..2200}
+                ?: throw ImportIssue("Проверьте год записей. Укажите четыре цифры или оставьте поле пустым.")
+        }
+        return Cutover(parseDate(day),archiveYear,place,zone.trim(),map,ignored,edits,loans,rublesByLine(),massLines)
     }
 }
 @Composable
@@ -87,6 +93,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     var query by remember(rows) {mutableStateOf("")}
     val filtered=remember(rows,filter,query) {filterSources(rows,filter,query)}
     val summaries=remember(rows) {historyTotals(rows)}
+    val partial=remember(rows) {archivedMassTotals(rows)}
     var showSummary by remember(rows) {mutableStateOf(false)}
     val edit=migration!=null && !form.pm && !migration.trial.same
     Text("Контрольная ведомость",style=MaterialTheme.typography.titleLarge)
@@ -113,14 +120,21 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     if(migration!=null && !migration.trial.same) {
         Text("Строки на сверку останутся в архиве. Их суммы и количества не включены в остатки.")
         if(migration.valuations.isNotEmpty()) ReviewCurrencies(form,migration.valuations,recheck)
-        if(!form.pendingRub && !form.hasDifferences())
+        if(!form.retry && !form.pendingRub && !form.hasDifferences())
             ToggleLabel("Сверены все счета, остатки и пропуски",form.approved) {form.approved=it}
     }
-    if(summaries.isNotEmpty()) {
+    if(summaries.isNotEmpty() || partial.isNotEmpty()) {
         OutlinedButton({showSummary=!showSummary}) {Text(if(showSummary) "Свернуть итоги" else "История выпуска по месяцам")}
         if(showSummary) {
             Text("По разобранным записям. Спорные строки и остатки исключены. На склад и прибыль не влияет.")
-            summaries.forEach {Text(it)}
+            if(summaries.isNotEmpty()) {
+                Text("С известным выпуском")
+                summaries.forEach {Text(it)}
+            }
+            if(partial.isNotEmpty()) {
+                Text("Подтверждённый расход без количества изделий. В итоги выпуска не включён.")
+                partial.forEach {Text(it)}
+            }
         }
     }
     Choice("Показать",filter,listOf("Все")+groups.keys,{it}) {filter=it;page=0}
@@ -140,6 +154,14 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             },enabled=!form.pendingRub) {Text(if(row.line in form.loans) "Убрать заём из расчёта" else "Включить заём в расчёт")}
         }
         if(edit) {
+            if(migration!=null && row.line in migration.massChoices) {
+                val confirmed=row.line in form.massLines
+                Text("Подтверждайте только фактически израсходованную массу. Каждое значение относится к отдельному рулону. Количество изделий остаётся неизвестным.")
+                OutlinedButton({
+                    form.massLines=if(confirmed) form.massLines-row.line else form.massLines+row.line
+                    recheck()
+                }) {Text(if(confirmed) "Вернуть расход на сверку" else "Подтвердить только расход")}
+            }
             val variants=remainderChoices(row,form.edits[row.line] ?: row.raw)
             if(variants.isNotEmpty()) {
                 Text("Что означает первый вес? В архив попадёт только расход. Остаток не добавится на склад.")
@@ -150,6 +172,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
                 }) {Text(option.caption)}
             }
             if(row.line in form.edits) TextButton({
+                form.massLines=form.massLines-row.line
                 form.edits=form.edits-row.line
                 recheck()
             }) {Text("Вернуть исходный текст")}
@@ -167,9 +190,9 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             TextButton({expanded=!expanded}) {Text("Исправить или исключить")}
             if(expanded) {
                 var value by remember {mutableStateOf(form.edits[row.line] ?: row.raw)}
-                OutlinedTextField(value,{if(it.length<=4096) value=it},singleLine=true,label={Text("Новая строка")})
-                Button({form.edits=form.edits+(row.line to value);form.ignored=form.ignored-row.line;recheck()},enabled=value.isNotBlank()) {Text("Пересчитать")}
-                TextButton({form.ignored=if(row.line in form.ignored) form.ignored-row.line else form.ignored+row.line;recheck()}) {
+                OutlinedTextField(value,{if(it.length<=4096 && it.none {ch->ch=='\n' || ch=='\r'}) value=it},singleLine=true,label={Text("Новая строка")})
+                Button({form.massLines=form.massLines-row.line;form.edits=form.edits+(row.line to value);form.ignored=form.ignored-row.line;recheck()},enabled=value.isNotBlank()) {Text("Пересчитать")}
+                TextButton({form.massLines=form.massLines-row.line;form.ignored=if(row.line in form.ignored) form.ignored-row.line else form.ignored+row.line;recheck()}) {
                     Text(if(row.line in form.ignored) "Вернуть строку" else "Исключить из наличия")
                 }
             }

@@ -484,4 +484,70 @@ class MigrationDbTest {
             check(trial.trial.next.table("Movement").rows.isEmpty())
         } finally {db.close()}
     }
+
+    @Test fun archivedWeightsDoNotInventPiecesStockOrFinance()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val raw="""12.04
+22см50мк 5кг+5кг+4,25кг
+2кг
+4кг (100шт.35см)
+1кг+2
+3кг ост.1кг
+13.04
+10кг
+14.04.2026
+22см50мк 8кг (200шт.35см)"""
+            val choices=opts.copy(day="2026-04-13",place="")
+            val trial=db.migrate(context,raw,false,choices)
+            check(trial.massChoices==setOf(2,3))
+            check(trial.archive.single {it.line==10}.type==REVIEW)
+            check(trial.archive.single {it.line==10}.note.startsWith("Позже даты среза"))
+            check(archivedMassTotals(trial.archive).isEmpty())
+            val confirmed=db.migrate(context,raw,false,choices.copy(massLines=setOf(2,3,4,5,6,8,10)))
+            check(confirmed.archive.filter {it.type==MASS_ARCHIVE}.map {it.line}==listOf(2,3))
+            check(archivedMassTotals(confirmed.archive)==listOf("2026-04 · 4 экз. · 16,25 кг · выпуск неизвестен"))
+            check(historyTotals(confirmed.archive).single()=="2026-04 · записей 1 · 4 кг · 100 шт · 35 м без припусков")
+            db.replace(confirmed.trial)
+            val snapshot=db.exportAll()
+            check(snapshot.sheets.filter {it.name!="SourceRow"}==before.sheets.filter {it.name!="SourceRow"})
+            check(db.migrate(context,raw,false,choices).trial.same)
+            val recovered=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+            try {
+                recovered.replace(recovered.inspect(Exchange.read(Exchange.write(snapshot))))
+                check(archivedMassTotals(recovered.sourceDao().rows())==archivedMassTotals(confirmed.archive))
+                check(recovered.stockDao().places().isEmpty())
+            } finally {recovered.close()}
+        } finally {db.close()}
+    }
+
+    @Test fun aMissingYearAndAnInvalidAmountCannotBecomeConfirmedConsumption()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="15.01\n20см 70мк 2кг+3кг\n8кг"
+            val missing=opts.copy(year=null,massLines=setOf(2,3))
+            val trial=db.migrate(context,raw,false,missing)
+            check(trial.massChoices.isEmpty() && archivedMassTotals(trial.archive).isEmpty())
+            val updated=db.migrate(context,raw,false,missing.copy(edits=mapOf(1 to "15.01.2025",3 to "1,5кг")))
+            check(updated.archive.last().raw=="8кг")
+            check(archivedMassTotals(updated.archive).single()=="2025-01 · 3 экз. · 6,5 кг · выпуск неизвестен")
+            val ignored=db.migrate(context,raw,false,opts.copy(ignored=setOf(2),massLines=setOf(2)))
+            check(ignored.archive.none {it.type==MASS_ARCHIVE})
+            for(invalid in listOf("-2кг","2кг+0кг","1кг+5","3кг+","2кг ост.1кг","1кг(30шт.30см)"))
+                check(archiveWeights(invalid).isEmpty())
+            val form=MigrationForm()
+            form.year="77"
+            check(runCatching {form.options()}.exceptionOrNull() is ImportIssue)
+            form.year="2026"
+            form.massLines=setOf(2)
+            form.approved=true
+            form.retry=true
+            check(!form.readyToApply())
+            form.reset()
+            check(form.massLines.isEmpty() && !form.retry)
+        } finally {db.close()}
+    }
 }

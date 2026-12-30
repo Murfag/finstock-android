@@ -89,20 +89,29 @@ class AsyncStateTest {
             PmStatement("11","Счёт","RUB",false,10000L,emptyMap(),emptyList(),"Счёт"),
             PmStatement("12","Резерв","USD",true,200L,emptyMap(),emptyList(),"Резерв")
         )
-        ui.setContent {androidx.compose.foundation.layout.Column {WalletCheck(form,rows)}}
+        ui.setContent {Sheet {WalletCheck(form,rows)}}
         fun tap(label:String) {
+            ui.waitUntil(5000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
             ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         }
+        fun write(value:String) {
+            ui.mainClock.advanceTimeBy(100)
+            ui.waitUntil(5000) {ui.onAllNodesWithTag("pm-comparison").fetchSemanticsNodes().size==1}
+            ui.onNodeWithTag("pm-comparison").performTextReplacement(value)
+            ui.mainClock.advanceTimeBy(100)
+        }
         tap("Сверить счета · совпало 0 из 2")
-        ui.onNode(hasSetTextAction()).performTextReplacement("99,99")
+        write("99,99")
         ui.onNodeWithText("FinancePM минус FinStock · -0,01 RUB").assertExists()
         tap("Следующий счёт")
+        ui.mainClock.advanceTimeBy(100)
         ui.onNodeWithText("Счёт 2 из 2 · ID 12").assertExists()
-        ui.onNode(hasSetTextAction()).performTextReplacement("2")
+        write("2")
         ui.onNodeWithText("Остатки совпали").assertExists()
         tap("К первому расхождению")
+        ui.mainClock.advanceTimeBy(100)
         ui.onNodeWithText("Счёт 1 из 2 · ID 11").assertExists()
-        ui.onNode(hasSetTextAction()).performTextReplacement("100")
+        write("100")
         ui.onNodeWithText("К первому расхождению").assertDoesNotExist()
         ui.onNodeWithText("Свернуть счета · совпало 2 из 2").assertExists()
     }

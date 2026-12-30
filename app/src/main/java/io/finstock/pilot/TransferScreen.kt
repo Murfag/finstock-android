@@ -54,10 +54,12 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
     suspend fun rehearse():String {
         preview=null
         form.approved=false
-        form.result=null
+        form.retry=true
         replace=false
         val migration=withContext(Dispatchers.IO) {db.migrate(context,form.raw,form.pm,form.options())}
+        form.massLines=form.massLines.intersect(migration.massChoices)
         form.pendingRub=false
+        form.retry=false
         form.result=migration
         preview=migration.trial
         return if(migration.trial.same) "Этот файл уже загружен" else "Пробный перенос. Данные не изменены."
@@ -151,8 +153,24 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         if(status.isNotBlank()) Text(status)
         if(busy) {LinearProgressIndicator();return@Sheet}
         val trial=preview
+        if(form.retry && trial==null) {
+            Text("Проверка не завершена. Исправьте параметры и повторите без выбора файла.",color=MaterialTheme.colorScheme.error)
+            Field(form.day,"Дата среза ДД.ММ.ГГГГ") {form.day=it}
+            if(form.pm) {
+                Field(form.zone,"Часовой пояс FinancePM") {form.zone=it}
+                Field(form.codes,"Коды валют по ID") {form.codes=it}
+            } else {
+                Field(form.year,"Год записей без года") {form.year=it}
+                Field(form.place,"Склад начальных остатков") {form.place=it}
+            }
+            Button({task {rehearse()}}) {Text("Повторить проверку")}
+            TextButton({form.reset();status=""}) {Text("Закрыть без переноса")}
+            if(form.result==null) return@Sheet
+            Text("Ниже — предыдущая ведомость. Её можно исправить, но нельзя применить.")
+        }
         if(form.result!=null || form.archive.isNotEmpty())
             ReviewSources(form,{task {rehearse()}},{form.reset()})
+        if(form.retry && trial==null) return@Sheet
         if(trial!=null) {
             Text("Дата книги · "+dateLabel(trial.next.day)+" · записей "+trial.next.size())
             Text("Кошельки "+trial.next.table("Wallet").rows.size+" · экземпляры "+trial.next.table("StockItem").rows.size)

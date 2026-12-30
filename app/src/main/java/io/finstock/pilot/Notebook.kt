@@ -26,6 +26,7 @@ private val heading=Regex("""(?iu)(?:пнд|пвд|рукав|полурукав
 private val dateMark=Regex("""([0-9]{1,2})[.]([0-9]{1,2})(?:[.]([0-9]{4}))?""")
 const val PRESENT="Остатки"
 const val ARCHIVE="История выпуска"
+internal const val MASS_ARCHIVE="Расход без данных о выпуске"
 const val REVIEW="На сверку"
 const val GUIDE="Справочно"
 
@@ -86,6 +87,41 @@ internal fun historyTotals(rows:List<SourceRow>):List<String> {
     }
 }
 
+// Only accept a single labelled weight or a plus-separated list with a
+// unit on every weight. Neither a remainder nor a piece count is a weight.
+internal fun archiveWeights(text:String):List<java.math.BigDecimal> {
+    val value=cleanNote(text)
+    val size=dimensions.find(value)
+    return runCatching {
+        if(size!=null) {
+            require(size.range.first==0)
+            require(number(size.groupValues[1]).signum()>0 && number(size.groupValues[2]).signum()>0)
+        }
+        val body=dimensions.replaceFirst(value,"").trim()
+        body.split('+').map {part->
+            val m=requireNotNull(mass.matchEntire(part.trim()))
+            number(m.groupValues[1],4).also {require(it.signum()>0)}
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun weightSummary(weights:List<java.math.BigDecimal>)=
+    weights.size.toString()+" экз. · "+weights.joinToString(" + ") {it.label()}+" кг · всего "+
+        weights.reduce {a,b->a+b}.label()+" кг"
+
+internal fun archivedMassTotals(rows:List<SourceRow>):List<String> =
+    rows.filter {it.type==MASS_ARCHIVE && it.source.startsWith("note-")}.groupBy {it.day.take(7)}
+        .toSortedMap().map { (month,entries)->
+            val batches=entries.map {row->
+                archiveWeights(row.note.substringAfter(" · Исправлено на ",row.raw))
+            }
+            val weights=batches.flatten()
+            val unreadable=batches.count {it.isEmpty()}
+            val total=weights.fold(java.math.BigDecimal.ZERO) {a,b->a+b}
+            month+" · "+weights.size+" экз. · "+total.label()+" кг · выпуск неизвестен"+
+                if(unreadable==0) "" else " · не разобрано "+unreadable
+        }
+
 private fun outputHistory(line:Int,source:String,t:String,day:String,product:String):NoteRow {
     val body=dimensions.replaceFirst(t,"").trim()
     if(body.isBlank()) return NoteRow(line,source,GUIDE,day,product,issue="Параметры выпуска")
@@ -93,12 +129,11 @@ private fun outputHistory(line:Int,source:String,t:String,day:String,product:Str
     val masses=mass.findAll(body).toList()
     val tail=scrap.containsMatchIn(body)
     val leftover=separators.replace(scrap.replace(mass.replace(made.replace(body,""),""),""),"")
-    if(masses.size>1 && !tail && parts.isEmpty() && body.contains('+') &&
-        body.split('+').all {mass.matches(it.trim())}) {
-        val weights=runCatching {masses.map {number(it.groupValues[1],4).also {v->require(v.signum()>0)}}}.getOrNull()
-        if(weights!=null) return NoteRow(line,source,REVIEW,day,product,issue=
-            "Отдельные рулоны · "+weights.size+" экз. · "+weights.joinToString(" + ") {it.label()}+" кг · "+
-            "всего "+weights.reduce {a,b->a+b}.label()+" кг. Уточните выпуск, без движений")
+    val weights=archiveWeights(t)
+    if(weights.isNotEmpty() && product.isNotBlank() && day.isNotBlank()) {
+        val message=if(weights.size==1) "Не указан фактический выпуск" else "Отдельные рулоны"
+        return NoteRow(line,source,REVIEW,day,product,issue=message+" · "+product+" · "+
+            weightSummary(weights)+" · уточните расход, без движений")
     }
     val why=when {
         day.isBlank()->"Нужна дата выпуска"

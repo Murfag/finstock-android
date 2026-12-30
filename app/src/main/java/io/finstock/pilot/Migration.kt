@@ -7,30 +7,54 @@ import java.time.LocalDate
 
 data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,val totals:List<String>,val changes:List<String> = emptyList(),
                           val valuations:List<PmBasis> = emptyList(),val workbookBytes:Int=0,
-                          val statements:List<PmStatement> = emptyList(),val cutoff:String="") {
+                          val statements:List<PmStatement> = emptyList(),val cutoff:String="",
+                          val massChoices:Set<Int> = emptySet()) {
     val cells=trial.next.sheets.sumOf {it.columns.size*it.rows.size}
 }
 data class Cutover(val day:String,val year:Int?,val place:String,val zone:String,val currencies:Map<String,String>,
                    val ignored:Set<Int> = emptySet(),val edits:Map<Int,String> = emptyMap(),val loans:Set<Int> = emptySet(),
-                   val manualRub:Map<Int,Long> = emptyMap())
-private suspend fun PilotDb.notes(text:String,key:String,options:Cutover):List<SourceRow> {
+                   val manualRub:Map<Int,Long> = emptyMap(),val massLines:Set<Int> = emptySet())
+private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massChoices:MutableSet<Int>):List<SourceRow> {
     if(journal().wallets().isEmpty()) throw ImportIssue("Сначала создайте кошелёк или перенесите FinancePM")
     val original=text.lines()
+    if(options.edits.any {(line,value)->line !in 1..original.size || value.any {it=='\n' || it=='\r'}})
+        throw ImportIssue("Исправление должно относиться к одной строке исходного файла")
     val parsed=notebook(original.mapIndexed {i,line->options.edits[i+1] ?: line}.joinToString("\n"),options.year)
     val stock=stockDao()
     val catalog=catalogDao()
-    catalog.seed()
-    val title=options.place.trim()
-    require(title.isNotEmpty())
-    val place=stock.places().firstOrNull {it.name.equals(title,true)} ?: Place(uid(),title).also {stock.savePlace(it)}
-    require(!place.archived)
+    fun ignored(r:NoteRow)=r.line in options.ignored || r.bag?.continuation?.let {it in options.ignored}==true
+    // Pure history and excluded lines must not create even an empty warehouse.
+    val destination=if(parsed.any {it.type==PRESENT && !ignored(it)}) {
+        catalog.seed()
+        val title=options.place.trim()
+        if(title.isEmpty()) throw ImportIssue("Укажите склад для начального наличия")
+        val place=stock.places().firstOrNull {it.name.equals(title,true)} ?: Place(uid(),title).also {stock.savePlace(it)}
+        if(place.archived) throw ImportIssue("Для остатков выберите действующий склад")
+        place
+    } else null
     val cards=mutableMapOf<String,String>()
     return parsed.map {r->
-        val ignored=r.line in options.ignored || r.bag?.continuation?.let {it in options.ignored}==true
-        val note=if(ignored) "Исключено при сверке" else r.issue
+        val excluded=ignored(r)
+        val later=r.day>options.day && r.type in listOf(ARCHIVE,REVIEW)
+        val candidate=!excluded && !later && r.type==REVIEW && r.day.isNotBlank() &&
+            r.product.isNotBlank() && archiveWeights(r.raw).isNotEmpty()
+        if(candidate) massChoices.add(r.line)
+        val kind=when {
+            excluded->GUIDE
+            later->REVIEW
+            candidate && r.line in options.massLines->MASS_ARCHIVE
+            else->r.type
+        }
+        val note=when {
+            excluded->"Исключено при сверке"
+            later->"Позже даты среза · "+r.issue
+            kind==MASS_ARCHIVE->r.issue.substringBefore(" · уточните расход")+" · расход подтверждён, выпуск неизвестен · без движений"
+            else->r.issue
+        }
         val correction=if(r.line in options.edits) " · Исправлено на "+r.raw else ""
-        val source=SourceRow(key,r.line,r.day,if(ignored) GUIDE else r.type,original[r.line-1],note+correction)
-        if(ignored || r.type!=PRESENT) return@map source
+        val source=SourceRow(key,r.line,r.day,kind,original[r.line-1],note+correction)
+        if(kind!=PRESENT) return@map source
+        val place=requireNotNull(destination)
         val bag=r.bag
         if(bag!=null) {
             require(bag.material in listOf("ПНД","ПВД"))
@@ -116,11 +140,12 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         val before=sandbox.controlTotals()
         val valuations=mutableListOf<PmBasis>()
         val statements=mutableListOf<PmStatement>()
+        val massChoices=mutableSetOf<Int>()
         if(options.manualRub.isNotEmpty() && (!finance || seen.isNotEmpty()))
             throw ImportIssue("Рублёвую стоимость можно дополнить при первом переносе FinancePM")
         val archive=if(seen.isNotEmpty()) seen else sandbox.withTransaction {
             if(old.any {it.source.startsWith(prefix)}) throw ImportIssue("Срез уже перенесён. Для другой версии восстановите копию до переноса")
-            val rows=if(finance) sandbox.financePM(text,key,options,valuations,statements) else sandbox.notes(text,key,options)
+            val rows=if(finance) sandbox.financePM(text,key,options,valuations,statements) else sandbox.notes(text,key,options,massChoices)
             require(rows.isNotEmpty())
             sandbox.sourceDao().store(rows)
             rows
@@ -137,6 +162,6 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         val preview=sandbox.inspect(next,current)
         if(exportAll().sheets!=current.sheets) throw ImportIssue("Данные изменились во время сверки")
         val after=sandbox.controlTotals()
-        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes,statements,if(seen.isEmpty()) options.day else "")
+        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes,statements,if(seen.isEmpty()) options.day else "",massChoices)
     } finally {sandbox.close()}
 }
