@@ -10,7 +10,9 @@ internal data class PmComparison(
     val missing:List<String>,
     val wallets:List<String>,
     val orderChanged:Set<String>,
-    val anonymous:Int
+    val anonymous:Int,
+    val originalTransfers:PmTransferReview,
+    val selectedTransfers:PmTransferReview
 )
 
 private data class ExternalKey(val section:String,val id:String)
@@ -22,6 +24,7 @@ private class SourceView(rows:List<PmRow>) {
     val currencies=mutableMapOf<String,PmRow>()
     val cash=mutableMapOf<String,BigInteger>()
     val uncertain=mutableSetOf<String>()
+    val transfers:PmTransferReview
     init {
         for(row in rows) {
             if("id" in row.fields) {
@@ -50,8 +53,11 @@ private class SourceView(rows:List<PmRow>) {
                 }
             }
         }
-        if(accounts.isEmpty() || (cash.keys+uncertain).any {it !in accounts})
+        transfers=inspectPmTransfers(rows,accounts,currencies)
+        if(accounts.isEmpty() || rows.any {it.section=="transactions" && it["source"]!="1" &&
+                (!it.activityKnown || it.active) && it["accountId"] !in accounts})
             throw ImportIssue("Не найдены счета для сравнения. Проверьте профиль и ссылки движений.")
+        uncertain.addAll(transfers.uncertain)
     }
 }
 
@@ -131,5 +137,5 @@ internal fun compareFinanceSource(saved:List<SourceRow>,raw:String):PmComparison
         }
     }
     val wallets=(before.accounts.keys+after.accounts.keys).map {compareAccount(it,before,after)}
-    return PmComparison(matched,changed,added,missing,wallets,reordered,anonymous)
+    return PmComparison(matched,changed,added,missing,wallets,reordered,anonymous,before.transfers,after.transfers)
 }

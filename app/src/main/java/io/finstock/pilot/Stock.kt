@@ -20,6 +20,14 @@ data class StockItem(@PrimaryKey val id:String,val variant:String,val place:Stri
 data class StockMove(@PrimaryKey val id:String,val action:String,val item:String,val place:String,val day:String,
                      val reason:String,val before:String,val after:String,val amount:Long?,val reference:String)
 
+// Both the preview and the actual issue subtract rounded residual values.
+// Pricing each cut independently would lose the last kopeck on a divided roll.
+internal fun StockItem.costBetween(before:BigDecimal,after:BigDecimal):Long?=cost?.let {price->
+    val start=number(initial)
+    fun residual(q:BigDecimal)=(q*price.toBigDecimal()).divide(start,0,RoundingMode.HALF_UP).longValueExact()
+    Math.subtractExact(residual(before),residual(after))
+}
+
 data class OnHand(val item:StockItem,val quantity:BigDecimal,val remainingCost:Long?,val events:List<StockMove>) {
     val partial get()=quantity<number(item.initial)
 }
@@ -247,10 +255,7 @@ abstract class StockDao {
             }
             if(reason==USE && !t.partialUse) require(amount.compareTo(available)==0)
             val rest=available-amount
-            val cost=row.cost?.let { price->
-                fun residual(q:BigDecimal)=(q*price.toBigDecimal()).divide(number(row.initial),0,RoundingMode.HALF_UP).longValueExact()
-                residual(available)-residual(rest)
-            }
+            val cost=row.costBetween(available,rest)
             addMove(StockMove(uid(),action,id,place,day,reason,last.after,rest.label(),cost,reference))
         }
     }

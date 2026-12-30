@@ -7,6 +7,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+
+@Composable
+private fun CatalogPage(page:String,content:@Composable ()->Unit) {
+    val holder=rememberSaveableStateHolder()
+    if(page=="list") holder.SaveableStateProvider("catalog-list") {content()}
+    else key(page) {content()}
+}
 
 @Composable
 fun CatalogScreen(db:PilotDb,close:()->Unit) {
@@ -26,6 +36,7 @@ fun CatalogScreen(db:PilotDb,close:()->Unit) {
     var filters by remember(selected) { mutableStateOf(emptyMap<String,String>()) }
     var sort by remember(selected) { mutableStateOf("") }
     var withFilters by remember(selected) { mutableStateOf(false) }
+    var old by remember(selected,archived) {mutableStateOf(false)}
     DisposableEffect(refresh) {
         val job=scope.launch {
             try {
@@ -55,7 +66,26 @@ fun CatalogScreen(db:PilotDb,close:()->Unit) {
         }
     }
     BackHandler {back()}
-    key(page) {
+    // Retain the last list during a detail visit, including the selected archive.
+    // A new filter has its own state so obsolete results cannot be opened.
+    val snapshot=state
+    val types=snapshot?.latest.orEmpty().filter {it.archived==archived}
+    val active=types.find {it.id==selected} ?: types.firstOrNull()
+    val request=active?.id
+    val text=query
+    val filter=filters
+    val order=sort
+    val includeArchived=old
+    val results=key(request,text,filter,order,includeArchived) {
+        var matches by remember(snapshot) {mutableStateOf<List<Variant>?>(null)}
+        LaunchedEffect(snapshot) {
+            if(snapshot!=null && request!=null) matches=withContext(Dispatchers.Default) {
+                snapshot.search(request,text,filter,order,includeArchived)
+            }
+        }
+        matches
+    }
+    CatalogPage(page) {
         Sheet {
             if(page!="template") TextButton({back()}) {Text("Назад")}
             if(problem.isNotBlank()) Text(problem,color=MaterialTheme.colorScheme.error)
@@ -64,8 +94,6 @@ fun CatalogScreen(db:PilotDb,close:()->Unit) {
                 if(problem.isBlank()) Text("Загружаем каталог…") else Button({refresh++;problem=""}) {Text("Повторить")}
                 return@Sheet
             }
-            val types=book.latest.filter { it.archived==archived }
-            val active=types.find { it.id==selected } ?: types.firstOrNull()
             when(page) {
                 "template" -> TemplateScreen(requireNotNull(template),book.units,{back()}) {t->
                     write {dao.saveTemplate(t);selected=t.type.id;archived=false;filters=emptyMap();sort=""}
@@ -89,7 +117,7 @@ fun CatalogScreen(db:PilotDb,close:()->Unit) {
                     if(duplicate) Text("Есть позиция с такими свойствами. Сохранить ещё одну?",color=MaterialTheme.colorScheme.error)
                     Button({write {
                         dao.createVariant(Variant(id,current.id,current.version,name.trim(),price.trim(),unit),data,duplicate)
-                        selected=current.id;query="";filters=emptyMap()
+                        selected=current.id;query="";filters=emptyMap();old=false
                     }},enabled=!saving) {Text(if(duplicate) "Создать ещё одну" else "Сохранить позицию")}
                 }
                 "details" -> {
@@ -147,18 +175,19 @@ fun CatalogScreen(db:PilotDb,close:()->Unit) {
                         }
                         TextButton({query="";filters=emptyMap();sort=""}) {Text("Сбросить")}
                     }
-                    var old by remember { mutableStateOf(false) }
                     ToggleLabel("Архивные позиции",old) {old=it}
-                    val results=book.search(active.id,query,filters,sort,old)
+                    if(results==null) {LinearProgressIndicator();return@Sheet}
                     Text("Найдено · "+results.size)
-                    for(row in results) {
-                        val attrs=book.values[row.id].orEmpty()
-                        HorizontalDivider()
-                        TextButton({base=row;page="details"}) {Text(row.name)}
-                        val original=book.template(book.typeOf(row))
-                        Text(original.fields.filterNot { it.hidden }.mapNotNull { f ->
-                            attrs[f.key]?.takeIf { it.isNotBlank() }?.let { it+" "+f.unit }
-                        }.joinToString(" · "))
+                    key(request,text,filter,order,includeArchived) {
+                        ReportPage(results) {row->
+                            val attrs=book.values[row.id].orEmpty()
+                            HorizontalDivider()
+                            TextButton({base=row;page="details"}) {Text(row.name)}
+                            val original=remember(book,row.version) {book.template(book.typeOf(row))}
+                            Text(original.fields.filterNot { it.hidden }.mapNotNull { f ->
+                                attrs[f.key]?.takeIf { it.isNotBlank() }?.let { it+" "+f.unit }
+                            }.joinToString(" · "))
+                        }
                     }
                 }
             }

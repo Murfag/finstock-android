@@ -89,6 +89,33 @@ class TransferInstrumentation : Instrumentation() {
                     result.putString("offline",route)
                     return@runBlocking
                 }
+                if(route=="prepareWorkshop" || route=="verifyWorkshop") {
+                    check(Build.VERSION.SDK_INT==34 && db.salesDao().deals().isNotEmpty())
+                    val cat=db.catalogDao()
+                    val stock=db.stockDao()
+                    val day=java.time.LocalDate.now().toString()
+                    if(route=="prepareWorkshop") {
+                        db.withTransaction {
+                            for(id in listOf("qa-part","qa-made"))
+                                cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
+                            stock.savePlace(Place("qa-floor","Дополнительный цех"))
+                            stock.receive("qa-base","qa-part","qa-floor",day,"",START_STOCK,listOf(Intake("2",1000)))
+                            val rules=listOf(Rule(role=STAGE,name="Сборка"),
+                                Rule(role=INPUT,name="Сырьё",unit="шт",variant="qa-part",formula="2"),
+                                Rule(role=OUTPUT,name="Изделие",unit="шт",variant="qa-made",formula="1"))
+                            db.recipeDao().save(ProcessPlan(Recipe("qa-plan",0,"Проверка доплаты"),rules),
+                                stock.snapshot(cat.catalog()),"qa-floor","1",false)
+                            Workshop(db).start(Production("extra1","qa-plan",1,"1","qa-floor","qa-floor"))
+                        }
+                    } else {
+                        val finished=db.workshopDao().finished().single {it.batch=="extra1"}
+                        check(!finished.totalLoss && finished.direct==0L)
+                        val output=stock.snapshot(cat.catalog()).active().single {it.item.place=="qa-floor"}
+                        check(output.item.variant=="qa-made" && output.remainingCost==1750L)
+                        check(db.workshopDao().data().outputs.single {it.action==finished.id}.direct==750L)
+                    }
+                    return@runBlocking
+                }
                 if(route=="prepareOrder" || route=="verifyOrder") {
                     check(Build.VERSION.SDK_INT==34 && dao.snapshot()==example)
                     val day=java.time.LocalDate.now().toString()

@@ -322,6 +322,38 @@ class JournalScreenTest {
         click("Шнур")
         awaitText("Длина · 2,5 м")
     }
+    @Test fun catalogPagesKeepPositionOnReturnAndResetOnSearch() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.catalogDao()
+            dao.seed()
+            for(i in 1..32) {
+                val code=i.toString().padStart(2,'0')
+                dao.createVariant(Variant(code,"film",1,"Серия "+code,"","кг"),
+                    mapOf("material" to "ПВД","width" to i.toString(),"gauge" to "80"))
+            }
+        }
+        fun tap(label:String) {
+            awaitText(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Каталог")
+        awaitText("Найдено · 32")
+        ui.onNodeWithText("Серия 31").assertDoesNotExist()
+        tap("Далее")
+        tap("Серия 31")
+        awaitText("В архив")
+        tap("Назад")
+        awaitText("31–32 из 32")
+        ui.onNodeWithText("Серия 31").assertExists()
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("серия 01")
+        awaitText("Найдено · 1")
+        ui.onNodeWithText("Серия 01").assertExists()
+        ui.onNodeWithText("Серия 31").assertDoesNotExist()
+        ui.onAllNodes(hasSetTextAction())[0].performTextClearance()
+        awaitText("1–30 из 32")
+    }
+
     @Test fun annualChartOpensRecognizedMonthAndServiceTime() {
         val db=(ui.activity.application as PilotApplication).db
         val day=java.time.LocalDate.now().toString()
@@ -630,5 +662,66 @@ class JournalScreenTest {
         ui.onNodeWithText("Копия не сохранена",substring=true).assertExists()
         ui.onNodeWithText("Выгрузить полную книгу").assertIsNotEnabled()
         check(snapshot()==before)
+    }
+
+    @Test fun inspectProductionRetainsExtrasAfterLossToggleAndBack() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val cat=db.catalogDao()
+            cat.seed()
+            for(id in listOf("raw","done")) cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Цех"))
+            stock.receive("supply","raw","s",java.time.LocalDate.now().toString(),"",START_STOCK,listOf(Intake("2",1000)))
+            val rules=listOf(Rule(role=STAGE,name="Сборка"),
+                Rule(role=INPUT,name="Сырьё",unit="шт",variant="raw",formula="2"),
+                Rule(role=OUTPUT,name="Изделие",unit="шт",variant="done",formula="1"))
+            db.recipeDao().save(ProcessPlan(Recipe("p",0,"Моя сборка"),rules),stock.snapshot(cat.catalog()),"s","1",false)
+            Workshop(db).start(Production("batch","p",1,"1","s","s"))
+        }
+        fun reveal(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            // The device path tests physical gestures and keyboard visibility.
+            // This dispatcher drives form state, including off-screen controls.
+            ui.onNodeWithText(label).assertExists()
+        }
+        fun tap(label:String) {
+            reveal(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        fun toggle(i:Int) {
+            ui.onAllNodes(isToggleable())[i].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Производство")
+        tap("Работы и выпуск")
+        tap("Моя сборка · 1 · batch · В работе")
+        tap("Завершить этап")
+        awaitText("Фактический расход")
+        toggle(1)
+        awaitText("Расход 2 · остаток 0 шт")
+        // Set the amount without keeping the keyboard open while the field
+        // is hidden and restored. The device test uses keyboard input.
+        ui.onAllNodes(hasSetTextAction())[5].assertExists()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
+                check(enter(androidx.compose.ui.text.AnnotatedString("7,50")))
+            }
+        toggle(3)
+        ui.onNodeWithText("Доплаты за отдельные изделия",substring=true).assertExists()
+        toggle(3)
+        reveal("7,50")
+        tap("Назад")
+        tap("Продолжить ввод")
+        tap("Проверить и провести")
+        reveal("Себестоимость выпуска · 17,50 ₽")
+        tap("Вернуться")
+        reveal("7,50")
+        tap("Проверить и провести")
+        tap("Провести")
+        reveal("Исправить последний проведённый этап")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.workshopDao().finished().size==1)
+            check(db.stockDao().snapshot(db.catalogDao().catalog()).active().single().remainingCost==1750L)
+        }
     }
 }

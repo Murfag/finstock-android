@@ -15,6 +15,85 @@ spec.loader.exec_module(ui)
 adb, package = ui.adb, ui.PACKAGE
 
 
+def document_nodes():
+    import xml.etree.ElementTree as ET
+    raw = adb("exec-out", "uiautomator", "dump", "/dev/tty")
+    if "<hierarchy" not in raw or "</hierarchy>" not in raw:
+        return []
+    root = ET.fromstring(raw[raw.index("<hierarchy"):raw.index("</hierarchy>")+12])
+    return [n.attrib for n in root.iter("node") if n.get("package") in
+            ("com.android.documentsui", "com.google.android.documentsui")]
+
+
+def pick_example(name):
+    # Only interact with the system file picker. No coordinates or raw UI dumps.
+    opened = False
+    entered = False
+    for _ in range(12):
+        time.sleep(1)
+        nodes = document_nodes()
+        match = next((n for n in nodes if n.get("text") in (name, name[:-5])), None)
+        if match:
+            ui.tap(match)
+            return
+        if not opened:
+            drawer = next((n for n in nodes if n.get("content-desc") in
+                           ("Show roots", "Show navigation drawer", "Open navigation drawer",
+                            "Показать корневые папки", "Открыть панель навигации")), None)
+            if drawer:
+                ui.tap(drawer)
+                opened = True
+                continue
+        if not entered:
+            folder = next((n for n in nodes if n.get("text") in ("Downloads", "Загрузки")
+                           and (opened or n.get("resource-id") == "android:id/title")), None)
+            if folder:
+                ui.tap(folder)
+                entered = True
+    raise RuntimeError(f"Example unavailable in DocumentsUI (drawer={opened}, downloads={entered})")
+
+
+def fresh_finance_check():
+    if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("Synthetic profiles require hosted CI")
+    root = Path(__file__).resolve().parents[1] / "docs/M14/fixtures"
+    examples = [("paired", 2, 0), ("unlinked", 1, 2)]
+    paths = []
+    try:
+        for source, _, _ in examples:
+            filename = "qa" + uuid.uuid4().hex[:8] + ".json"
+            path = "/sdcard/Download/" + filename
+            adb("push", str(root / (source + ".json")), path)
+            paths.append(path)
+            adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                "-d", "file://" + path)
+        ui.wait_for_home()
+        ui.start(first_install=True)
+        ui.credentials(True)
+        ui.text("Начать учёт")
+        ui.tap(ui.text("Загрузить полную копию или Excel"))
+        for (_, count, issues), path in zip(examples, paths):
+            ui.text("Обмен файлами")
+            ui.tap(ui.reveal("Проверить переводы в файле FinancePM")[0])
+            pick_example(path.split("/")[-1])
+            ui.text("Введите PIN")
+            if any("Активных пар" in n.get("text", "") for n in ui.screen()):
+                raise RuntimeError("Transfer review visible while locked")
+            ui.credentials(False)
+            ui.text("Переводы в файле FinancePM")
+            ui.text(f"Активных пар {count} · неактивных 0 · замечаний {issues}")
+            ui.tap(ui.text("К обмену файлами"))
+            print("PASS API 36: FinancePM DocumentsUI, PIN, pairs", count, "issues", issues)
+        ui.text("Обмен файлами")
+        ui.tap(ui.text("Назад"))
+        ui.text("Начать учёт")
+        print("PASS API 36: no profile created during transfer checks")
+    finally:
+        adb("shell", "am", "force-stop", package)
+        for path in paths:
+            adb("shell", "rm", "-f", path)
+
+
 def notice_test():
     # The caller has verified the clean hosted API 36 emulator and restored the
     # synthetic journal. No screen tree, customer detail or PIN is persisted.
@@ -153,6 +232,88 @@ def order_path():
     ui.tap(ui.text("Назад"))
     ui.reveal(month + " · 1948,00 ₽")
     print("PASS API 34: tap chart, two sales recognized, 1948 RUB and return to same month")
+    adb("shell", "am", "force-stop", package)
+    run("prepareWorkshop")
+    workshop_path()
+    adb("shell", "am", "force-stop", package)
+    run("verifyWorkshop")
+    print("PASS API 34: workshop input, loss toggle, back, preview twice, restart, one output worth 17.50")
+
+
+def workshop_path():
+    # Use a synthetic batch on a separate site. Keep all screen trees in memory.
+    def bounds(node):
+        return tuple(map(int, re.findall(r"-?\d+", node["bounds"])))
+
+    def reveal(label, up=False):
+        for _ in range(12):
+            nodes = ui.screen()
+            panels = [bounds(n) for n in nodes if n.get("scrollable") == "true"]
+            match = next((n for n in nodes if label in (n.get("text"), n.get("hint"),
+                                                         n.get("content-desc"))), None)
+            # Android versions expose an empty text field's label as text,
+            # hint, or a child. Use the known quantity and field order when
+            # the label isn't present in this synthetic one-output form.
+            if not match and label == "Прямые затраты выхода, ₽":
+                fields = [n for n in nodes if n.get("class") == "android.widget.EditText"]
+                for i, n in enumerate(fields):
+                    if n.get("text") == "1" and i + 2 < len(fields):
+                        match = fields[i + 2]
+                        break
+            if not panels:
+                if match:
+                    return match
+                time.sleep(.35)
+                continue
+            x, top, end, bottom = max(panels, key=lambda a: (a[2]-a[0])*(a[3]-a[1]))
+            if match:
+                left, y, right, lower = bounds(match)
+                if right > left and top <= y < lower <= bottom-5:
+                    return match
+            center = str((x+end)//2)
+            height = bottom-top
+            start, finish = (35, 68) if up else (68, 35)
+            adb("shell", "input", "swipe", center, str(top+height*start//100),
+                center, str(top+height*finish//100), "520")
+            time.sleep(.45)
+        raise RuntimeError("Workshop scroll did not expose " + label)
+
+    def toggle(label, up=False):
+        row = reveal(label, up)
+        _, top, _, bottom = bounds(row)
+        near = [n for n in ui.screen() if n.get("checkable") == "true"
+                and bounds(n)[1] <= (top+bottom)//2 <= bounds(n)[3]]
+        ui.tap(near[0] if len(near) == 1 else row)
+        time.sleep(.45)
+
+    ui.start()
+    ui.credentials(False)
+    ui.tap(ui.text("Настройки"))
+    ui.text("Склад")
+    ui.tap(reveal("Производство"))
+    ui.tap(reveal("Работы и выпуск"))
+    ui.tap(reveal("Проверка доплаты · 1 · extra1 · В работе"))
+    ui.tap(reveal("Завершить этап"))
+    ui.text("Фактический расход")
+    toggle("Использовать")
+    reveal("Расход 2 · остаток 0 шт")
+    ui.tap(reveal("Прямые затраты выхода, ₽"))
+    time.sleep(.5)
+    adb("shell", "input", "text", "7.50")
+    ui.text("7.50")
+    ui.hide_keyboard()
+    loss = "Списать всё в потери без выпуска"
+    toggle(loss, up=True)
+    ui.find("supplement warning", lambda n: "Доплаты за отдельные изделия" in n["text"])
+    toggle(loss)
+    reveal("7.50")
+    adb("shell", "input", "keyevent", "BACK")
+    ui.tap(ui.text("Продолжить ввод"))
+    for button in ("Вернуться", "Провести"):
+        ui.tap(reveal("Проверить и провести"))
+        reveal("Себестоимость выпуска · 17,50 ₽")
+        ui.tap(ui.text(button))
+    reveal("Исправить последний проведённый этап")
 
 
 def resume_on_network(runner):
@@ -215,6 +376,7 @@ def main():
         if package in adb("shell", "pm", "list", "packages", package):
             raise RuntimeError("Not a clean target")
         adb("install", "-t", "app/build/outputs/apk/debug/app-debug.apk")
+        fresh_finance_check()
         adb("shell", "run-as", package, "mkdir", "-p", "files")
         for name in files:
             path = area / name
@@ -320,7 +482,7 @@ def main():
         print("PASS API 36: restored network triggered Android JobScheduler, fake Gmail accepted once, money and stock unchanged")
         print("PASS API 36: denied token, 401, interrupted upload, no duplicate, stale consent, replaced and missing archives, broken queue slot")
         ui.start()
-        ui.credentials(True)
+        ui.credentials(False)
         ui.text("9544,50 ₽")
         ui.text("Наличные   10,00 USD")
         # Small screens can show only two rows below the wallet summary.

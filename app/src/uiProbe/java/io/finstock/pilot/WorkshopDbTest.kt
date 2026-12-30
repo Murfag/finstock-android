@@ -142,7 +142,7 @@ class WorkshopDbTest {
                 val one=snapshot.stageAudit(cut,method,day)
                 check(one.inputs.single().item==raw && one.inputs.single().quantity=="270 м")
                 check(one.outputs.single().item==intermediate.item.id && one.work.single().minutes==540)
-                check(one.total==300000L && one.produced==one.total)
+                check(one.total==300000L && one.produced==one.total && one.includedWaste==22222L)
                 check(runCatching {snapshot.stageAudit(pack,method,day)}.isFailure)
                 val two=snapshot.stageAudit(pack,method,pack.day)
                 check(two.inputs.single().item==one.outputs.single().item && two.work.isEmpty())
@@ -223,6 +223,7 @@ class WorkshopDbTest {
                 check(export.table("Прибыль по месяцам").rows.map {it[2]}==listOf("-57.00","-57.00"))
                 check(period.monthly(ProfitMetric.NET).single().rows.single().origin==ReportOrigin.LOSS)
                 check(export.table("Выпуск").rows.isEmpty())
+                check(lost.includedWaste==null && export.sheets.none {it.name=="В том числе потери сырья"})
                 check(lost.inputs.single().cost==5000L && lost.outputs.isEmpty())
                 check(period.common.single().value==5700L && period.net== -5700L)
                 check(period.inventory.single().value==5000L && period.earned.isEmpty())
@@ -235,6 +236,111 @@ class WorkshopDbTest {
     @Test fun stageExportExplainsEachOutputWithoutCountingTransfersAsProfit()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             stageExports(db) {_,snapshot->check(Exchange.write(snapshot,true).size>0)}
+        }
+    }
+
+    @Test fun mixedProductionPreviewChecksEveryChargeAndRejectsStaleValue()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            val stock=db.stockDao()
+            val dao=db.workshopDao()
+            val work=Workshop(db)
+            val day="2026-03-05"
+            stock.savePlace(Place("s","Сырьё"))
+            stock.savePlace(Place("t","Готовое"))
+            cat.createVariant(Variant("film","film",1,"Основа","","кг"),
+                mapOf("width" to "15","gauge" to "50","material" to "ПВД"))
+            for(id in listOf("short","long","tape")) cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
+            val a=stock.receive("first","film","s",day,"A",START_STOCK,listOf(Intake("5",10001L))).single()
+            val b=stock.receive("second","film","s",day,"B",START_STOCK,listOf(Intake("4"))).single()
+            val tape=stock.receive("extra","tape","t",day,"C",START_STOCK,listOf(Intake("2",400L))).single()
+            val rules=listOf(Rule(role=STAGE,name="Нарезка"),
+                Rule(role=INPUT,name="Плёнка",variant="film",unit="кг",formula="3"),
+                Rule(role=OUTPUT,name="Длинный",variant="long",unit="шт",formula="2"),
+                Rule(role=OUTPUT,name="Короткий",variant="short",unit="шт",formula="4"))
+            db.recipeDao().save(ProcessPlan(Recipe("cut",0,"Раскрой"),rules),stock.snapshot(cat.catalog()),"s","1",false)
+            val batch=Production("b","cut",1,"1","s","t")
+            work.start(batch)
+            val stage=Completion("done","b",1,day,100,span="6")
+            val used=listOf(Usage("done",a,"2"),Usage("done",b,"1"),Usage("done",tape,"1",1))
+            val parts=listOf(OutputPart("long","2","1.48","0.02",direct=50),
+                OutputPart("short","4","0.48","0.02"))
+            suspend fun preview()=reviewProduction(batch,stage,used,parts,dao.plan("b"),stock.snapshot(cat.catalog()))
+            val before=db.exportAll()
+            val draft=preview()
+            check(draft.total==null && draft.output.all {it.cost==null} && db.exportAll()==before)
+            db.completeOpeningCost(b,4000L,"Накладная")
+            val after=db.exportAll()
+            check(runCatching {work.confirm(draft)}.exceptionOrNull() is ProductionIssue)
+            check(db.exportAll()==after)
+            val review=preview()
+            check(review.raw.map {it.left}==listOf("3","3","1"))
+            check(review.raw.map {it.cost}==listOf(4000L,1000L,200L))
+            check(review.raw.last().site=="Готовое" && review.raw.last().directTo==1)
+            check(review.record.loss=="1" && review.extras==150L && review.total==5350L && review.includedWaste==833L)
+            check(review.output.map {it.cost}==listOf(3110L,2240L))
+            check(db.exportAll()==after)
+            work.confirm(review)
+            val posted=db.exportAll()
+            check(runCatching {work.confirm(review)}.isFailure && db.exportAll()==posted)
+            val audit=db.analytics().stageAudit(dao.finished().single(),methods.first(),day)
+            check(audit.total==review.total && audit.produced==review.total)
+            check(audit.outputs.map {it.cost}==review.output.map {it.cost})
+            val report=db.analytics()
+            for((i,method) in methods.withIndex()) {
+                val breakdown=report.stageAudit(dao.finished().single(),method,day)
+                val expected=listOf(833L,778L,1000L)[i]
+                check(breakdown.includedWaste==expected)
+                val table=statementRows(report,day,day,method).table("В том числе потери сырья")
+                check(table.rows.single()[2]==display(expected).replace(',','.'))
+                check(table.rows.single()[3]=="done" && report.report(day,day,method).net==0L)
+            }
+            check(db.journal().ledger().live.isEmpty())
+        }
+    }
+
+    @Test fun independentCostAndTimeWeightsConserveKopecks()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            val stock=db.stockDao()
+            val dao=db.workshopDao()
+            val work=Workshop(db)
+            val day="2026-04-15"
+            stock.savePlace(Place("store","Цех"))
+            for(id in listOf("parts","pair","kit"))
+                cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
+            val source=stock.receive("opening","parts","store",day,"",START_STOCK,listOf(Intake("3",10001L))).single()
+            val plan=listOf(Rule(role=STAGE,name="Сборка"),
+                Rule(role=INPUT,name="Детали",variant="parts",unit="шт",formula="3"),
+                Rule(role=OUTPUT,name="Пара",variant="pair",unit="шт",formula="2"),
+                Rule(role=OUTPUT,name="Комплект",variant="kit",unit="шт",formula="1"))
+            db.recipeDao().save(ProcessPlan(Recipe("p",0,"Сборка"),plan),stock.snapshot(cat.catalog()),"store","1",false)
+            val batch=Production("b","p",1,"1","store","store")
+            work.start(batch)
+            dao.record(WorkLog("work",batch.ref(),day,"Производство",120))
+            val inputs=listOf(Usage("c",source,"3"))
+            val outputs=listOf(OutputPart("pair","2",weight="1",timeShare="3"),
+                OutputPart("kit","1",weight="2",timeShare="1",direct=200L))
+            val stage=Completion("c","b",1,day)
+            val before=stock.snapshot(cat.catalog())
+            val review=reviewProduction(batch,stage,inputs,outputs,dao.plan("b"),before)
+            check(review.total==10201L && review.output.map {it.cost}==listOf(3333L,6868L))
+            check(review.includedWaste==null)
+            work.confirm(review)
+            val after=stock.snapshot(cat.catalog())
+            val minutes=dao.data().minutesByItem(after)
+            val made=after.active().associateBy {it.item.variant}
+            val pair=made.getValue("pair").item
+            val kit=made.getValue("kit").item
+            check(pair.cost==3333L && kit.cost==6868L)
+            check(minutes.getValue(pair.id).label()=="90" && minutes.getValue(kit.id).label()=="30")
+            val analytics=db.analytics()
+            for(method in methods) {
+                val audit=analytics.stageAudit(stage,method,day)
+                check(audit.total==review.total && audit.produced==review.total && audit.includedWaste==null)
+            }
         }
     }
 }

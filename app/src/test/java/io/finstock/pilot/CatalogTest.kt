@@ -34,4 +34,37 @@ class CatalogTest {
         check(runCatching { t.resolve(emptyMap(),measures) }.isFailure)
         check(runCatching { Template(type,fields.dropLast(1)+fields.last().copy(left="c")).validate(measures) }.isFailure)
     }
+
+    @Test fun largeCatalogSeparatesLookalikeChoicesFromTextAndExactNumbers() {
+        val template=starterTemplates().first {it.type.id=="film"}
+        val items=(0 until 10000).map {i->Variant(i.toString(),"film",1,"Плёнка "+i,"","кг",archived=i==9999)}
+        val attrs=items.flatMapIndexed {i,v->listOf(
+            Attribute(v.id,"material","ПВД"),
+            Attribute(v.id,"shape",if(i%2==0) "Рукав" else "Полурукав"),
+            Attribute(v.id,"clarity",listOf("Прозрачная","Полупрозрачная","Непрозрачная")[i%3]),
+            Attribute(v.id,"width",if(i%5==0) "23,5" else "20"),
+            Attribute(v.id,"gauge",if(i%4==0) "80" else "75"))}
+        val book=Catalog(measures,listOf(template.type),template.fields,items,attrs)
+        val all=book.search("film","",emptyMap(),"width")
+        check(all.size==9999 && all.last().id=="9995")
+        val filter=mapOf("width" to "23.50","shape" to "Рукав","clarity" to "Прозрачная")
+        val matched=book.search("film","пвд",filter,"gauge")
+        check(matched.size==334 && matched.all {it.id.toInt()%30==0})
+        check(matched.take(167).all {book.values.getValue(it.id)["gauge"]=="75"})
+        check(matched.drop(167).all {book.values.getValue(it.id)["gauge"]=="80"})
+        check(book.search("film","",mapOf("width" to "23,"),"").isEmpty())
+        check(book.search("film","рукав",emptyMap(),"").size==9999)
+        check(book.search("film","",mapOf("shape" to "Полурукав"),"",true).single().id=="9999")
+    }
+
+    @Test fun customDateOrderCrossesYearAndPreservesOldTemplateValues() {
+        val t=ItemType("kit",1,"Комплект","шт")
+        val fields=listOf(Property(t.id,1,"when",0,"Дата",format="Дата"))
+        val items=listOf("a","b","c").map {Variant(it,t.id,1,"Образец","","шт")}
+        val dates=listOf("01.01.2026","30.12.2025","02.02.2026")
+        val book=Catalog(measures,listOf(t,t.copy(version=2)),fields+fields.first().copy(version=2),
+            items,items.mapIndexed {i,v->Attribute(v.id,"when",dates[i])})
+        check(book.search(t.id,"",emptyMap(),"when").map {it.id}==listOf("b","a","c"))
+        check(book.typeOf(items.first())==t)
+    }
 }

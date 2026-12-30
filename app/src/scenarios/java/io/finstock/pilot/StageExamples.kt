@@ -23,14 +23,18 @@ internal suspend fun stageExports(db:PilotDb,inspect:(Int,Snapshot)->Unit) {
     val batch=Production("b","p",1,"1","s","s")
     val work=Workshop(db)
     work.start(batch)
-    val stage=Completion("mix","b",1,day,100)
-    work.finish(batch,stage,listOf(Usage("mix",chosen,"2"),Usage("mix",tag,"1",1)),
-        listOf(OutputPart("short","1",direct=50),OutputPart("long","1")))
+    // Two strips of 1.5 m each. The two cuts consume 2 m including allowances.
+    val draft=Completion("mix","b",1,day,100,span="3")
+    work.finish(batch,draft,listOf(Usage("mix",chosen,"2"),Usage("mix",tag,"1",1)),
+        listOf(OutputPart("short","1","0.95","0.05",direct=50),OutputPart("long","1","0.98","0.02")))
+    val stage=db.workshopDao().finished().single()
+    check(stage.loss=="1" && stage.span=="3")
     db.workshopDao().record(WorkLog("time",batch.ref(),day,"Производство",30))
     val a=db.analytics()
     for((i,method) in methods.withIndex()) {
         val common=listOf(6000L,4000L,2000L)[i]
         val audit=a.stageAudit(stage,method,day)
+        check(audit.includedWaste==listOf(2000L,1333L,667L)[i])
         check(audit.total==common+350L && audit.produced==audit.total)
         check(audit.outputs.map {it.cost}==listOf(common/2+100L,common/2+250L))
         val statement=statementRows(a,day,day,method)

@@ -600,4 +600,209 @@ class MigrationDbTest {
             check(db.journal().wallets().isEmpty())
         } finally {db.close()}
     }
+
+    @Test fun checkBothTransferLegsAndReusedLinksWithoutChangingTheProfile()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val moved=db.migrate(context,sample,true,opts)
+            db.replace(moved.trial)
+            val initial=db.exportAll()
+            val archive=db.sourceDao().rows()
+            fun compare(raw:String)=compareFinanceSource(archive,raw)
+            val good=compare(sample)
+            check(good.originalTransfers==good.selectedTransfers)
+            check(good.originalTransfers.active==1 && good.originalTransfers.problems.isEmpty())
+            val detail=good.originalTransfers.entries.single()
+            check("8300.0 RUB" in detail && "100.0 USD" in detail && "ID c" in detail && "ID d" in detail)
+            val noLinks=sample.substringBefore("\"transfers\"")+"\"transfers\":[]}"
+            val unlinked=compare(noLinks)
+            check(unlinked.selectedTransfers.problems.size==2 && unlinked.originalTransfers.problems.isEmpty())
+            check(unlinked.selectedTransfers.entries.isEmpty())
+            check(unlinked.wallets.all {it.endsWith("движений нужно сверить")})
+            val row=sample.substringAfter("\"transfers\":[").substringBeforeLast("]")
+            val duplicate=compare(sample.dropLast(2)+","+row.replace("\"p\"","\"pp\"")+"]}")
+            check(duplicate.selectedTransfers.problems.size==2)
+            check(duplicate.selectedTransfers.problems.all {"использована повторно" in it})
+            check(duplicate.selectedTransfers.active==0)
+            val broken=compare(sample.replace("From\":\"c","From\":\"missing"))
+            check(broken.selectedTransfers.problems.any {"Не найдено списание" in it})
+            check(broken.selectedTransfers.uncertain==setOf("11","12"))
+            val same=compare(sample.replace("\"currencyId\":2","\"currencyId\":1"))
+            check("одной валюте" in same.selectedTransfers.problems.single())
+            val missing=compare(sample.replace("100.0\"","100.001\""))
+            check("точность" in missing.selectedTransfers.problems.single())
+            val mismatch=compare(sample.replace("\"d\",\"available\":1","\"d\",\"available\":0"))
+            check("Статусы" in mismatch.selectedTransfers.problems.single())
+            val inactive=compare(sample.replace("\"available\":1","\"available\":0"))
+            check(inactive.selectedTransfers.inactive==1 && inactive.selectedTransfers.active==0)
+            check(inactive.selectedTransfers.problems.isEmpty())
+            check(db.exportAll().sheets==initial.sheets)
+        } finally {db.close()}
+    }
+
+    @Test fun distinguishTransferWarningsInEitherSnapshotFromIdenticalAmounts()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val unknown=sample.replace("\"p\",\"available\":1","\"p\"")
+                .replace("\"c\",\"available\":1","\"c\"").replace("\"d\",\"available\":1","\"d\"")
+            val archive=db.migrate(context,unknown,true,opts).archive
+            val updated=compareFinanceSource(archive,sample)
+            check("статус" in updated.originalTransfers.problems.single())
+            check(updated.selectedTransfers.problems.isEmpty() && updated.selectedTransfers.active==1)
+            check(updated.wallets.all {it.endsWith("нужно сверить")})
+            val known=db.migrate(context,sample,true,opts).archive
+            fun audit(raw:String)=compareFinanceSource(known,raw).selectedTransfers
+            val tied=sample.dropLast(1)+""","arrear_transaction_relations":[{"transactionId":"c","arrearId":"loan"}]}"""
+            check("займом" in audit(tied).problems.single())
+            val wrongDay=sample.replace("1704067200000\",\"accountId\":12","1704153600000\",\"accountId\":12")
+            check("время" in audit(wrongDay).problems.single())
+            val change=sample.replace("100.0\"","8300.0\"").replace("\"currencyId\":2","\"currencyId\":1")
+            check(audit(change).active==1)
+            val missing=sample.replaceFirst("\"accountId\":12","\"accountId\":77")
+            // Missing accounts unrelated to transfers still block reconciliation.
+            check(runCatching {audit(sample.replaceFirst("\"accountId\":11","\"accountId\":77"))}.isFailure)
+            check("Не найден счёт" in audit(missing).problems.single())
+            check(db.journal().wallets().isEmpty())
+        } finally {db.close()}
+    }
+
+    @Test fun oneFileTransferReviewUsesOnlyConfirmedPairsAndKeepsCurrenciesSeparate()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val good=reviewFinanceTransfers("\uFEFF"+sample)
+            check(good.active==1 && good.inactive==0 && good.problems.isEmpty())
+            check(good.accounts.size==2)
+            check(good.accounts.first()=="Дом · ID 11 · RUB\nПоступило 0,00 · списано 8300,00 · разница -8300,00 · операций 1")
+            check(good.accounts.last()=="Поездки · ID 12 · USD\nПоступило 100,00 · списано 0,00 · разница 100,00 · операций 1")
+            val reverse=""",{"id":"x","available":1,"source":1,"type":2,"sum":"2.30","date":"1704067200000","accountId":12},
+                {"id":"y","available":1,"source":1,"type":1,"sum":"190.91","date":"1704067200000","accountId":11}"""
+            val extra=""",{"id":"q","available":1,"transactionIdFrom":"x","transactionIdTo":"y"}"""
+            val body=sample.substringBefore("\"transfers\"").trimEnd().removeSuffix("],")
+            val both=body+reverse+"],\"transfers\":"+sample.substringAfter("\"transfers\":").dropLast(2)+extra+"]}"
+            val two=reviewFinanceTransfers(both)
+            check(two.active==2 && two.problems.isEmpty())
+            check("разница -8109,09 · операций 2" in two.accounts.first())
+            check("разница 97,70 · операций 2" in two.accounts.last())
+            val inactive=reviewFinanceTransfers(both.replace(reverse,reverse.replace("\"available\":1","\"available\":0"))
+                .replace(extra,extra.replace("\"available\":1","\"available\":0")))
+            check(inactive.active==1 && inactive.inactive==1 && inactive.accounts==good.accounts)
+            val broken=reviewFinanceTransfers(both.replace("190.91","190.911"))
+            check(broken.active==1 && broken.problems.size==1 && "ID p · активный" in broken.entries.single())
+            check(broken.accounts.all {"есть спорные строки" in it && "операций 1" in it})
+            check(db.exportAll().sheets==before.sheets)
+        } finally {db.close()}
+    }
+
+    @Test fun fileAuditRejectsBadFormatAndDoesNotGuessLostTransferIdentities() {
+        val noPair=sample.substringBefore("\"transfers\"")+"\"transfers\":[]}"
+        val orphan=reviewFinanceTransfers(noPair)
+        check(orphan.accounts.isEmpty() && orphan.entries.isEmpty() && orphan.problems.size==2)
+        val unknown=reviewFinanceTransfers(sample.replace("USD","???"))
+        check("коды валют" in unknown.problems.single() && unknown.accounts.isEmpty())
+        val noId=reviewFinanceTransfers(sample.replace("\"id\":\"p\",",""))
+        check("Не указан ID" in noId.problems.single())
+        val self=reviewFinanceTransfers(sample.replaceFirst("\"accountId\":12","\"accountId\":11"))
+        check("Один и тот же счёт" in self.problems.single())
+        check(runCatching {reviewFinanceTransfers(sample.replace("\"version\":2","\"version\":3"))}.exceptionOrNull() is ImportIssue)
+        check(runCatching {reviewFinanceTransfers(sample.replace("\"id\":\"d\"","\"id\":\"c\""))}.exceptionOrNull() is ImportIssue)
+    }
+
+    @Test fun auditLargeTransferFileWithLinksInReverseOrderAndEqualAmounts() {
+        val n=9000
+        val movements=(1..n).joinToString(",") {i->
+            """{"id":"a$i","available":1,"source":1,"type":2,"sum":"0.83","date":"1704067200000","accountId":11},
+               {"id":"b$i","available":1,"source":1,"type":1,"sum":"0.01","date":"1704067200000","accountId":12}"""
+        }
+        val pairs=(n downTo 1).joinToString(",") {i->
+            """{"id":"p$i","available":1,"transactionIdFrom":"a$i","transactionIdTo":"b$i"}"""
+        }
+        val data=sample.substringBefore("\"transactions\":")+""""transactions":[$movements],"transfers":[$pairs]}"""
+        val checked=reviewFinanceTransfers(data)
+        check(checked.active==n && checked.entries.size==n && checked.problems.isEmpty())
+        check("ID p9000 ·" in checked.entries.first() && "ID p1 ·" in checked.entries.last())
+        check("разница -7470,00 · операций 9000" in checked.accounts.first())
+        check("разница 90,00 · операций 9000" in checked.accounts.last())
+    }
+
+    @Test fun compareRollsByMultiplicityNotOnlySamePriceCountAndTotal()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val raw="ПНД Белая\n14см45мк 280р/кг 3,4кг;3,4кг;4,6кг\n14см45мк 280р/кг 6кг"
+            val proposal=db.migrate(context,raw,false,opts)
+            val first=proposal.counts.getValue(2)
+            check(first.summary()=="3 рул. · 11,4 кг")
+            check(first.rolls && first.title.contains("ПНД Белая"))
+            check(proposal.counts.getValue(3).amounts==listOf("6"))
+            check(first.difference("4.60; 3,4000; 3,4;")==null)
+            val mismatch=requireNotNull(first.difference("3,4;4;4"))
+            check("4 кг × 2" in mismatch && "3,4 кг × 1" in mismatch && "4,6 кг × 1" in mismatch)
+            check("3,4 кг × 2" in requireNotNull(first.difference("0")))
+            for(bad in listOf("3,4;;3,4;4,6","-3,4;3,4;4,6","3,40001;3,4;4,6","3 кг","3,4;0;4,6"))
+                check(first.difference(bad)?.contains("Проверьте веса")==true)
+            val form=MigrationForm()
+            form.result=proposal
+            form.approved=true
+            form.countLine(2,first,"3,4;4;4")
+            check(!form.approved && form.hasDifferences())
+            form.approved=true
+            check(!form.readyToApply())
+            form.countLine(2,first,"4,6;3,4;3,4")
+            check(!form.readyToApply() && !form.hasDifferences())
+            form.approved=true
+            check(form.readyToApply())
+            check(db.exportAll()==before)
+            db.replace(proposal.trial)
+            check(db.migrate(context,raw,false,opts).counts.isEmpty())
+            val items=db.stockDao().items()
+            check(items.map {it.initial}.sorted()==listOf("3,4","3,4","4,6","6"))
+            check(items.all {it.cost==null} && db.journal().ledger().live.isEmpty())
+        } finally {db.close()}
+    }
+
+    @Test fun blockOutdatedCountsOnEditedHeadingOrExcludedWrappedBatch()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПВД Белая\n13см45мк 300р/кг 5кг\nПакет\nПВД 16см*37см 70мк-145\nшт.3.74р."
+            val before=db.exportAll()
+            val trial=db.migrate(context,raw,false,opts)
+            val bags=trial.counts.getValue(4)
+            check(!bags.rolls && bags.summary()=="145 шт")
+            check(bags.difference("145")==null && bags.difference("0")=="Факт минус перенос · -145 шт")
+            check(bags.difference("145,5")=="Введите целое число пакетов")
+            val form=MigrationForm()
+            form.result=trial
+            form.countLine(2,trial.counts.getValue(2),"5")
+            form.countLine(4,bags,"145")
+            check(!form.hasDifferences())
+            form.result=db.migrate(context,raw,false,opts.copy(edits=mapOf(1 to "ПНД Белая"),ignored=setOf(5)))
+            check(form.countProblems().keys==setOf(2,4))
+            form.approved=true
+            check(!form.readyToApply())
+            form.clearCount(4)
+            check(!form.approved && form.countProblems().keys==setOf(2))
+            form.reset()
+            check(form.counts.isEmpty() && !form.hasDifferences())
+            check(db.exportAll()==before)
+        } finally {db.close()}
+    }
+
+    @Test fun mixedFilmHeadingRequiresExplicitMaterialBeforeCounting()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="Пвд / ПНД\n12см70мк 315р/кг 4кг;4кг"
+            val review=db.migrate(context,raw,false,opts)
+            check(review.counts.isEmpty() && review.trial.next.table("StockItem").rows.isEmpty())
+            check(review.archive.single {it.line==2}.type==REVIEW)
+            val chosen=db.migrate(context,raw,false,opts.copy(edits=mapOf(1 to "ПВД")))
+            check(chosen.counts.getValue(2).amounts==listOf("4","4"))
+            check(chosen.archive.single {it.line==1}.raw=="Пвд / ПНД")
+            check(db.stockDao().items().isEmpty())
+        } finally {db.close()}
+    }
 }

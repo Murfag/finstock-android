@@ -121,6 +121,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         if(stages.isNotEmpty()) {
             val summary=mutableListOf<Figure>()
             val costs=mutableListOf<Figure>()
+            val includedWaste=mutableListOf<Figure>()
             for(c in stages) {
                 val audit=a.stageAudit(c,method,last)
                 val label=buildString {
@@ -135,6 +136,11 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
                     }
                 }
                 summary.add(Figure(c.day,label,audit.total,c.id))
+                if(c.hasCutBreakdown) {
+                    val note="Партия "+c.batch+" · этап "+c.stage+" · "+(if(c.estimated) "≈ " else "")+
+                        c.loss+" м из "+c.span+" м · уже включено в стоимость выпуска"
+                    includedWaste.add(Figure(c.day,note,audit.includedWaste,c.id))
+                }
                 for(line in audit.inputs) {
                     costs.add(Figure(c.day,line.title+" · "+line.quantity+" · "+line.detail+" · "+line.item,line.cost,c.id))
                 }
@@ -145,6 +151,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             }
             table("Этапы производства",summary)
             table("Состав затрат этапа",costs)
+            if(includedWaste.isNotEmpty()) table("В том числе потери сырья",includedWaste)
         }
         table("Выпуск",a.sales.stock.moves.filter {it.day in first..last && it.reason=="Выпуск"}.map {m->
             val v=a.sales.trade.item(a.sales.items.getValue(m.item).variant)

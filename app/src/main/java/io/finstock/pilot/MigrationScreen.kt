@@ -26,7 +26,20 @@ class MigrationForm {
         balances=if(value.isBlank()) balances-id else balances+(id to value)
         approved=false
     }
-    fun hasDifferences()=result?.statements.orEmpty().any {row->
+    internal var counts by mutableStateOf(emptyMap<Int,PhysicalCount>())
+        private set
+    internal fun countLine(line:Int,proposed:NotebookCount,text:String) {
+        if(text.isBlank()) clearCount(line) else {
+            counts=counts+(line to PhysicalCount(proposed.title,proposed.rolls,text))
+            approved=false
+        }
+    }
+    internal fun clearCount(line:Int) {
+        counts=counts-line
+        approved=false
+    }
+    internal fun countProblems()=counts.filter {(line,value)->value.difference(result?.counts?.get(line))!=null}
+    fun hasDifferences()=countProblems().isNotEmpty() || result?.statements.orEmpty().any {row->
         balances[row.id]?.let {!row.matches(it)}==true
     }
     fun readyToApply()=approved && !retry && !pendingRub && !hasDifferences()
@@ -42,6 +55,7 @@ class MigrationForm {
         importValue(value) ?: throw ImportIssue("Проверьте сумму в рублях · строка "+line)
     }
     fun reset() {
+        counts=emptyMap()
         retry=false;manual=emptyMap();balances=emptyMap();pendingRub=false
         loans=emptySet();massLines=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList();approved=false
     }
@@ -120,6 +134,22 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     if(migration!=null && !migration.trial.same) {
         Text("Строки на сверку останутся в архиве. Их суммы и количества не включены в остатки.")
         if(migration.valuations.isNotEmpty()) ReviewCurrencies(form,migration.valuations,recheck)
+        if(edit && (migration.counts.isNotEmpty() || form.counts.isNotEmpty())) {
+            val problems=form.countProblems()
+            Text("Контроль наличия · введено "+form.counts.size+" · расхождений "+problems.size)
+            Text("Для сверки выберите «Остатки» и нужную строку. Контрольные значения необязательны и не меняют склад.")
+            for((line,entry) in problems.entries.sortedBy {it.key}.take(5)) {
+                val proposed=migration.counts[line]
+                Text("№ "+line+" · "+entry.title+" · "+entry.difference(proposed),color=MaterialTheme.colorScheme.error)
+                if(proposed==null || proposed.title!=entry.title || proposed.rolls!=entry.rolls)
+                    TextButton({form.clearCount(line)}) {Text("Убрать прежнюю сверку № "+line)}
+                else TextButton({
+                    filter=PRESENT
+                    query=""
+                    page=rows.filter {it.type==PRESENT}.indexOfFirst {it.line==line}.coerceAtLeast(0)/10
+                }) {Text("Показать страницу со строкой № "+line)}
+            }
+        }
         if(!form.retry && !form.pendingRub && !form.hasDifferences())
             ToggleLabel("Сверены все счета, остатки и пропуски",form.approved) {form.approved=it}
     }
@@ -154,6 +184,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             },enabled=!form.pendingRub) {Text(if(row.line in form.loans) "Убрать заём из расчёта" else "Включить заём в расчёт")}
         }
         if(edit) {
+            migration.counts[row.line]?.let {NotebookCountField(form,row.line,it)}
             if(row.line in migration.massChoices) {
                 val confirmed=row.line in form.massLines
                 Text("Подтверждайте только фактически израсходованную массу. Каждое значение относится к отдельному рулону. Количество изделий остаётся неизвестным.")

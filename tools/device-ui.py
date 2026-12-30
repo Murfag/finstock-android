@@ -69,11 +69,46 @@ def credentials(first):
     tap(text("Сохранить PIN" if first else "Войти"))
 
 
+def wait_for_home():
+    """Only on the dedicated emulator, before the first activity launch."""
+    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    adb("shell", "wm", "dismiss-keyguard")
+    # The home screen can regain focus after BOOT_COMPLETED.
+    settled = 0
+    for _ in range(45):
+        focus = [line for line in adb("shell", "dumpsys", "window").splitlines()
+                 if "mCurrentFocus" in line]
+        if any("launcher" in line.lower() for line in focus):
+            settled += 1
+            if settled == 3:
+                return
+        elif any("null" not in line for line in focus):
+            raise RuntimeError("Unexpected window before baseline launch")
+        else:
+            settled = 0
+        time.sleep(1)
+    raise RuntimeError("Cold emulator never settled on its home screen")
+
+
+def check_launch_events():
+    # Failure diagnostics for the disposable emulator. Do not dump logcat or
+    # task contents, which may contain personal data on other devices.
+    events = adb("shell", "logcat", "-d", "-b", "events", "-s",
+                 "am_crash", "am_anr", "am_kill", "wm_finish_activity")
+    own = [line for line in events.splitlines() if PACKAGE in line]
+    if any("am_crash" in line or "am_anr" in line for line in own):
+        raise RuntimeError("Crash or ANR during cold startup")
+    print("Launcher still focused. Package kills:", sum("am_kill" in line for line in own),
+          "activity finishes:", sum("wm_finish_activity" in line for line in own))
+
+
 def start(first_install=False):
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     adb("shell", "wm", "dismiss-keyguard")
     for attempt in range(4):
-        retry_flags = ["--activity-clear-top", "--activity-single-top"] if first_install and attempt >= 2 else []
+        # On a verified unused profile only, replace a stale launcher task
+        # after two failed foreground attempts. Never reset application data.
+        retry_flags = ["-f", "0x10008000"] if first_install and attempt >= 2 else []
         result = adb("shell", "am", "start", "-W", *retry_flags, "-a", "android.intent.action.MAIN",
                      "-c", "android.intent.category.LAUNCHER", "-n", PACKAGE + "/.MainActivity")
         if "Error:" in result or "Status: timeout" in result:
@@ -86,6 +121,8 @@ def start(first_install=False):
                      if "mCurrentFocus" in line]
             if PACKAGE in adb("shell", "logcat", "-d", "-b", "crash"):
                 raise RuntimeError("Application crash at launch")
+            if any("Application Error" in line or "Application Not Responding" in line for line in focus):
+                raise RuntimeError("System dialog during startup")
             if any(PACKAGE in line for line in focus):
                 return
             if any("launcher" in line.lower() for line in focus):
@@ -98,6 +135,8 @@ def start(first_install=False):
             time.sleep(1)
         else:
             raise RuntimeError("No focused application window")
+        if first_install:
+            check_launch_events()
         if attempt < 3:
             if first_install and attempt == 1:
                 # The pre-upgrade APK has never displayed its setup screen. Restart
@@ -211,8 +250,10 @@ def main():
         raise RuntimeError("Only a disposable hosted runner can exercise package replacement")
     apk = os.path.join(trial or os.environ["RUNNER_TEMP"], "finstock-room12.apk") if upgrade else latest
     flags = [] if trial else ["-t"]
-    adb("install", *flags, apk)
+    adb("install", "--no-streaming", *flags, apk, timeout=90)
     try:
+        if os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
+            wait_for_home()
         start(first_install=True)
         credentials(True)
         tap(text("Пример M00"))
