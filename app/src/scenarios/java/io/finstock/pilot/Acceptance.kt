@@ -189,10 +189,13 @@ internal suspend fun closingExample(db:PilotDb):Snapshot {
     stock.pay("stock",SettlementInput("Доставка",apr,8475L,"card"))
     val sales=Sales(db)
     val advance=sales.receipt("u",SettlementInput("",feb,31350L,"card"),emptyMap())
-    val deal=Deal("visit","u",mar,service="Выезд")
-    sales.create(deal,listOf(Sold("visit","work","1","901.25","услуга")))
+    val deal=Deal("visit","u",mar,service="Выезд",carrier="Курьер",freight=41575L,compensation=9520L)
+    sales.create(deal,listOf(Sold("visit","work","1","806.05","услуга")))
     sales.deliver(Handover("service","visit",mar),emptyMap())
-    sales.create(Deal("later","u",apr,service="Монтаж"),listOf(Sold("later","work","1","113.50","услуга")))
+    sales.create(Deal("later","u",apr,service="Монтаж",carrier="Курьер",freight=12340L),listOf(Sold("later","work","1","113.50","услуга")))
+    sales.payFreight("visit",SettlementInput(OUTBOUND_FREIGHT,"2026-03-06",10530L,"card"))
+    sales.payFreight("visit",SettlementInput(OUTBOUND_FREIGHT,apr,31045L,"card"))
+    sales.payFreight("later",SettlementInput(OUTBOUND_FREIGHT,feb,12340L,"card"))
     sales.assign(advance,mapOf("visit" to 20000L,"later" to 11350L))
     sales.receipt("u",SettlementInput("",apr,70125L,"card"),mapOf("visit" to 70125L))
     val a=db.analytics()
@@ -203,7 +206,9 @@ internal suspend fun closingExample(db:PilotDb):Snapshot {
     check(report.table("Авансы покупателей на дату").rows.single()[3]==advance)
     check(report.table("Долги по закупкам на дату").rows.single()[3]=="stock")
     check(report.table("Предоплаты по закупкам на дату").rows.single()[3]==deposit)
+    check(report.table("Отправки на дату").rows.map {it[2]}==listOf("415.75","105.30","310.45","123.40","95.20"))
     val settled=statementRows(a,apr,apr,methods.first())
+    check(settled.table("Отправки на дату").rows.map {it[2]}==listOf("539.15","539.15","0.00","0.00","95.20"))
     for(name in listOf("Покупатели на дату","Закупки на дату"))
         check(settled.table(name).rows.map {it[2]}==listOf("0.00","0.00"))
     return report
@@ -250,7 +255,9 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                 val expected=if(balances)
                     listOf("Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
                         "Закупкинадату","Долгипозакупкамнадату","Предоплатыпозакупкамнадату",
-                        "701.25","113.50","84.75","205.40","visit","stock")
+                        "701.25","113.50","84.75","205.40","visit","stock",
+                        "Отправкинадату","Осталосьперевозчикам","Предоплатабудущихотправок",
+                        "415.75","105.30","310.45","123.40","95.20")
                 else if(stage==null)
                     listOf("Чистаяприбыль","750.00","3000.00","6000.00","5,73","КОНЕЦ","нетзаписей","продолжение")
                 else listOf("Этапыпроизводства","Составзатратэтапа","30мин","Выпуск","mix",

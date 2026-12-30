@@ -64,7 +64,11 @@ def verify(path, price):
 
 def verify_balances(path):
     # Independently derive open amounts from the fixture's original payments.
-    buyer_due = Decimal("901.25") - Decimal("200")
+    agreed = Decimal("95.20")
+    buyer_due = Decimal("806.05") + agreed - Decimal("200")
+    carrier = Decimal("415.75")
+    carrier_paid = Decimal("105.30")
+    later_prepaid = Decimal("123.40")
     buyer_advance = Decimal("313.50") - Decimal("200")
     freight_due = Decimal("84.75")
     supplier_advance = Decimal("705.40") - Decimal("500")
@@ -92,6 +96,19 @@ def verify_balances(path):
         section("Авансы покупателей на дату", [("2026-02-10", buyer_advance, "")])
         section("Долги по закупкам на дату", [("2026-03-03", freight_due, "stock")])
         section("Предоплаты по закупкам на дату", [("2026-02-10", supplier_advance, "")])
+        outgoing = [
+            ("Стоимость отправок ИП", carrier, "2026-03-03", "visit"),
+            ("Зачтено перевозчикам", carrier_paid, "2026-03-06", ""),
+            ("Осталось перевозчикам", carrier - carrier_paid, "2026-03-03", "visit"),
+            ("Предоплата будущих отправок", later_prepaid, "2026-02-10", ""),
+            ("Возмещение по договорённости", agreed, "2026-03-03", "visit"),
+        ]
+        section("Отправки на дату", [(end, amount, None) for _, amount, _, _ in outgoing])
+        for i, (title, amount, day, key) in enumerate(outgoing):
+            require(checked["Отправки на дату"][i][1] == title, "Freight label")
+            section(title, [(day, amount, key)])
+        require(checked["Зачтено перевозчикам"][0][3] != checked["Предоплата будущих отправок"][0][3],
+                "Carrier payment must not be counted twice")
         require("Доставка" in checked["Долги по закупкам на дату"][0][1], "Wrong payable role")
         require(checked["Авансы покупателей на дату"][0][3] != checked["Предоплаты по закупкам на дату"][0][3],
                 "Two different advance documents required")
@@ -115,7 +132,7 @@ def main(folder):
                         "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
                         "--outdir", result, *books, cutoff], timeout=120, check=True)
         require(verify_balances(result / cutoff.name) == verified, "Calc changed balances or document links")
-        print("PASS Android XLSX and Calc balances.xlsx 6 sections, 8 rows, dates, amounts and references")
+        print("PASS Android XLSX and Calc balances.xlsx 12 sections, 18 rows, dates, amounts and references")
         for i, path in enumerate(books):
             require(verify(result / path.name, prices[i]) == original[i], "Calc changed export")
             print("PASS Android XLSX and Calc", path.name, prices[i] + Decimal("3.50"),

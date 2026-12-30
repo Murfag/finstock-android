@@ -13,6 +13,56 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class SalesDbTest {
+
+    @Test fun carrierCutoffShowsAdvancesAndNeverOffsetsCustomerCompensation()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val jan="2026-01-11"
+            val feb="2026-02-01"
+            val mar="2026-03-11"
+            db.journal().setup(Profile(),legacyWallets[0])
+            for(id in listOf("A","B")) db.tradeDao().saveParty(Party(id,"Заказчик "+id,customer=true))
+            val sales=Sales(db)
+            val first=Deal("bill","A",feb,service="Выезд",carrier="Курьер",freight=40000L,compensation=15000L,kg="130")
+            val later=first.copy(id="other",day=mar,freight=10000L,compensation=0)
+            val direct=first.copy(id="direct",clientPays=true,compensation=0)
+            val second=first.copy(id="second",customer="B",freight=6000L,compensation=0)
+            for(d in listOf(first,later,direct,second)) {
+                sales.create(d,listOf(Sold(d.id,"work","1","1000","услуга")))
+                sales.deliver(Handover("done-"+d.id,d.id,d.day),emptyMap())
+            }
+            sales.payFreight(first.id,SettlementInput(OUTBOUND_FREIGHT,jan,12500L,"card"))
+            sales.payFreight(first.id,SettlementInput(OUTBOUND_FREIGHT,mar,27500L,"card"))
+            sales.payFreight(later.id,SettlementInput(OUTBOUND_FREIGHT,feb,10000L,"card"))
+            sales.receipt("A",SettlementInput("",feb,115000L,"card"),mapOf(first.id to 115000L))
+            val a=db.analytics()
+            check(!a.carrierClosing("2026-01-10").hasSources)
+            val early=a.carrierClosing(jan)
+            check(early.prepaid.single().value==12500L && early.due.isEmpty() && early.applied.isEmpty())
+            val cut=a.carrierClosing(feb,"A")
+            check(cut.charges.single().document==first.id && cut.charges.single().value==40000L)
+            check(cut.applied.single().document==early.prepaid.single().document)
+            check(cut.applied.single().value==12500L && cut.prepaid.single().value==10000L)
+            check(cut.due.single().value==27500L && cut.due.single().origin==ReportOrigin.SALE)
+            check(cut.compensation.single().value==15000L)
+            check(a.customerClosing(feb,"A").due.none {it.document==first.id})
+            check(a.dealDetail(first.id,feb,methods.first()).freight.single().amount== -12500L)
+            check(a.report(feb,feb,methods.first(),"A").earned.single().value==75000L)
+            check(a.carrierClosing(feb).due.sumKnown()==33500L)
+            check(a.carrierClosing(feb,"B").due.single().value==6000L)
+            val end="2026-02-28"
+            val sheet=statementRows(a,end,end,methods.first(),"A")
+            check(sheet.table("Отправки на дату").rows.map {it[2]}==listOf("400.00","125.00","275.00","100.00","150.00"))
+            check(sheet.table("Осталось перевозчикам").rows.single()[3]==first.id)
+            check(sheet.table("Зачтено перевозчикам").rows.single()[3]==early.prepaid.single().document)
+            check(sheet.table("Предоплата будущих отправок").rows.single()[3]==cut.prepaid.single().document)
+            check(Exchange.write(sheet,report=true).size>500)
+            val after=a.carrierClosing(mar,"A")
+            check(after.due.isEmpty() && after.prepaid.isEmpty() && after.applied.sumKnown()==50000L)
+            check(a.carrierDues.single().document==second.id)
+            check(a.book.live.size==4)
+        }
+    }
+
     @Test fun splitOrderWithPausedBatchAndTwoReceipts()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {

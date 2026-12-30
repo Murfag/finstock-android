@@ -66,6 +66,12 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         if(closing.due.isNotEmpty()) table("Долги покупателей на дату",closing.due)
         if(closing.advances.isNotEmpty()) table("Авансы покупателей на дату",closing.advances)
     }
+    val outgoing=a.carrierClosing(last,client)
+    if(outgoing.hasSources) {
+        val figures=outgoing.totals()
+        table("Отправки на дату",figures.map { (title,entries)->Figure(last,title,entries.sumKnown()) })
+        for((title,entries) in figures) if(entries.isNotEmpty()) table(title,entries)
+    }
     for(group in if(client.isBlank()) listOf("Клиент","Город","Канал") else listOf("Клиент")) {
         val byGroup=a.clientsFor(first..last,client,group,r.revenue)
         val rows=byGroup.flatMap {g->

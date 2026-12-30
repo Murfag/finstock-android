@@ -106,6 +106,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     val cashRows=remember(model,mode,applied) {ReportLoad<CashGroups>()}
     val clientRows=remember(model,mode,applied) {ReportLoad<List<ClientFigures>>()}
     val customerRows=remember(model,mode,applied) {ReportLoad<CustomerClosing>()}
+    val carrierRows=remember(model,mode,applied) {ReportLoad<CarrierClosing>()}
     val supplierRows=remember(model,mode,applied) {ReportLoad<SupplierClosing>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
     val rows=details
@@ -423,6 +424,17 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                             Text("Товар и доставка до склада показаны отдельно. Оплата будущих поставок входит в предоплаты. Суммы рассчитаны по действующим накладным.")
                             HorizontalDivider()
                         }
+                    }
+                    val freight by carrierRows.read(range.endInclusive,client) {
+                        withContext(Dispatchers.Default) {a.carrierClosing(range.endInclusive,client)}
+                    }
+                    val outgoing=freight
+                    if(outgoing==null) LinearProgressIndicator()
+                    else if(outgoing.hasSources) {
+                        Text("Отправки клиентам на "+last,style=MaterialTheme.typography.titleMedium)
+                        for((title,entries) in outgoing.totals()) metric(title,entries)
+                        Text("Отправка учитывается с даты сделки. Возмещение входит в цену для покупателя и не погашает долг перевозчику. Прямая оплата покупателем исключена.")
+                        HorizontalDivider()
                     }
                     Text("Текущие долги вне фильтра дат")
                     Text("Долги и авансы всех контрагентов показаны отдельно. Возмещение от клиента не уменьшает долг перевозчику.")

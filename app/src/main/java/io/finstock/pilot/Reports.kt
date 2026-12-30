@@ -131,15 +131,7 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
     val allocated=sales.trade.data.links.map {it.document}.toSet()+tax.payments.map {it.document}
     internal val places by lazy {sales.stock.places.associateBy {it.id}}
     val carrierDues by lazy {
-        val paid=mutableMapOf<String,Long>()
-        for(link in sales.trade.data.links) if(link.role==OUTBOUND_FREIGHT) {
-            paid[link.bill]=Math.subtractExact(paid[link.bill] ?: 0L,sales.cash.getValue(link.document).amount)
-        }
-        sales.data.deals.mapNotNull {d->
-            val due=Math.subtractExact(d.shipping,paid[d.id] ?: 0L)
-            if(due==0L) null else Figure(d.day,
-                d.carrier.ifBlank {"Перевозчик"}+" · "+sales.trade.name(d.customer)+" · "+d.id.take(8),due,d.id,origin=ReportOrigin.CURRENT_SALE)
-        }
+        carrierClosing("9999-12-31").due.map {it.copy(origin=ReportOrigin.CURRENT_SALE)}
     }
     val buyerAdvances by lazy {
         val applied=sales.data.credits.groupingBy {it.document}.fold(0L) {sum,part->Math.addExact(sum,part.amount)}
@@ -570,4 +562,53 @@ internal fun Analytics.supplierClosing(end:String):SupplierClosing {
             " · перечислено "+rubles(total)+" · зачтено "+rubles(applied),left,link.document)
     }
     return SupplierClosing(due,advances,headers.isNotEmpty() || links.isNotEmpty())
+}
+
+internal data class CarrierClosing(
+    val charges:List<Figure>,val applied:List<Figure>,val due:List<Figure>,
+    val prepaid:List<Figure>,val compensation:List<Figure>
+) {
+    val hasSources get()=charges.isNotEmpty() || prepaid.isNotEmpty()
+    fun totals()=listOf(
+        "Стоимость отправок ИП" to charges,
+        "Зачтено перевозчикам" to applied,
+        "Осталось перевозчикам" to due,
+        "Предоплата будущих отправок" to prepaid,
+        "Возмещение по договорённости" to compensation)
+}
+
+// Settlement is per deal. A receipt from the buyer never settles the carrier.
+// An expense linked to a later deal is visible before that deal as a prepayment.
+internal fun Analytics.carrierClosing(end:String,client:String=""):CarrierClosing {
+    val names=sales.trade.data.directory.associate {it.id to it.name}
+    val deals=sales.data.deals.filter {it.shipping>0 && (client.isEmpty() || it.customer==client)}.associateBy {it.id}
+    val charges=mutableListOf<Figure>()
+    val applied=mutableListOf<Figure>()
+    val due=mutableListOf<Figure>()
+    val prepaid=mutableListOf<Figure>()
+    val compensation=mutableListOf<Figure>()
+    val paid=mutableMapOf<String,Long>()
+    fun label(d:Deal)=d.carrier.ifBlank {"Перевозчик"}+" · "+names.getValue(d.customer)+" · "+d.id.take(8)
+    for(link in sales.trade.data.links) {
+        if(link.role!=OUTBOUND_FREIGHT) continue
+        val d=deals[link.bill] ?: continue
+        val cash=sales.cash.getValue(link.document)
+        if(cash.revision.day>end) continue
+        val amount=Math.negateExact(cash.amount)
+        val payment=Figure(cash.revision.day,label(d),amount,link.document)
+        if(d.day>end) prepaid.add(payment)
+        else {
+            applied.add(payment)
+            paid[d.id]=Math.addExact(paid[d.id] ?: 0L,amount)
+        }
+    }
+    for(d in deals.values) {
+        if(d.day>end) continue
+        val charge=Figure(d.day,label(d),d.shipping,d.id,origin=ReportOrigin.SALE)
+        charges.add(charge)
+        val left=Math.subtractExact(d.shipping,paid[d.id] ?: 0L)
+        if(left!=0L) due.add(charge.copy(value=left))
+        if(d.compensation>0) compensation.add(charge.copy(value=d.compensation))
+    }
+    return CarrierClosing(charges,applied,due,prepaid,compensation)
 }
