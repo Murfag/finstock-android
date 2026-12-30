@@ -228,8 +228,15 @@ def mmex_fx():
             pad=ui.action(pad,digit,"fx-digit-"+amount+"-"+str(i))
         form=ui.action(pad,"OK|=","fx-preview-"+amount)
     if ui.find(form,r"[$] ?100[.,]00") and ui.find(form,r"[^0-9]*91([.,]00)?[^0-9]*") and ui.find(form,"Save"):
-        ui.action(form,"Save","fx-post")
-        launch("fx-reopen")
+        posted=ui.action(form,"Save","fx-post")
+        amounts=[node["label"] for node in posted if node["id"]=="textViewAmount"]
+        if sorted(amounts)!=["$ -100.00","$ 500.00"]:
+            raise RuntimeError("Unexpected transfer or deposit entries")
+        again=launch("fx-reopen")
+        totals=[node["label"] for node in again if node["id"]=="textViewItemAccountTotal"]
+        if not ("$ 400.00" in totals and any(re.fullmatch(r"[^0-9]+91[.,]00",v) for v in totals)):
+            raise RuntimeError("Two closing balances not found")
+        print("PASS MMEX: 500 in, single 100 out, 400 USD and 91 foreign units on restart",flush=True)
 
 
 def create_payee(nodes):
@@ -402,7 +409,9 @@ def finance(nodes):
                                                             hits=sum(bool(re.search(r"(?<![0-9])"+str(value)+r"(?:[.,]00)?(?![0-9])",n["label"])) for n in reopened)
                                                             print("My Expenses visible amount after restart",value,"matches",hits,flush=True)
                                                         print("Transfer destination visible",bool(ui.find(reopened,".*Pilot.*")),flush=True)
-                                                        ui.action(reopened,"Open navigation drawer|Navigate up","transfer-accounts")
+                                                        receiver=ui.action(reopened,"Pilot","transfer-receiver")
+                                                        if ui.find(receiver,"Pilot") and ui.find(receiver,".*91[.,]00.*"):
+                                                            print("My Expenses receiver 91 after restart",flush=True)
 
 
 if __name__ == "__main__":
