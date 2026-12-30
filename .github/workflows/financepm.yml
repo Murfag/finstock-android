@@ -8,6 +8,12 @@ permissions:
   contents: read
 jobs:
   inspect:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [forms, reports, settings]
+    env:
+      SCENARIO: ${{ matrix.scenario }}
     runs-on: ubuntu-latest
     timeout-minutes: 27
     steps:
@@ -20,7 +26,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: reference-observations
+          name: reference-${{ matrix.scenario }}
           path: reference/*.json
           retention-days: 2
           if-no-files-found: warn

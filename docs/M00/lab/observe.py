@@ -28,11 +28,11 @@ def snapshot(label):
                     continue
                 x, y, u, v = map(int, re.findall(r'-?\d+', a['bounds']))
                 title = a['text'] or a['content-desc']
-                if not title and a['clickable'] != 'true' and a['scrollable'] != 'true':
+                if not title and a["clickable"] != "true" and a["scrollable"] != "true" and "EditText" not in a["class"]:
                     continue
                 nodes.append(dict(label=title[:110], widget=a['class'].split('.')[-1],
                             id=a['resource-id'].split('/')[-1], point=[(x+u)//2, (y+v)//2],
-                            tap=a['clickable']=='true', scroll=a['scrollable']=='true'))
+                            enabled=a["enabled"]=="true", tap=a["clickable"]=="true", scroll=a['scrollable']=='true'))
             if nodes:
                 report.append(dict(step=label,nodes=nodes))
                 Path("reference/journey.json").write_text(json.dumps(report,ensure_ascii=False))
@@ -70,32 +70,105 @@ def start():
     return nodes
 
 
-if __name__ == '__main__':
-    nodes = start()
-    for i in range(4):
-        if any(n['widget']=='EditText' for n in nodes):
-            break
-        n = find(nodes,'Начать учёт|Get started|Start tracking|Добавить счёт|Добавить счет|Добавить кошел[её]к|Add account|Создать кошел[её]к|Create account|Далее|Next')
-        if not n:
-            break
-        nodes = tap(n, 'onboarding-' + str(i))
+def home(nodes):
+    return find(nodes, 'Кошельки') and find(nodes, 'Денежные перемещения')
+
+
+def back(label):
+    shell('input', 'keyevent', 4)
+    return snapshot(label)
+
+
+def restart():
+    shell('am', 'force-stop', PKG)
+    shell('am', 'start', '-W', '-n', PKG+'/.vers2.ui.settings2.SplashScreenActivity')
+    time.sleep(2)
+    return snapshot('reopen')
+
+
+def action(nodes, pattern, label, plus=False):
+    item = find(nodes, pattern)
+    if not item:
+        return nodes
+    if plus:
+        item = next((p for p in nodes if p['tap'] and p['point'][0]>850 and
+                     abs(p['point'][1]-item['point'][1])<32), None)
+    if item:
+        return tap(item, label)
+    return nodes
+
+
+def fill(node, value):
+    shell('input', 'tap', *node['point'])
+    shell('input', 'text', value)
+    if 'mInputShown=true' in shell('dumpsys','input_method'):
+        shell('input', 'keyevent', 4)
+
+
+def wallet(nodes):
+    nodes = action(nodes, 'Кошельки', 'wallets')
+    nodes = action(nodes, 'Добавить кошел[её]к|Создать кошел[её]к|Добавить|Создать', 'wallet-form')
     fields = [n for n in nodes if n['widget']=='EditText']
-    if fields:
-        shell('input','tap',*fields[0]['point'])
-        shell('input','text','Pilot')
-        nodes = snapshot('first-field')
-        if len(fields) > 1:
-            shell('input','tap',*fields[1]['point'])
-            shell('input','text','10000')
-            nodes = snapshot('second-field')
-        if 'mInputShown=true' in shell('dumpsys','input_method'):
-            shell('input','keyevent',4)
-        nodes = snapshot('before-save')
-        save = find(nodes, 'Сохранить|Save|Создать|Create|Готово|Done|Добавить|Add|Продолжить|Continue|Начать учёт|Start tracking')
-        if save:
-            nodes = tap(save, 'save-wallet')
-    for pattern in ['Меню|Menu|Open navigation drawer|Открыть панель навигации','Отчеты|Отчёты|Reports']:
-        n = find(nodes, pattern)
-        if n:
-            nodes = tap(n, pattern.split('|')[0])
+    if fields and find(nodes, '.*[Кк]ошел[её]к.*|.*[Бб]аланс.*'):
+        fill(fields[0], 'Pilot')
+        if len(fields)>1:
+            fill(fields[1], '10000')
+        nodes = snapshot('wallet-values')
+        nodes = action(nodes, 'Сохранить|Добавить|Готово', 'wallet-submit')
+    return nodes
+
+
+def forms(nodes):
+    nodes = wallet(nodes)
+    nodes = restart()
+    for title in ['Расходы', 'Доходы', 'Перевод']:
+        if not home(nodes):
+            nodes = restart()
+        nodes = action(nodes, title, 'new-'+title, True)
+        if title == 'Расходы':
+            nodes = action(nodes, 'Сохранить|Добавить', 'empty-expense')
+            nodes = action(nodes, 'ОК|OK|Понятно', 'error-dismiss')
+            nodes = action(nodes, 'Категория:?|Выберите категорию|Выбрать категорию', 'category-select')
+        if not home(nodes):
+            nodes = back('back-'+title)
+
+
+def reports(nodes):
+    nodes = action(nodes,'Отчеты|Отчёты','list')
+    names = [n['label'] for n in nodes if n['tap'] and n['label']]
+    for i, name in enumerate(names[:11]):
+        if not find(nodes, 'Настраиваемый отчет'):
+            nodes = action(restart(), 'Отчеты|Отчёты', 'list-retry')
+        nodes = action(nodes, re.escape(name), 'report-'+str(i))
+        if i==0:
+            updated = action(nodes, 'Фильтр|Настройки|Дополнительные фильтры:?', 'filter')
+            if updated is not nodes:
+                nodes = back('return-filter')
+        nodes = back('return-'+str(i))
+
+
+def settings(nodes):
+    shell('input','swipe',550,1500,550,200,380)
+    nodes = snapshot('menu-end')
+    for title in ['Настройки','Валюты','Категории','Бюджеты','Управление долгами','Денежные перемещения',
+                  'Планирование','Шаблоны','Ближайшие операции','Расходы','Доходы','Перевод']:
+        if not find(nodes, title):
+            nodes = restart()
+        if not find(nodes,title):
+            continue
+        nodes = action(nodes, title, 'open-'+title)
+        if title=='Настройки':
+            shell('input','swipe',550,1650,550,300,380)
+            nodes = snapshot('settings-end')
+            nodes = action(nodes,'Экспорт.*[Ии]мпорт','exchange')
+        if title in ['Бюджеты','Управление долгами','Планирование','Шаблоны','Категории']:
+            nodes = action(nodes, 'Добавить.*|Создать.*','form-'+title)
+        nodes = back('back-'+title)
+
+
+if __name__ == '__main__':
+    initial = start()
+    if not home(initial):
+        raise SystemExit('Home screen differs from the baseline. Inspect launch observations.')
+    {'forms':forms, 'reports':reports, 'settings':settings}[os.environ['SCENARIO']](initial)
     print("Recorded views",len(report))
