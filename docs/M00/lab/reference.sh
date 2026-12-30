@@ -49,6 +49,8 @@ for i in {1..120}; do
     sleep 2
 done
 [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+adb shell wm dismiss-keyguard
+sleep 8
 adb shell input keyevent 82
 adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable

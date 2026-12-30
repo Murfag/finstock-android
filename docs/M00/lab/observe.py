@@ -61,6 +61,15 @@ def start():
         raise RuntimeError("Offline only")
     print(shell("am","start","-W","-n",PKG+"/.vers2.ui.settings2.SplashScreenActivity"),flush=True)
     time.sleep(4)
+    for _ in range(3):
+        windows = shell('dumpsys','window')
+        if any('mCurrentFocus' in w and 'com.google.android.apps.nexuslauncher' in w for w in windows.splitlines()):
+            print('Recovering emulator launcher',flush=True)
+            shell('am','force-stop','com.google.android.apps.nexuslauncher')
+            shell('am','start','-W','-n',PKG+'/.vers2.ui.settings2.SplashScreenActivity')
+            time.sleep(3)
+        else:
+            break
     nodes = snapshot('launch')
     for i in range(6):
         n = find(nodes,"Не разрешать|Don.t allow|Пропустить|Skip|Позже|Later|Не сейчас|Not now")
@@ -105,37 +114,72 @@ def fill(node, value):
         shell('input', 'keyevent', 4)
 
 
-def wallet(nodes):
+def keyboard():
+    if 'mInputShown=true' in shell('dumpsys','input_method'):
+        shell('input', 'keyevent', 4)
+        time.sleep(.6)
+
+
+def wallet(nodes, name='Pilot', amount='10000'):
     nodes = action(nodes, 'Кошельки', 'wallets')
+    if find(nodes,'Кошельки'):
+        add = next((p for p in nodes if p['tap'] and p['point'][1]>1900 and p['point'][0]>700),None)
+        if add:
+            nodes = tap(add,'plus-wallet')
     nodes = action(nodes, 'Добавить кошел[её]к|Создать кошел[её]к|Добавить|Создать', 'wallet-form')
+    keyboard()
+    nodes = snapshot('wallet-form-ready')
     fields = [n for n in nodes if n['widget']=='EditText']
-    if fields and find(nodes, '.*[Кк]ошел[её]к.*|.*[Бб]аланс.*'):
-        fill(fields[0], 'Pilot')
+    if fields and find(nodes, '.*[Кк]ошел[её]к.*|.*[Бб]аланс.*|.*[Сс]чет.*'):
+        fill(fields[0],name)
         if len(fields)>1:
-            fill(fields[1], '10000')
+            fill(fields[1],amount)
         nodes = snapshot('wallet-values')
         nodes = action(nodes, 'Сохранить|Добавить|Готово', 'wallet-submit')
     return nodes
 
 
+def record(nodes,title,amount,category):
+    if not home(nodes):
+        nodes = restart()
+    nodes = action(nodes,title,'new-'+title,True)
+    keyboard()
+    nodes = snapshot('ready-'+title)
+    if not find(nodes,'Создание расхода|Создание дохода'):
+        return nodes
+    if title=='Расходы':
+        nodes = action(nodes,'Сохранить','empty')
+        nodes = action(nodes,'ОК|OK|Понятно','dismiss')
+        keyboard()
+        nodes = snapshot('validation')
+    if find(nodes,'Кошелек') and not find(nodes,'Pilot.*'):
+        nodes = action(nodes,'Кошелек','select-account')
+        nodes = action(nodes,'Pilot.*','pick-account')
+    fields = [n for n in nodes if n['widget']=='EditText']
+    if len(fields)<2:
+        return nodes
+    fill(fields[1],amount)
+    nodes = snapshot('sum')
+    nodes = action(nodes,'Категория','select-category')
+    nodes = action(nodes,category,'choose-category')
+    return action(nodes, 'Сохранить', 'save-'+title)
+
+
 def forms(nodes):
-    nodes = wallet(nodes)
-    nodes = restart()
-    for title in ['Расходы', 'Доходы', 'Перевод']:
-        if not home(nodes):
-            nodes = restart()
-        nodes = action(nodes, title, 'new-'+title, True)
-        if title == 'Расходы':
-            nodes = action(nodes, 'Сохранить|Добавить', 'empty-expense')
-            nodes = action(nodes, 'ОК|OK|Понятно', 'error-dismiss')
-            nodes = action(nodes, 'Категория:?|Выберите категорию|Выбрать категорию', 'category-select')
-        if not home(nodes):
-            nodes = back('back-'+title)
+    wallet(nodes)
+    nodes = record(restart(),'Расходы','125.50','Другое')
+    nodes = record(nodes,'Доходы','800','Зарплата|Другое|Подарки')
+    nodes = action(restart(),'Перевод','new-transfer',True)
+    keyboard()
+    nodes = snapshot('transfer-ready')
+    nodes = action(nodes,'Сохранить','empty-transfer')
+    action(restart(),'Денежные перемещения','journal')
 
 
 def reports(nodes):
     nodes = action(nodes,'Отчеты|Отчёты','list')
     names = [n['label'] for n in nodes if n['tap'] and n['label']]
+    assert len(names)==11, names
     for i, name in enumerate(names[:11]):
         if not find(nodes, 'Настраиваемый отчет'):
             nodes = action(restart(), 'Отчеты|Отчёты', 'list-retry')
