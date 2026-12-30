@@ -308,4 +308,36 @@ class JournalScreenTest {
         click("Шнур")
         awaitText("Длина · 2,5 м")
     }
+    @Test fun warehouseReportReturnsToSelectedMethodAndRoll() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","film",1,"Полотно","295","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Ангар"))
+            dao.receive("opening","v","s",day,"Партия",START_STOCK,listOf(Intake("10",180000)))
+        }
+        fun tap(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Склад")
+        tap("Оценка · По экземпляру")
+        tap("FIFO")
+        tap("Рассчитать")
+        val item="Полотно · Ангар · 1800,00 ₽"
+        tap(item)
+        tap("Движения · 1")
+        ui.onNodeWithText("0 → 10 кг",substring=true).assertExists()
+        tap("Назад")
+        ui.onNodeWithText("Расшифровка · 1800,00 ₽").assertExists()
+        tap("Назад")
+        ui.onNodeWithText("Оценка · FIFO").assertExists()
+        ui.onNodeWithText("Раздел · Склад").assertExists()
+        ui.onNodeWithText(item).assertExists()
+    }
 }

@@ -1,0 +1,35 @@
+package io.finstock.pilot
+
+import java.time.LocalDate
+
+data class DepositView(val planned:Long,val confirmed:Long,val remaining:Long,val balance:Long,val atEnd:Long)
+
+// An interim date truncates the rate spans, not the original signed agreement.
+// Later posted movements must not change what was known at this point in time.
+fun Contract.until(day:String):Contract {
+    require(type in listOf(DEPOSIT,SAVINGS) && day in start..end)
+    val limit=LocalDate.parse(day)
+    return copy(end=day,terms=rates().filter {it.start<=limit}.joinToString("\n") {r->
+        dateLabel(r.start.toString())+" "+dateLabel(minOf(r.end,limit).toString())+" "+r.percent
+    })
+}
+fun Contract.depositView(book:Ledger,day:String):DepositView {
+    val truncated=until(day)
+    val snapshot=book.copy(rows=book.rows.filter {it.revision.day<=day})
+    val interim=truncated.projection(snapshot)
+    val full=projection(snapshot)
+    fun sum(rows:List<ModelPeriod>,amount:(ModelPeriod)->Long)=rows.fold(0L) {a,p->Math.addExact(a,amount(p))}
+    val credited=sum(full) {it.actual ?: 0L}
+    val unpaid=sum(full) {if(it.actual==null) it.expected else 0L}
+    val balance=snapshot.balances.getValue(wallet)
+    return DepositView(sum(interim) {it.expected},credited,unpaid,balance,
+        if(capitalise) Math.addExact(balance,unpaid) else balance)
+}
+
+// The owner enters the bank's actual early termination terms. A replacement
+// must preserve every settled period. Existing credits are never posted twice.
+fun Contract.termination(day:String,finalTerms:String,note:String):Contract {
+    require(day<end && day>=start && day<=LocalDate.now().toString())
+    require(type in listOf(DEPOSIT,SAVINGS) && note.isNotBlank() && finalTerms.isNotBlank())
+    return copy(version=Math.incrementExact(version),end=day,terms=finalTerms.trim(),comment=note.trim())
+}

@@ -176,6 +176,9 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                                 } else TextButton({pay=PayForm(p.date,p.expected)}) {Text("Сверить")}
                             }
                         }
+                        if(connected!=null) DepositPanel(c,book,account,connected,busy) {row,value->
+                            run {dao.terminateDeposit(row,value)}
+                        }
                         if(connected!=null && balance>0) TextButton({
                             transfer(Draft(kind=2,wallet=wallet,target=c.other,amount=display(balance),title="Возврат вклада",business=account.business))
                         }) {Text("Перевести весь остаток")}

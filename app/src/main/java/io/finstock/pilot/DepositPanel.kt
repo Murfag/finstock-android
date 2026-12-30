@@ -1,0 +1,80 @@
+package io.finstock.pilot
+
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+@Composable
+fun DepositPanel(c:Contract,book:Ledger,account:Wallet,target:Wallet,busy:Boolean,finish:(Contract,Long)->Unit) {
+    val now=LocalDate.now().toString()
+    val today=now.coerceIn(c.start,c.end)
+    var asOf by remember(c) {mutableStateOf(dateLabel(today))}
+    Field(asOf,"Прогноз на дату") {asOf=it}
+    val forecast by produceState<Pair<String,DepositView?>?>(null,c,book,asOf) {
+        val requested=asOf
+        value=requested to withContext(Dispatchers.Default) {
+            runCatching {c.depositView(book,parseDate(requested))}.getOrNull()
+        }
+    }
+    val result=forecast?.takeIf {it.first==asOf}
+    val f=result?.second
+    if(result==null) LinearProgressIndicator()
+    else if(f==null) Text("Проверьте дату в пределах договора и интервалы ставок.")
+    else {
+        Text("Остаток на дату · "+display(f.balance)+" "+account.currency)
+        Text("Начислено по плану к этой дате · "+display(f.planned))
+        Text("Получено к этой дате · "+display(f.confirmed))
+        Text("Ожидается до конца срока · "+display(f.remaining))
+        Text("На вкладе к концу срока · "+display(f.atEnd)+" "+account.currency)
+        Text(if(c.capitalise) "С учётом капитализации, без последующих пополнений и снятий." else
+            "При неизменном остатке. Проценты зачисляются отдельно на счёт "+target.name+".")
+    }
+    if(now>=c.start && c.start<c.end) EarlyForm(c,book,account,target,busy,finish)
+}
+
+@Composable
+private fun EarlyForm(c:Contract,book:Ledger,account:Wallet,target:Wallet,busy:Boolean,finish:(Contract,Long)->Unit) {
+    var open by remember(c) {mutableStateOf(false)}
+    OutlinedButton({open=!open},enabled=!busy) {Text(if(open) "Свернуть досрочное закрытие" else "Закрыть досрочно по выписке")}
+    if(!open) return
+    var date by remember {mutableStateOf("")}
+    var terms by remember {mutableStateOf("")}
+    var actual by remember {mutableStateOf("")}
+    var note by remember {mutableStateOf("")}
+    var confirmation by remember {mutableStateOf<Pair<Contract,Long>?>(null)}
+    var error by remember {mutableStateOf(false)}
+    Text("Укажите фактические условия от открытия до дня расторжения включительно. Сначала сверьте прежние выплаты. При удержаниях внесите их отдельно до закрытия.")
+    Field(date,"Дата расторжения") {date=it}
+    OutlinedTextField(terms,{terms=it.take(32000)},Modifier.fillMaxWidth(),minLines=2,
+        label={Text("Новые интервалы и ставки")},placeholder={Text("01.01.2026 15.01.2026 0,1")})
+    Field(actual,"Последняя выплата процентов по выписке") {actual=it}
+    Field(note,"Основание пересчёта") {note=it}
+    if(error) Text("Проверьте дату, ставки, остаток, пояснение и предыдущие выплаты.",color=MaterialTheme.colorScheme.error)
+    Button({
+        confirmation=runCatching {
+            val revised=c.termination(parseDate(date),terms,note)
+            val amount=if(actual.matches(Regex("0([,.]0{1,2})?"))) 0L else minor(actual)
+            revised.validate(book)
+            val periods=revised.projection(book)
+            require(periods.dropLast(1).all {it.actual!=null || it.expected==0L})
+            require(periods.last().actual==null && (amount>0 || periods.last().expected==0L))
+            require(book.balances.getValue(c.wallet)>0)
+            Math.addExact(book.balances.getValue(c.wallet),amount)
+            revised to amount
+        }.getOrNull()
+        error=confirmation==null
+    },enabled=!busy) {Text("Сверить возврат")}
+    confirmation?.let { (row,amount)->
+        AlertDialog(onDismissRequest={confirmation=null},title={Text("Подтвердить расторжение?")},
+            text={Text("План последней выплаты "+display(row.projection(book).last().expected)+
+                ", по выписке "+display(amount)+". На счёт "+target.name+" поступит всего "+
+                display(Math.addExact(book.balances.getValue(c.wallet),amount))+" "+account.currency+
+                ". Счёт будет в архиве. Прежние условия останутся в истории.")},
+            confirmButton={TextButton({confirmation=null;finish(row,amount)},enabled=!busy) {Text("Подтвердить закрытие")}},
+            dismissButton={TextButton({confirmation=null}) {Text("Назад")}})
+    }
+}

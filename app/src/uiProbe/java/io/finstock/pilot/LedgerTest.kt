@@ -340,4 +340,44 @@ class LedgerTest {
             check(!dao.ledger().wallets.last().archived && dao.ledger().balances["s"]==3650000L)
         }
     }
+    @Test fun depositAsOfAndConfirmedEarlyTermination()=runBlocking {
+        open("early").use {db->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0],Wallet("s","Депозит","RUB",3650000,"2026-01-01"))
+            val c=Contract("s",1,DEPOSIT,"card","2026-01-01","2026-01-31","01.01.2026 31.01.2026 10",calendar=365,capitalise=true)
+            dao.saveContract(c)
+            val day="2026-01-03"
+            val later=Draft(kind=2,wallet="card",target="s",day="2026-01-05",amount="500")
+            dao.commit(later)
+            val before=dao.ledger()
+            check(c.depositView(before,day)==DepositView(3000,0,31000,3650000,3681000))
+            check(runCatching {c.termination(day,"01.01.2026 03.01.2026 1","")}.isFailure)
+            val revised=c.termination(day,"01.01.2026 03.01.2026 1","Перерасчёт по выписке")
+            check(runCatching {dao.terminateDeposit(revised,275)}.isFailure)
+            check(dao.ledger()==before)
+            dao.commit(before.live.single().edit(),true)
+            check(runCatching {dao.terminateDeposit(revised,0)}.isFailure)
+            dao.terminateDeposit(revised,275)
+            val after=dao.ledger()
+            check(after.wallets.last().archived && after.balances==mapOf("s" to 0L,"card" to 4650275L))
+            check(after.contracts==listOf(revised,c))
+            check(after.settlements.single {it.period==day}.forecast==300L)
+            check(totals(after.wallets,after.live)["RUB"]==CashSummary(275,0))
+            check(runCatching {dao.terminateDeposit(revised,275)}.isFailure)
+            check(dao.ledger()==after)
+        }
+    }
+
+    @Test fun zeroInterestTerminationDoesNotFabricateIncome()=runBlocking {
+        open("early-zero").use {db->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0],Wallet("s","Депозит","RUB",500000,"2026-01-01"))
+            val c=Contract("s",1,DEPOSIT,"card","2026-01-01","2026-01-31","01.01.2026 31.01.2026 10")
+            dao.saveContract(c)
+            dao.terminateDeposit(c.termination("2026-01-04","01.01.2026 04.01.2026 0","Без процентов"),0)
+            val after=dao.ledger()
+            check(after.live.single().revision.kind==2 && after.balances["card"]==1500000L)
+            check(after.settlements.single().period=="CLOSE" && after.wallets.last().archived)
+        }
+    }
 }

@@ -203,6 +203,22 @@ abstract class Journal {
         writeSettlement(Settlement(wallet,period,expected,payment.document,value,day,reason,version))
     }
     @Transaction
+    open suspend fun terminateDeposit(revised:Contract,actual:Long) {
+        val book=ledger()
+        val wallet=revised.wallet
+        val old=book.contracts.first {it.wallet==wallet}
+        val day=revised.end
+        require(actual>=0 && revised==old.termination(day,revised.terms,revised.comment))
+        require(book.payment(wallet,day)==null && book.payment(wallet,"CLOSE")==null && book.draft==null)
+        require(book.settlements.filter {it.wallet==wallet}.none {book.payment(wallet,it.period)?.revision?.day?.let {d->d>day}==true})
+        saveContract(revised)
+        val final=revised.projection(book).last()
+        require(final.date==day && (actual>0 || final.expected==0L))
+        if(actual>0) settle(wallet,revised.version,day,day,actual,0,revised.comment)
+        closeDeposit(wallet,revised.version,day)
+    }
+
+    @Transaction
     open suspend fun closeDeposit(wallet:String,version:Int,day:String) {
         val book=ledger()
         val agreement=book.contracts.first { it.wallet==wallet }

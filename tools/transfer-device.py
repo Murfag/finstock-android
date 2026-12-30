@@ -46,6 +46,42 @@ def notice_test():
     print("PASS API 36: scheduled private notification, PIN and destination deal")
 
 
+def reboot_test():
+    # Run only on the already validated, ephemeral, offline API 36 runner.
+    if (os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("GITHUB_ACTIONS") != "true"
+            or adb("shell", "getprop", "ro.kernel.qemu") != "1"
+            or adb("shell", "getprop", "ro.build.version.sdk") != "36"):
+        raise RuntimeError("Requires hosted API 36 emulator")
+    action = "io.finstock.pilot.DUE"
+    if action not in adb("shell", "dumpsys", "alarm"):
+        raise RuntimeError("Future reminder not registered before reboot")
+    adb("shell", "pm", "revoke", package, "android.permission.POST_NOTIFICATIONS")
+    boot_id = adb("shell", "cat", "/proc/sys/kernel/random/boot_id")
+    adb("reboot")
+    time.sleep(5)
+    limit = time.monotonic() + 180
+    while time.monotonic() < limit:
+        try:
+            adb("wait-for-device", timeout=12)
+            if (adb("shell", "getprop", "sys.boot_completed") == "1"
+                    and adb("shell", "cat", "/proc/sys/kernel/random/boot_id") != boot_id):
+                adb("shell", "input", "keyevent", "82")
+                if action in adb("shell", "dumpsys", "alarm"):
+                    break
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            pass
+        time.sleep(3)
+    else:
+        raise RuntimeError("Reminder was not registered after a new boot")
+    if adb("shell", "settings", "get", "global", "airplane_mode_on") != "1":
+        raise RuntimeError("Offline state changed on reboot")
+    runner = package + ".test/" + package + ".TransferInstrumentation"
+    result = adb("shell", "am", "instrument", "-w", "-e", "mode", "denied", runner, timeout=70)
+    if "result=PASS-TRANSFER" not in result:
+        raise RuntimeError("Reminder journal or permission incorrect after reboot")
+    print("PASS API 36: new boot, rescheduled alarm and in-app reminders with notifications disabled")
+
+
 def main():
     if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or adb("shell", "getprop", "ro.kernel.qemu") != "1":
         raise RuntimeError("Only disposable CI emulators")
@@ -148,6 +184,7 @@ def main():
         ui.text("Пример")
         print("PASS API 36: wrong key, truncation, recovery, replay, conflict, reopen and balances")
         notice_test()
+        reboot_test()
 
 
 if __name__ == "__main__":

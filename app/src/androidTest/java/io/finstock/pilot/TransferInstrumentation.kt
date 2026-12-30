@@ -13,7 +13,9 @@ import java.io.File
 class TransferInstrumentation : Instrumentation() {
     private var stageCrash = false
     private var noticeTest = false
+    private var denied = false
     override fun onCreate(arguments: Bundle?) {
+        denied = arguments?.getString("mode") == "denied"
         noticeTest = arguments?.getString("mode") == "notice"
         stageCrash = arguments?.getString("mode") == "interrupt"
         super.onCreate(arguments)
@@ -36,6 +38,16 @@ class TransferInstrumentation : Instrumentation() {
                 Entry("exchange", "2026-12-30", "Карта → Наличные", -83000, 1000, 2)
             )
             runBlocking {
+                if(denied) {
+                    check(Build.VERSION.SDK_INT==36 && dao.snapshot()==example)
+                    check(ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_DENIED)
+                    val rows=db.salesDao().notices().filterNot {it.closed}
+                    check(rows.single {it.deal=="qa-next"}.epoch()>System.currentTimeMillis())
+                    check(rows.single {it.deal=="qa-due"}.epoch()<System.currentTimeMillis())
+                    check(ctx.getSystemService(android.app.NotificationManager::class.java).activeNotifications.isEmpty())
+                    check(db.salesState().data.deals.map {it.id}.toSet()==setOf("qa-next","qa-due"))
+                    return@runBlocking
+                }
                 if(noticeTest) {
                     check(Build.VERSION.SDK_INT==36 && dao.snapshot()==example && db.salesDao().deals().isEmpty())
                     val service=Sales(db)
@@ -59,6 +71,11 @@ class TransferInstrumentation : Instrumentation() {
                     check(posted.contentIntent?.creatorPackage==ctx.packageName && posted.contentIntent.isImmutable)
                     check(posted.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString()==
                         "Откройте приложение, чтобы проверить напоминание")
+                    service.create(Deal("qa-next","qa-client",day,service="После перезапуска"),
+                        listOf(Sold("qa-next","work","1","1200","услуга")))
+                    val later=DueNotice("qa-next",java.time.LocalDateTime.now().plusDays(1).toString(),"После перезапуска")
+                    service.setNotice(later)
+                    schedule(ctx,later)
                     check(dao.snapshot()==example)
                     return@runBlocking
                 }
