@@ -36,7 +36,7 @@ fun ServiceForm(s:SalesState,client:String,done:(Deal,List<Sold>)->Unit) {
 }
 
 @Composable
-fun DeliveryForm(s:SalesState,d:Deal,picks:List<PickedUnit>,done:(Handover,Map<String,String>,Boolean)->Unit) {
+internal fun DeliveryForm(s:SalesState,d:Deal,picks:List<PickedUnit>,done:(Handover,Map<String,String>,Boolean)->Unit) {
     val service=d.service.isNotBlank()
     val choices=remember(s,d,picks) {s.reviewSelection(d.id,picks)}
     fun at(place:Place?)=choices.filter {it.place==place?.id}.associate {it.id to it.amount}

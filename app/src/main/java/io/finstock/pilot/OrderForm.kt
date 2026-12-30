@@ -25,7 +25,7 @@ internal fun SalesState.reviewSelection(deal:String,chosen:List<PickedUnit>):Lis
 }
 
 @Composable
-fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolean,save:(CustomerOrder?,Deal?,List<Sold>,List<PickedUnit>)->Unit) {
+internal fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolean,save:(CustomerOrder?,Deal?,List<Sold>,List<PickedUnit>)->Unit) {
     val id=remember {uid()}
     val template=s.data.ordered.filter {it.orderId==orderId && s.outstanding(it).signum()>0}
     val items=s.stock.catalog.variants.filter {v-> !v.archived && s.stock.catalog.typeOf(v).role!="Услуга" &&
@@ -37,11 +37,12 @@ fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolean,save:(C
     var search by remember {mutableStateOf("")}
     var v by remember {mutableStateOf(items.first())}
     val type=s.stock.catalog.typeOf(v)
+    val mustPick=!ordering && type.individual && !type.partialSale
     val existing=template.find {it.variant==v.id}
     val at=runCatching {parseDate(day)}.getOrDefault("")
     val previous=s.personal(client,v.id,type.unit,at)
     var price by remember(v,previous) {mutableStateOf(existing?.price ?: previous?.amount ?: v.price.takeIf {v.priceUnit==type.unit}.orEmpty())}
-    var qty by remember(v) {mutableStateOf(existing?.let {s.outstanding(it).label()}.orEmpty())}
+    var qty by remember(v) {mutableStateOf(if(mustPick) "" else existing?.let {s.outstanding(it).label()}.orEmpty())}
     var picked by remember(v) {mutableStateOf(emptyList<PickedUnit>())}
     var assigned by remember {mutableStateOf(emptyList<PickedUnit>())}
     var lines by remember {mutableStateOf(emptyList<Sold>())}
@@ -66,13 +67,23 @@ fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolean,save:(C
     if(existing!=null) Text("Осталось распределить "+s.outstanding(existing).label()+" "+type.unit)
     else if(previous!=null) Text("Последняя цена "+previous.amount+" ₽ от "+dateLabel(previous.day))
     if(type.individual && !type.partialSale) {
-        val options=remember(s,v) {s.stock.active().filter {it.item.variant==v.id}}
+        var orderBy by remember(v) {mutableStateOf("По поступлению")}
+        val options=remember(s,v,orderBy) {
+            val all=s.stock.active().filter {it.item.variant==v.id}
+            when(orderBy) {
+                "Сначала меньше" -> all.sortedBy {it.quantity}
+                "Сначала больше" -> all.sortedByDescending {it.quantity}
+                else -> all.sortedBy {it.events.first().day}
+            }
+        }
+        if(mustPick && options.isEmpty()) Text("Нет доступных экземпляров. Оформите заказ или зарегистрируйте поступление.")
         var show by remember(v) {mutableStateOf(false)}
         var limit by remember(v) {mutableIntStateOf(20)}
         if(options.isNotEmpty()) OutlinedButton({show=!show}) {
             Text(if(show) "Свернуть список" else "Выбрать экземпляры · "+options.size)
         }
         if(show) {
+            Choice("Сортировка",orderBy,listOf("По поступлению","Сначала меньше","Сначала больше"),{it}) {orderBy=it}
             for(x in options.take(limit)) key(x.item.id) {
                 val item=x.pick()
                 val place=s.stock.places.first {it.id==item.place}
@@ -93,10 +104,12 @@ fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolean,save:(C
             if(picked.map {it.place}.distinct().size>1) Text("Оформите отдельную отгрузку с каждого склада.")
         }
     }
-    Field(qty,"Количество, "+type.unit) {qty=it;picked=emptyList()}
+    if(!mustPick) Field(qty,"Количество, "+type.unit) {qty=it;picked=emptyList()}
+    else if(picked.isEmpty()) Text("Для продажи выберите целые экземпляры")
     Field(price,"Цена за "+type.unit+", ₽") {price=it}
     OutlinedButton({
         try {
+            require(!mustPick || (picked.isNotEmpty() && picked.quantity()==qty))
             val part=Sold(id,v.id,qty,price,type.unit)
             require(s.stock.catalog.units.first {it.symbol==type.unit}.read(qty).signum()>0 && part.total()>0)
             require(existing==null || s.outstanding(existing)>=number(qty))
@@ -104,7 +117,7 @@ fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolean,save:(C
             lines=lines.filterNot {it.variant==v.id}+part
             error=false
         } catch(_:Exception){error=true}
-    }) {Text(if(lines.any {it.variant==v.id}) "Заменить строку" else "Добавить строку")}
+    },enabled=!mustPick || picked.isNotEmpty()) {Text(if(lines.any {it.variant==v.id}) "Заменить строку" else "Добавить строку")}
     Text("Указано строк "+lines.size+" · "+display(lines.sumOf {it.total()})+" ₽")
     if(!ordering) {
         ToggleLabel("Клиент платит перевозчику напрямую",clientPays) {clientPays=it}

@@ -359,6 +359,8 @@ class JournalScreenTest {
         tap("Магазин · Город")
         tap("Прямая продажа")
         tap("Выбрать экземпляры · 3")
+        ui.onNodeWithText("Добавить строку").assertIsNotEnabled()
+        ui.onNodeWithText("Количество, кг").assertDoesNotExist()
         tap("Ангар · 5 кг · "+ids[0].take(6))
         tap("Ангар · 4,7 кг · "+ids[2].take(6))
         ui.onNodeWithText("Выбрано 2 экз. · 9,7 кг · 2861,50 ₽").assertExists()
