@@ -4,7 +4,7 @@
 
 Выбрана собственная модульная основа на Kotlin, Jetpack Compose и Room. [Обоснование решения](docs/M00/Decision.md) включает сравнение с My Expenses, Money Manager Ex и Inventra. Полный состав продукта остаётся в плане 1.1.
 
-[Пример отчёта Excel](docs/M15/FinStock-example-0.15.48.xlsx) · [Протокол автотестов](docs/M15/Verification.md) · [Сверка перед вводом](docs/M15/Owner-checks.md)
+[Пример отчёта Excel](docs/M15/FinStock-example-0.15.48.xlsx) · [Проверка переноса строк PDF](docs/M15/FinStock-layout-0.15.51.pdf) · [Протокол автотестов](docs/M15/Verification.md) · [Сверка перед вводом](docs/M15/Owner-checks.md)
 
 ## С чего начать
 
