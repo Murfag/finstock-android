@@ -1,0 +1,10 @@
+// Use only the isolated desktop project. No additional libraries in the APK.
+gradle.afterProject { p ->
+    if (p.name != 'finstock-poi-interop') return
+    p.sourceSets.main.java.srcDir(p.file('../../docs/M13/desktop'))
+    p.tasks.register('compareExports', JavaExec) {
+        classpath = p.sourceSets.main.runtimeClasspath
+        mainClass = 'CompareExports'
+        args System.getenv("FINSTOCK_TEST_XLSX") ?: ""
+    }
+}
