@@ -6,9 +6,9 @@
 
 [Пример отчёта Excel](docs/M15/FinStock-example-0.15.48.xlsx) · [Проверка переноса строк PDF](docs/M15/FinStock-layout-0.15.51.pdf) · [Протокол автотестов](docs/M15/Verification.md) · [Сверка перед вводом](docs/M15/Owner-checks.md)
 
-В [контрольной книге](docs/M00/FinStock-M00-progress.xlsx) технически выполнено 77 из 98 задач. Ещё [21 задача в работе](docs/M15/README.md#статус-01556), включая испытания с владельцем. Все 58 требований и 17 сценариев ещё требуют окончательной приёмки.
+В [контрольной книге](docs/M00/FinStock-M00-progress.xlsx) технически выполнено 77 из 98 задач. Ещё [21 задача в работе](docs/M15/README.md#статус-01558), включая испытания с владельцем. Все 58 требований и 17 сценариев ещё требуют окончательной приёмки.
 
-[Предыдущий тестовый APK 0.15.56 в архиве](https://github.com/Murfag/finstock-android/actions/runs/52744326553/artifacts/18236899117) · [Прогон на Android 14 и 16](https://github.com/Murfag/finstock-android/actions/runs/52744326553). Архив доступен семь дней. До установки проверьте подпись по протоколу M15.
+[Тестовый APK 0.15.58 в архиве](https://github.com/Murfag/finstock-android/actions/runs/52749122210/artifacts/18240471351) · [Прогон на Android 14 и 16](https://github.com/Murfag/finstock-android/actions/runs/52749122210). Архив доступен семь дней. До установки проверьте подпись по протоколу M15.
 
 ## С чего начать
 
