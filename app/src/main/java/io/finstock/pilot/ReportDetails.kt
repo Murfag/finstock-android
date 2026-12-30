@@ -13,13 +13,14 @@ fun Analytics.lotRows(row:Figure):List<OnHand> {
     return sales.stock.on(row.day).filter {it.item.variant==variant && it.item.place==place && it.quantity.signum()>0}
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun <T> ReportPage(rows:List<T>,content:@Composable (T)->Unit) {
     var offset by rememberSaveable {mutableIntStateOf(0)}
     val start=offset.takeIf {it in rows.indices} ?: 0
     val end=minOf(start+30,rows.size)
     if(rows.isEmpty()) Text("Нет строк")
-    if(rows.size>30) Row {
+    if(rows.size>30) FlowRow {
         TextButton({offset=start-30},enabled=start>0) {Text("Ранее")}
         TextButton({},enabled=false) {Text("${start+1}–$end из ${rows.size}")}
         TextButton({offset=end},enabled=end<rows.size) {Text("Далее")}

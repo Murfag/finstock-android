@@ -204,14 +204,17 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     }
                     HorizontalDivider()
                     Choice("Группировка",group,listOf("Категория","Кошелёк","Месяц","День","Метка"),{it}) {group=it}
-                    val lines=remember(wallets) {wallets.flatMap {it.entries}.sortedByDescending {it.figure.day}}
-                    val sections=listOf("Расходы","Поступления","Свои переводы · отправлено","Свои переводы · получено")
-                    for((kind,section) in sections.withIndex()) {
-                        Text(section,style=MaterialTheme.typography.titleMedium)
-                        val mapped=lines.filter {it.kind==kind}.flatMap {p->
-                            p.groupByName(group).map {it to p.figure}
+                    key(range,group) {
+                        val grouped by produceState<CashGroups?>(null,wallets) {
+                            value=withContext(Dispatchers.Default) {groupCash(wallets,group)}
                         }
-                        for((k,g) in mapped.groupBy {it.first}) metric(k,g.map {it.second})
+                        val sections=listOf("Расходы","Поступления","Свои переводы · отправлено","Свои переводы · получено")
+                        val result=grouped
+                        if(result==null) LinearProgressIndicator()
+                        else for((kind,section) in sections.withIndex()) key(kind) {
+                            Text(section,style=MaterialTheme.typography.titleMedium)
+                            ReportPage(result[kind].orEmpty()) {entry->metric(entry.first,entry.second)}
+                        }
                     }
                 }
                 "Склад"-> {

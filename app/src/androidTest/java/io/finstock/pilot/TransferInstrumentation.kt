@@ -11,10 +11,12 @@ import java.io.File
 
 /** Only in the test APK. Never open or clear a user's existing journal. */
 class TransferInstrumentation : Instrumentation() {
+    private var volume=false
     private var stageCrash = false
     private var noticeTest = false
     private var denied = false
     override fun onCreate(arguments: Bundle?) {
+        volume=arguments?.getString("mode")=="volume"
         denied = arguments?.getString("mode") == "denied"
         noticeTest = arguments?.getString("mode") == "notice"
         stageCrash = arguments?.getString("mode") == "interrupt"
@@ -38,6 +40,10 @@ class TransferInstrumentation : Instrumentation() {
                 Entry("exchange", "2026-12-30", "Карта → Наличные", -83000, 1000, 2)
             )
             runBlocking {
+                if(volume) {
+                    result.putString("volume",volumeProbe(ctx))
+                    return@runBlocking
+                }
                 if(denied) {
                     result.putString("phase","journal")
                     check(Build.VERSION.SDK_INT==36 && dao.snapshot()==example)

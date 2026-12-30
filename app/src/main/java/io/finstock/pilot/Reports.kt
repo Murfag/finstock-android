@@ -382,3 +382,15 @@ internal fun Ledger.walletPeriods(range:ClosedRange<String>,lines:List<CashLine>
         WalletPeriod(w,range.endInclusive,before.getValue(w.id),after.getValue(w.id),byId[w.id].orEmpty())
     }
 }
+
+// Keep only the groups of the current selection. The same document can be
+// visible under two distinct tags but contributes once to the account total.
+internal typealias CashGroups=Map<Int,List<Pair<String,List<Figure>>>>
+internal fun groupCash(wallets:List<WalletPeriod>,group:String):CashGroups {
+    val result=mutableMapOf<Int,MutableMap<String,MutableList<Figure>>>()
+    for(line in wallets.flatMap {it.entries}.sortedByDescending {it.figure.day}) {
+        val section=result.getOrPut(line.kind) {linkedMapOf()}
+        for(key in line.groupByName(group).distinct()) section.getOrPut(key) {mutableListOf()}.add(line.figure)
+    }
+    return result.mapValues {it.value.toList()}
+}

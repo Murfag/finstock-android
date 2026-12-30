@@ -13,6 +13,12 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class ReportDbTest {
+    @Test fun journalAcrossSixHundredDays()=kotlinx.coroutines.runBlocking {
+        val timing=volumeProbe(org.robolectric.RuntimeEnvironment.getApplication())
+        check(timing.split(",").size==5)
+        println("Synthetic report ms "+timing)
+    }
+
     @Test fun historicalWalletBalancesUseTheCorrectDateAndFilterClients()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {
