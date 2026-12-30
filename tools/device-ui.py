@@ -69,25 +69,30 @@ def credentials(first):
     tap(text("Сохранить PIN" if first else "Войти"))
 
 
+def wait_for_home():
+    """Only on the dedicated emulator, before the first activity launch."""
+    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    adb("shell", "wm", "dismiss-keyguard")
+    # The home screen can regain focus after BOOT_COMPLETED.
+    settled = 0
+    for _ in range(45):
+        focus = [line for line in adb("shell", "dumpsys", "window").splitlines()
+                 if "mCurrentFocus" in line]
+        if any("launcher" in line.lower() for line in focus):
+            settled += 1
+            if settled == 3:
+                return
+        elif any("null" not in line for line in focus):
+            raise RuntimeError("Unexpected window before baseline launch")
+        else:
+            settled = 0
+        time.sleep(1)
+    raise RuntimeError("Cold emulator never settled on its home screen")
+
+
 def start(first_install=False):
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     adb("shell", "wm", "dismiss-keyguard")
-    if first_install and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
-        # BOOT_COMPLETED can precede the first launcher's final focus change.
-        # Observe three consecutive samples before launching the old schema APK.
-        settled = 0
-        for _ in range(45):
-            focus = [line for line in adb("shell", "dumpsys", "window").splitlines()
-                     if "mCurrentFocus" in line]
-            if any("launcher" in line.lower() for line in focus):
-                settled += 1
-                if settled == 3:
-                    break
-            else:
-                settled = 0
-            time.sleep(1)
-        else:
-            raise RuntimeError("Cold emulator never settled on its home screen")
     for attempt in range(4):
         retry_flags = ["--activity-clear-top", "--activity-single-top"] if first_install and attempt >= 2 else []
         result = adb("shell", "am", "start", "-W", *retry_flags, "-a", "android.intent.action.MAIN",
@@ -229,6 +234,8 @@ def main():
     flags = [] if trial else ["-t"]
     adb("install", *flags, apk)
     try:
+        if os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
+            wait_for_home()
         start(first_install=True)
         credentials(True)
         tap(text("Пример M00"))

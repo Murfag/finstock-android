@@ -43,3 +43,19 @@ class LaunchTest(unittest.TestCase):
     def test_slow_boot_waits_for_the_activity_before_restarting(self):
         self.assertEqual(self.simulate(["launcher"]*4 + [ui.PACKAGE], first=True), 1)
         self.assertEqual(self.simulate(["launcher", "permissioncontroller"], "dialog", first=True), 1)
+
+    def test_wait_for_home_is_separate_from_activity_start(self):
+        with patch.object(ui, "adb") as adb, patch.object(ui.time, "sleep") as sleep:
+            adb.side_effect = ["", ""] + ["mCurrentFocus=" + w for w in
+                                          ("Launcher", "null", "launcher", "launcher", "Launcher")]
+            ui.wait_for_home()
+            self.assertEqual(sleep.call_count, 4)
+            self.assertFalse(any(call.args[1] == "am" for call in adb.call_args_list))
+
+    def test_home_timeout_and_system_dialog_are_not_bypassed(self):
+        with patch.object(ui, "adb", return_value="mCurrentFocus=null"), patch.object(ui.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "never settled"):
+                ui.wait_for_home()
+        with patch.object(ui, "adb", return_value="mCurrentFocus=permissioncontroller"):
+            with self.assertRaisesRegex(RuntimeError, "Unexpected window"):
+                ui.wait_for_home()
