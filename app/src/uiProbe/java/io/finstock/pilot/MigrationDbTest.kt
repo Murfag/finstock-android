@@ -776,6 +776,51 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+    @Test fun filmPropertiesSurvivePreviewCorrectionAndRepeat()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val raw="""ПНД ПОЛУПРОЗРАЧНАЯ вторичка полурукав
+14см45мк 300р/кг 4кг;4кг
+ПВД Непрозрачный белый рукав 14см45мк 300р/кг 5кг
+ПВД полотно первичное зелёное прозрачное 14см45мк 300р/кг 6кг
+ПВД прозрачная / непрозрачная
+14см45мк 300р/кг 7кг"""
+            val trial=db.migrate(context,raw,false,opts)
+            check(trial.counts.keys==setOf(2,3,4))
+            val disputed=trial.archive.single {it.line==6}
+            check(disputed.type==REVIEW && "Непрозрачная" in disputed.note)
+            val edit=opts.copy(edits=mapOf(5 to "ПВД не прозрачная"))
+            val accepted=db.migrate(context,raw,false,edit)
+            check(accepted.counts.keys==setOf(2,3,4,6))
+            check(accepted.archive.single {it.line==5}.raw==raw.lines()[4])
+            check(db.exportAll()==before)
+            db.replace(accepted.trial)
+            val catalog=db.catalogDao().catalog()
+            check(catalog.variants.size==4)
+            fun fields(prefix:String)=catalog.values.getValue(catalog.variants.single {it.name.startsWith(prefix)}.id)
+            val half=fields("ПНД")
+            check(half["clarity"]=="Полупрозрачная" && half["shape"]=="Полурукав" && half["grade"]=="Вторичное")
+            val white=fields("ПВД Непрозрачный")
+            check(white["clarity"]=="Непрозрачная" && white["shape"]=="Рукав" && white["colour"]=="Белая")
+            val green=fields("ПВД полотно")
+            check(green["colour"]=="Зелёная" && green["grade"]=="Первичное" && green["shape"]=="Полотно")
+            check(green["clarity"]=="Прозрачная" && fields("ПВД не ")["clarity"]=="Непрозрачная")
+            check(db.stockDao().items().size==5 && db.journal().ledger().live.isEmpty())
+            check(db.migrate(context,raw,false,edit).counts.isEmpty())
+        } finally {db.close()}
+    }
+
+    @Test fun incompatibleFilmLabelsNeverCreateStock() {
+        for(label in listOf("первичка вторичка","белая и зеленая","полурукав/рукав","полу-прозрачная непрозрачная")) {
+            val line=notebook("ПВД $label 14см45мк 300р/кг 4кг",2026).single()
+            check(line.type==REVIEW && line.rolls.isEmpty() && "Уточните характеристику" in line.issue)
+        }
+        check(filmLabel("ПНД полурукав Полу рукав").fields==mapOf("shape" to "Полурукав"))
+        check(filmLabel("ПНД Белгород").fields.isEmpty())
+    }
+
     @Test fun mixedFilmHeadingRequiresExplicitMaterialBeforeCounting()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {

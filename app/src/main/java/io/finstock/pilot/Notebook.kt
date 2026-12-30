@@ -155,6 +155,37 @@ private fun outputHistory(line:Int,source:String,t:String,day:String,product:Str
     }.getOrElse {review("Некорректная масса, длина или количество")}
 }
 
+// The stock label can name several properties at once. Match whole words
+// before interpreting prefixes, so "рукав" cannot match inside "полурукав".
+internal data class FilmLabel(val fields:Map<String,String>,val issue:String="")
+private val labelWords=Regex("""\p{L}+""")
+private val whiteFilm=Regex("бел(ый|ая|ое|ые|ого|ой|ых)?")
+private val greenFilm=Regex("зелен(ый|ая|ое|ые|ого|ой|ых)?")
+private val compoundLabel=Regex("""(?<!\p{L})(полу|не)[\s-]+(?=прозрач|рукав)""")
+internal fun filmLabel(name:String):FilmLabel {
+    val fields=mutableMapOf<String,String>()
+    val label=compoundLabel.replace(name.lowercase().replace('ё','е')) {it.groupValues[1]}
+    for(token in labelWords.findAll(label)) {
+        val word=token.value
+        val (key,value)=when {
+            word.startsWith("полупрозрач")->"clarity" to "Полупрозрачная"
+            word.startsWith("непрозрач")->"clarity" to "Непрозрачная"
+            word.startsWith("прозрач")->"clarity" to "Прозрачная"
+            whiteFilm.matches(word)->"colour" to "Белая"
+            greenFilm.matches(word)->"colour" to "Зелёная"
+            word.startsWith("первич")->"grade" to "Первичное"
+            word.startsWith("вторич")->"grade" to "Вторичное"
+            word=="полурукав"->"shape" to "Полурукав"
+            word=="рукав"->"shape" to "Рукав"
+            word=="полотно"->"shape" to "Полотно"
+            else->continue
+        }
+        val old=fields.put(key,value)
+        if(old!=null && old!=value) return FilmLabel(emptyMap(),"Уточните характеристику плёнки · $old или $value")
+    }
+    return FilmLabel(fields)
+}
+
 fun notebook(raw:String,year:Int?):List<NoteRow> {
     require(raw.length<=500000 && year?.let {it in 1900..2200}!=false)
     val result=mutableListOf<NoteRow>()
@@ -234,6 +265,11 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         val name=t.take(spec.range.first).trim().ifBlank {group}
         if(name.contains("ПНД",true) && name.contains("ПВД",true)) {
             result.add(NoteRow(pos,source,REVIEW,issue="Два материала в одной позиции. Уточните ПНД или ПВД"))
+            continue
+        }
+        val film=filmLabel(name)
+        if(film.issue.isNotEmpty()) {
+            result.add(NoteRow(pos,source,REVIEW,product=name,issue=film.issue))
             continue
         }
         val price=asking.find(t,spec.range.last+1)
