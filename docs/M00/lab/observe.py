@@ -755,6 +755,8 @@ def currency_share(nodes):
     nodes=action(nodes,'Расходы по категориям','currency-share')
     if find(nodes,'Российский рубль') and not find(nodes,r'41[.,]07%'):
         nodes=action(nodes,'Российский рубль','rub-choice')
+    expect_amount(nodes,r'41[.,]07%','RUB category share')
+    expect_amount(nodes,r'100[.,]00%','EUR category share')
     shell('input','swipe',550,1800,550,550,400)
     snapshot('currency-more')
     nodes=action(restart(),'Отчеты','pie-list')
@@ -770,7 +772,7 @@ def previous_day(nodes):
     yesterday = today - timedelta(days=1)
     nodes = tap(date,'calendar')
     if today.month != yesterday.month:
-        nodes=action(nodes,'Предыдущий месяц|Previous month','prior-month')
+        nodes=action(nodes,'Перейти к предыдущему месяцу|Предыдущий месяц|Previous month','prior-month')
     day=str(yesterday.day)
     target = find(nodes,day) or find(nodes,rf'.*\b{day}\b.*')
     if target:
@@ -784,6 +786,15 @@ def previous_day(nodes):
 def expect_amount(nodes, pattern, context):
     if not find(nodes,pattern):
         raise RuntimeError('Missing expected amount in '+context)
+
+
+def expect_utilization(nodes, number):
+    # Compose exposes the value and the percent sign as adjacent labels.
+    labels = [p['label'].replace(' ', '') for p in nodes]
+    if str(number)+'%' in labels:
+        return
+    if not any(a==str(number) and b=='%' for a,b in zip(labels,labels[1:])):
+        raise RuntimeError('Unexpected budget utilization')
 
 
 def growth(nodes):
@@ -834,19 +845,21 @@ def restore_trial(nodes):
             nodes=action(nodes,FOLDER,i+'-open-folder')
         nodes=action(nodes,r'sample[.]data',i+'-select')
         if not find(nodes,'.*sample[.]data') or not find(nodes,'Импорт'):
-            break
+            raise RuntimeError("Import path not confirmed: "+i)
         button=next((p for p in nodes if p['id']=='import_data'),None)
         if not button:
-            break
+            raise RuntimeError("Import path not confirmed: "+i)
         nodes=tap(button,i+'-read')
         if find(nodes,'.*(?:импорт|замен|перезапис|восстанов).*'):
             nodes=action(nodes,'Да|ОК|OK|Продолжить|Восстановить',i+'-confirm')
         time.sleep(2)
         snapshot(i+'-result')
         balance=action(restart(),'Кошельки',i+'-wallets')
-        action(restart(),'Денежные перемещения',i+'-journal')
-        if not find(balance,r'9\s*874[.,]50 ₽'):
-            break
+        journal=action(restart(),'Денежные перемещения',i+'-journal')
+        expect_amount(balance,r'9\s*874[.,]50 ₽',i+' wallet')
+        amounts=[p['label'] for p in journal if p['label'].endswith('₽')]
+        if len(amounts)!=1 or not find(journal,r'125[.,]50 ₽'):
+            raise RuntimeError('Expected exactly one expense after '+i+' import')
 
 
 def calculator(nodes):
@@ -889,11 +902,11 @@ def budget_form(nodes):
             action(nodes,'Сохранить','budget-save')
             record(restart(),'Расходы','600','Другое')
             progress=action(restart(),'Бюджеты','partial-limit')
-            expect_amount(progress,r'60\s*%','budget after first purchase')
+            expect_utilization(progress,60)
             expect_amount(progress,r'400[.,]00 ₽','remaining amount')
             record(restart(),'Расходы','500','Другое')
             nodes=action(restart(),'Бюджеты','over-limit')
-            expect_amount(nodes,r'110\s*%','budget after second purchase')
+            expect_utilization(nodes,110)
             expect_amount(nodes,r'-100[.,]00 ₽','overdraft')
             action(nodes,'Бюджет','budget-detail')
     if not any(r['step']=='over-limit' for r in report):
