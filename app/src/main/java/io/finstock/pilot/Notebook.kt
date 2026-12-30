@@ -214,3 +214,28 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
     require(result.isNotEmpty())
     return result
 }
+
+// Do not infer the meaning of the first mass from the size of the remainder.
+// Offer only explicit, positive choices. Preserve the source in SourceRow.raw.
+internal data class UsageChoice(val caption:String,val corrected:String)
+private val leftoverLine=Regex("""(?iu)^((?:$NUM\s*см\s*$NUM\s*мк(?:м)?\s*)?)($NUM)\s*кг\s*(\([^()]+\))\s*(?:(?:ост\.|остаток)\s*($NUM)\s*кг|($NUM)\s*кг\s*(?:остаток|ост\.))\s*$""")
+
+internal fun remainderChoices(row:SourceRow,value:String):List<UsageChoice> {
+    if(row.type!=REVIEW || row.day.isBlank() || !row.note.startsWith("Сверьте расход и остаток отдельно")) return emptyList()
+    val m=leftoverLine.matchEntire(cleanNote(value)) ?: return emptyList()
+    val (prefix,first,output,before,after)=m.destructured
+    return runCatching {
+        val quantity=number(first,4)
+        val rest=number(before.ifBlank {after},4)
+        require(quantity.signum()>0 && rest.signum()>0)
+        fun option(label:String,used:java.math.BigDecimal):UsageChoice {
+            val corrected=prefix+used.label()+" кг "+output
+            require(pastRun(corrected).kg.compareTo(used)==0)
+            return UsageChoice(label+" · расход "+used.label()+" кг",corrected)
+        }
+        buildList {
+            add(option("Сначала указан расход",quantity))
+            if(quantity>rest) add(option("Сначала указан вес до работы",quantity-rest))
+        }
+    }.getOrDefault(emptyList())
+}

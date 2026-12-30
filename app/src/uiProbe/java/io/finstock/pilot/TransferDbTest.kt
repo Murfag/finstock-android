@@ -13,6 +13,26 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TransferDbTest {
+    @Test fun readableReportKeepsFormulasAsTextAndRawWorkbookUnstyled() {
+        val row=listOf("2026-03-01","=4+5","-15.32","011")
+        val data=Snapshot(listOf(TableData("Проверка",listOf("Дата","Статья","Сумма, ₽","Документ"),listOf(row))))
+        fun parts(report:Boolean)=java.util.zip.ZipInputStream(Exchange.write(data,report).inputStream()).use {zip->
+            buildMap<String,String> {
+                while(true) {
+                    val current=zip.nextEntry ?: break
+                    put(current.name,zip.readBytes().decodeToString())
+                }
+            }
+        }
+        val export=parts(true)
+        val xml=export.getValue("xl/worksheets/sheet2.xml")
+        check("xl/styles.xml" in export && "rStyle" in export.getValue("xl/_rels/workbook.xml.rels"))
+        check("state=\"frozen\"" in xml && "autoFilter ref=\"A1:D2\"" in xml)
+        check(">=4+5</t>" in xml && "<f>" !in xml && "<v>-15.32</v>" in xml)
+        val full=parts(false)
+        check("xl/styles.xml" !in full && "<autoFilter" !in full.getValue("xl/worksheets/sheet2.xml"))
+        check(Exchange.read(Exchange.write(data))==data)
+    }
     @Test fun plannedTransfersValidateCurrencyDateAndOriginalRevision()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val j=db.journal()

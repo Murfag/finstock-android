@@ -49,13 +49,16 @@ object Exchange {
                 require(out.size()<MAX_FILE)
             }
             val ids=1..tables.size
+            val styleType=if(report) """<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>""" else ""
+            val styleRel=if(report) """<Relationship Id="rStyle" Type="$REL/styles" Target="styles.xml"/>""" else ""
+            if(report) add("xl/styles.xml",reportStyles(MAIN))
             add("[Content_Types].xml","""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>"""+
-                ids.joinToString("") {"""<Override PartName="/xl/worksheets/sheet$it.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"""}+"</Types>")
+                ids.joinToString("") {"""<Override PartName="/xl/worksheets/sheet$it.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"""}+styleType+"</Types>")
             add("_rels/.rels","""<Relationships xmlns="$PACK"><Relationship Id="rId1" Type="$REL/officeDocument" Target="xl/workbook.xml"/></Relationships>""")
             add("xl/workbook.xml","""<workbook xmlns="$MAIN" xmlns:r="$REL"><sheets>"""+
                 ids.joinToString("") {"""<sheet name="${safe(tables[it-1].name)}" sheetId="$it" r:id="rId$it"/>"""}+"</sheets></workbook>")
             add("xl/_rels/workbook.xml.rels","""<Relationships xmlns="$PACK">"""+
-                ids.joinToString("") {"""<Relationship Id="rId$it" Type="$REL/worksheet" Target="worksheets/sheet$it.xml"/>"""}+"</Relationships>")
+                ids.joinToString("") {"""<Relationship Id="rId$it" Type="$REL/worksheet" Target="worksheets/sheet$it.xml"/>"""}+styleRel+"</Relationships>")
             tables.forEachIndexed {i,t->
                 zip.putNextEntry(ZipEntry("xl/worksheets/sheet"+(i+1)+".xml"))
                 val buffer=StringBuilder(32768)
@@ -68,22 +71,33 @@ object Exchange {
                 }
                 with(buffer) {
                     append(XML)
-                    append("""<worksheet xmlns="$MAIN"><cols><col min="1" max="${t.columns.size}" width="22" customWidth="1"/></cols><sheetData>""")
+                    if(report) append(reportStart(MAIN,t.columns.size))
+                    else append("""<worksheet xmlns="$MAIN"><cols><col min="1" max="${t.columns.size}" width="22" customWidth="1"/></cols><sheetData>""")
                     fun row(n:Int,line:List<String?>) {
-                        append("""<row r="$n">""")
+                        val height=if(report && n==1) " ht=\"26\" customHeight=\"1\"" else ""
+                        append("""<row r="$n"$height>""")
                         for((j,value) in line.withIndex()) {
                             val ref=column(j)+n
+                            val textStyle=when {
+                                !report -> ""
+                                n==1 -> " s=\"1\""
+                                (j==1 || j==3) -> " s=\"2\""
+                                else -> ""
+                            }
                             if(value==null) append("""<c r="$ref"/>""")
                             else if(report && i>0 && n>1 && t.columns[j]=="Сумма, ₽" && value.matches(Regex("-?[0-9]{1,12}[.][0-9]{2}")))
-                                append("""<c r="$ref" t="n"><v>$value</v></c>""")
-                            else append("""<c r="$ref" t="inlineStr"><is><t xml:space="preserve">${safe(value)}</t></is></c>""")
+                                append("""<c r="$ref" s="3" t="n"><v>$value</v></c>""")
+                            else append("""<c r="$ref"$textStyle t="inlineStr"><is><t xml:space="preserve">${safe(value)}</t></is></c>""")
                         }
                         append("</row>")
                         if(length>=32768) flushChunk()
                     }
                     row(1,t.columns)
                     t.rows.forEachIndexed {j,line->row(j+2,line)}
-                    append("</sheetData></worksheet>")
+                    append("</sheetData>")
+                    if(report && i>0 && t.name!="Итоги" && t.rows.isNotEmpty())
+                        append("""<autoFilter ref="A1:${column(t.columns.lastIndex)}${t.rows.size+1}"/>""")
+                    append("</worksheet>")
                 }
                 flushChunk()
                 zip.closeEntry()

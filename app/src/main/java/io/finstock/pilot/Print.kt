@@ -8,6 +8,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     require(client.isEmpty() || a.sales.clients.any {it.id==client})
     val r=a.report(first,last,method,client)
     val context=first+" — "+last+" · "+method+" · "+if(client=="") "Все" else a.sales.trade.name(client)
+    val dataDay=java.time.LocalDate.now().toString()
     val sheets=mutableListOf<TableData>()
     fun table(name:String,rows:List<Figure>) {
         sheets.add(TableData(name,listOf("Дата","Статья","Сумма, ₽","Документ"),
@@ -41,12 +42,49 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     table("Итоги",lines)
     table("Сделки",r.earned)
     table("Ожидается",r.expected)
+    for(group in if(client.isBlank()) listOf("Клиент","Город","Канал") else listOf("Клиент")) {
+        val byGroup=a.clientsFor(first..last,client,group,r.revenue)
+        val rows=byGroup.flatMap {g->
+            if(g.delivered.isEmpty() && g.received.isEmpty() && g.recognized.isEmpty() && g.open.isEmpty()) emptyList()
+            else {
+                val units=g.quantities.toSortedMap().map {it.value.label()+" "+it.key}.joinToString(" · ")
+                val shipment=listOf(g.name,"Передано за период",units).filter {it.isNotBlank()}.joinToString(" · ")
+                listOf(Figure(last,shipment,g.delivered.sumKnown()),
+                    Figure(last,g.name+" · Поступило с авансами",g.received.sumKnown()),
+                    Figure(last,g.name+" · Признанная выручка",g.recognized.sumKnown()),
+                    Figure(dataDay,g.name+" · Осталось оплатить сейчас",g.open.sumKnown()))
+            }
+        }
+        if(rows.isNotEmpty()) table("Сводка · "+group,rows)
+    }
     if(client=="") {
+        for(group in listOf("Деятельность","Товар или услуга","Заказ")) {
+            val rows=a.compareWork(r,group).flatMap {g->
+                val items=mutableListOf(Figure(last,g.name+" · Результат сделок · без времени "+g.noTime,g.earned.sumKnown()))
+                if(g.hours.signum()>0) items.add(Figure(last,g.name+" · За час · "+g.hours.label()+" ч",g.hourly))
+                items
+            }
+            if(rows.isNotEmpty()) table("Труд · "+group,rows)
+        }
         table("Состав чистой прибыли",r.breakdown(true))
         table("Другие личные доходы",r.privateIncome)
         table("Расходы ИП",r.common)
         table("Налоги",r.taxes)
-        table("Остатки",r.inventory)
+        val quantities=a.sales.stock.on(last).filter {it.quantity.signum()>0}.groupBy {it.item.variant to it.item.place}
+        val variants=a.sales.stock.catalog.variants.associateBy {it.id}
+        table("Остатки",r.inventory.map {line->
+            val lot=requireNotNull(line.lot)
+            val group=quantities[lot].orEmpty()
+            val unit=a.sales.stock.catalog.typeOf(variants.getValue(lot.first)).unit
+            val labels=mutableListOf(line.title,group.sumOf {it.quantity}.label()+" "+unit)
+            val lengths=group.mapNotNull {row->row.spanMetres()?.let {it to row.isApproximateLength()}}
+            for((approx,items) in lengths.groupBy {it.second}) {
+                val prefix=if(approx) "расчётно " else "по замеру "
+                labels+=prefix+items.sumOf {it.first}.label()+" м"
+            }
+            if(lengths.isNotEmpty() && lengths.size!=group.size) labels+="без длины "+(group.size-lengths.size)
+            line.copy(title=labels.joinToString(" · "))
+        })
         val cash=a.book.cashLines(first..last)
         val accounts=a.book.walletPeriods(first..last,cash)
         table("Движения",cash.filterNot {it.wallet.isLoanSettlement}.map {it.signed()})
@@ -67,7 +105,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         table("Авансы покупателей сейчас",a.buyerAdvances)
         table("За отправку сейчас",a.carrierDues)
     }
-    return Snapshot(sheets)
+    return Snapshot(sheets,dataDay)
 }
 
 private fun Paint.nextLine(text:String,from:Int,width:Float):Int {

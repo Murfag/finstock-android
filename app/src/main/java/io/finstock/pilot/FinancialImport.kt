@@ -66,6 +66,12 @@ internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes) {
         val h=bills.getValue(item.bill to item.version)
         validateTaxBasis(h,item,historical(item.document,item.revision),book)
     }
+    for(h in tax.history.filter {it.rule!=MANUAL_RULE}) {
+        val sources=tax.sources(h).map {it to historical(it.document,it.revision)}
+        verifyReference("TaxBill",h.id,h.version) {
+            requireNotNull(approvedRules.byId(h.rule)).verifyStored(requireNotNull(tax.scope(h)),h,sources)
+        }
+    }
     val latest=tax.latest.associateBy {it.id}
     val currencies=book.wallets.associate {it.id to it.currency}
     for((doc,parts) in tax.payments.groupBy {it.document}) verifyReference("TaxPayment",doc,1) {

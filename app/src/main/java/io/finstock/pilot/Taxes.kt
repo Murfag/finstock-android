@@ -54,7 +54,7 @@ internal suspend fun PilotDb.taxesFor(book:Ledger)=taxDao().run {
 }
 internal fun validateTaxBill(row:TaxBill,previous:TaxBill?) {
     require(row.version==(previous?.version ?: 0)+1 && row.name.isNotBlank() && row.regime in regimes)
-    require(row.rule=="Ручной ввод" && row.amount>=0 && row.total>=0)
+    require((row.rule==MANUAL_RULE || approvedRules.byId(row.rule)!=null) && row.amount>=0 && row.total>=0)
     require(row.regime==regimes.last() || row.business==(row.regime!=regimes[3]))
     require(row.source.isNotBlank() && (previous==null || previous.business==row.business))
     if(row.adjustment!=null || previous!=null) require(row.reason.isNotBlank())
@@ -85,6 +85,13 @@ class TaxBook(private val db:PilotDb) {
         validateTaxBill(row,previous)
         for(item in items) {
             validateTaxBasis(row,item,state.cash.getValue(item.document),state.book)
+        }
+        if(row.rule!=MANUAL_RULE) {
+            require(scope!=null && items.isNotEmpty())
+            val totals=state.preview(row,items)
+            val (rule,trace)=requireNotNull(approvedRules.available(scope,row,totals,LocalDate.now()))
+            require(row.rule==rule.version && row.amount==trace.total)
+            rule.verifyStored(scope,row,items.map {it to state.cash.getValue(it.document)})
         }
         if(scope!=null) {
             require(scope in state.currentScopes && scope.covers(row))

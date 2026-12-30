@@ -25,8 +25,7 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxS
     var chosen by remember {mutableStateOf(old?.let {state.sources(it).associateBy {r->r.document}}.orEmpty())}
     var show by remember {mutableStateOf(false)}
     val version=(old?.version ?: 0)+1
-    Text("Обязательство · ручной ввод",style=MaterialTheme.typography.titleLarge)
-    Text("Правила автоподсчёта ещё не подтверждены. Используйте сумму из расчёта или уведомления.")
+    Text("Обязательство",style=MaterialTheme.typography.titleLarge)
     val choices=state.currentScopes.filter {it.active && (old==null || old.business==it.business)}
     var selected by remember {mutableStateOf(old?.let {state.scope(it)}?.takeIf {it in choices})}
     if(choices.isNotEmpty()) Choice("Профиль и направление",selected,listOf(null)+choices,
@@ -54,18 +53,33 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxS
     Field(to,"Конец периода") {to=it}
     Field(due,"Срок платежа · ДД.ММ.ГГГГ") {due=it}
     Field(source,"Источник расчёта или уведомление") {source=it}
-    Field(amount,"Исходное начисление, ₽") {amount=it}
     Field(adjustment,"Уточнённая сумма, ₽ · заменяет исходную") {adjustment=it}
     Field(reason,"Причина изменения") {reason=it}
     ToggleLabel("Показать исходные операции · выбрано "+chosen.size,show) {show=it}
     val start=runCatching {parseDate(from)}.getOrDefault("")
     val end=runCatching {parseDate(to)}.getOrDefault("")
     val validPeriod=start.isNotEmpty() && start<=end
-    val current=remember(state,start,end,chosen,business) {
+    val draft=TaxBill(key,version,business,regime,name,start,end,end,direction,0L)
+    val current=remember(state,draft,chosen) {
         if(!validPeriod) null else runCatching {
-            state.preview(TaxBill(key,version,business,regime,name,start,end,end,direction,0L),chosen.values)
+            state.preview(draft,chosen.values)
         }.getOrNull()
     }
+    val quote=if(chosen.isEmpty()) null else approvedRules.available(selected,draft,current,now)
+    var automatic by remember(quote,selected,chosen,draft) {mutableStateOf(false)}
+    val calculation=quote?.takeIf {automatic}
+    if(quote==null) {
+        Text("Ручной ввод. Для выбранных условий нет доступного проверенного расчёта. Укажите сумму из документа.")
+    } else {
+        val (rule,trace)=quote
+        Text("Расчёт по выбранным операциям · "+rule.version)
+        Text(rule.conditions+" · "+rule.exclusions)
+        Text(rule.officialSource)
+        Text("База "+rubles(trace.base)+" · ставка "+display(rule.rateBasisPoints.toLong())+"% · округление до рубля")
+        Text("Основная сумма "+rubles(trace.standard)+" · минимум "+display(rule.minimumBasisPoints.toLong())+"% от доходов · "+rubles(trace.minimum))
+        ToggleLabel("Условия проверены. Применить расчёт "+rubles(trace.total),automatic) {automatic=it}
+    }
+    if(calculation==null) Field(amount,"Исходное начисление, ₽") {amount=it}
     if(current!=null) {
         Text("Выбрано доходов "+rubles(current.income)+" · расходов "+rubles(current.expenses))
         Text("Исключено "+rubles(current.excluded)+" · разница выбранных доходов и расходов "+rubles(current.income-current.expenses))
@@ -121,13 +135,13 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxS
     val pending=chosen.values.count {it.reason.isBlank()}
     if(pending>0) Text("Не указано основание · "+pending)
     val ready=current!=null && current.unresolved.isEmpty() && pending==0 && (!needsDecision || detach)
-    var confirmed by remember(chosen,selected,detach,regime,direction,business,name,from,to,due,source,amount,adjustment,reason) {mutableStateOf(false)}
+    var confirmed by remember(chosen,selected,detach,regime,direction,business,name,from,to,due,source,amount,adjustment,reason,calculation) {mutableStateOf(false)}
     ToggleLabel("Сумма сверена с документом",confirmed) {confirmed=it}
     Button({
         try {
             save(TaxBill(key,version,business,regime,name.ifBlank {regime},parseDate(from),parseDate(to),parseDate(due),
-                direction,amount.also {require(it.isNotBlank())}.let(::moneyOrZero),
-                adjustment.takeIf {it.isNotBlank()}?.let(::moneyOrZero),reason,source,confirmed=confirmed),
+                direction,calculation?.second?.total ?: amount.also {require(it.isNotBlank())}.let(::moneyOrZero),
+                adjustment.takeIf {it.isNotBlank()}?.let(::moneyOrZero),reason,source,rule=calculation?.first?.version ?: MANUAL_RULE,confirmed=confirmed),
                 chosen.values.map {it.copy(version=version)},selected)
         } catch (_:Exception) {error=true}
     },enabled=ready) {Text("Записать начисление")}
@@ -216,7 +230,12 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                     Text("Исключено по основаниям "+display(totals.excluded))
                     if(totals.unresolved.isNotEmpty()) Text("Итоги неполные. Изменены или отменены операции · "+totals.unresolved.size)
                     if(totals.overlaps.isNotEmpty()) Text("Включены и в другие обязательства · "+totals.overlaps.size+". Сверьте распределение.")
-                    Text("Сводка показывает введённые суммы. Начисление задаётся вручную по документу.")
+                    if(h.rule==MANUAL_RULE) Text("Сводка показывает введённые суммы. Начисление задаётся вручную по документу.")
+                    else approvedRules.byId(h.rule)?.let {rule->
+                        Text("Сохранённый расчёт "+h.rule+" · "+rubles(h.amount))
+                        Text(rule.officialSource)
+                        if(LocalDate.now()>rule.reviewedThrough) Text("Срок проверки правила закончился. Сверьте начисление перед изменением.")
+                    }
                     Button({page="pay"}) {Text("Оплатить или привязать расход")}
                     OutlinedButton({page="edit"}) {Text("Уточнить начисление")}
                     for(p in s.payments.filter {it.bill==h.id}) Text(dateLabel(s.cash.getValue(p.document).revision.day)+" · "+display(p.amount)+" ₽")

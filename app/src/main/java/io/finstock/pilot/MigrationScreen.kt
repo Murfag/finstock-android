@@ -95,6 +95,21 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
                 recheck()
             }) {Text(if(row.line in form.loans) "Убрать заём из расчёта" else "Включить заём в расчёт")}
         }
+        if(edit) {
+            val variants=remainderChoices(row,form.edits[row.line] ?: row.raw)
+            if(variants.isNotEmpty()) {
+                Text("Что означает первый вес? В архив попадёт только расход. Остаток не добавится на склад.")
+                for(option in variants) OutlinedButton({
+                    form.edits=form.edits+(row.line to option.corrected)
+                    form.ignored=form.ignored-row.line
+                    recheck()
+                }) {Text(option.caption)}
+            }
+            if(row.line in form.edits) TextButton({
+                form.edits=form.edits-row.line
+                recheck()
+            }) {Text("Вернуть исходный текст")}
+        }
         if(edit && row.note.startsWith(BAG_REVIEW)) {
             for(material in listOf("ПВД","ПНД")) OutlinedButton({
                 val body=cleanNote(form.edits[row.line] ?: row.raw).replaceFirst(Regex("""(?iu)^пакет(?:ы)?\s+"""),"")

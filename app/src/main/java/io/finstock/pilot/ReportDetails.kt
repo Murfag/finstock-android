@@ -59,10 +59,8 @@ fun LotDetails(a:Analytics,row:Figure,method:String) {
             HorizontalDivider()
             Text(x.item.source+" · "+x.item.batch+" · "+x.item.id.take(8))
             Text(x.quantity.label()+" "+unit+" · "+rubles(x.remainingCost))
-            val span=x.item.measured.ifBlank {x.item.estimated}
-            if(span.isNotEmpty()) {
-                val length=(number(span,12)*x.quantity).divide(number(x.item.initial),3,java.math.RoundingMode.HALF_UP)
-                Text((if(x.partial || x.item.measured.isBlank()) "≈ " else "")+length.label()+" м")
+            x.spanMetres()?.let {length->
+                Text((if(x.isApproximateLength()) "≈ " else "")+length.label()+" м")
             }
             var open by remember(x.item.id) {mutableStateOf(false)}
             TextButton({open=!open}) {Text(if(open) "Свернуть" else "Движения · "+x.events.size)}
@@ -131,4 +129,11 @@ internal fun DealTime(s:SalesState,d:Deal,result:DealResult) {
         Text(listOf(dateLabel(t.day),t.activity,t.minutes?.let {"$it мин"} ?: "Без времени",t.note)
             .filter {it.isNotBlank()}.joinToString(" · "))
     }
+}
+
+internal fun OnHand.isApproximateLength()=partial || item.measured.isBlank()
+internal fun OnHand.spanMetres():java.math.BigDecimal? {
+    val span=item.measured.ifBlank {item.estimated}
+    if(span.isBlank()) return null
+    return (number(span,12)*quantity).divide(number(item.initial),3,java.math.RoundingMode.HALF_UP)
 }

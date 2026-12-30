@@ -1,4 +1,4 @@
-"""Fail on missing, changed or additional runtime artifacts in the standard debug APK."""
+"""Fail on missing, changed or additional runtime artifacts in the debug and release APKs."""
 import csv
 from pathlib import Path
 
@@ -15,7 +15,9 @@ def compare(baseline, resolved):
 
 
 if __name__ == "__main__":
-    print(compare(Path("docs/M00/Runtime.csv"), Path("app/build/inventory/runtime.tsv")), "runtime artifacts verified")
+    for variant, name in [("debug", "runtime.tsv"), ("release", "release.tsv")]:
+        count = compare(Path("docs/M00/Runtime.csv"), Path("app/build/inventory") / name)
+        print(variant, count, "runtime artifacts verified")
     with Path("docs/M00/Runtime.csv").open(encoding="utf-8") as file:
         notices = [r for r in csv.DictReader(file) if r["Scope"] in {"both", "base"}]
     expected = sorted(r["Module"] + ":" + r["Version"] for r in notices)

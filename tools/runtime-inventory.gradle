@@ -1,22 +1,24 @@
-// Resolve the real artifacts of one variant. This is not a license approval.
+// Resolve the real artifacts of both variants. This is not a license approval.
 gradle.beforeProject { p ->
     if (p.path != ':app') return
     p.tasks.register('runtimeInventory') {
         doLast {
-            def artifacts = p.configurations.getByName('debugRuntimeClasspath').resolvedConfiguration.resolvedArtifacts
-            def output = new File(p.layout.buildDirectory.get().asFile, "inventory/runtime.tsv")
-            output.parentFile.mkdirs()
-            output.withWriter('UTF-8') { writer ->
-                artifacts.collect { artifact ->
-                    def id = artifact.moduleVersion.id
-                    def hash = java.security.MessageDigest.getInstance("SHA-256")
-                    artifact.file.withInputStream { input ->
-                        byte[] bytes = new byte[16384]
-                        int n
-                        while ((n = input.read(bytes)) > 0) { hash.update(bytes, 0, n) }
-                    }
-                    [id.group, id.name, id.version, artifact.file.name, hash.digest().encodeHex().toString()].join("\t")
-                }.sort().each { writer.println(it) }
+            [debug:"runtime.tsv", release:"release.tsv"].each { variant, fileName ->
+                def artifacts = p.configurations.getByName(variant + "RuntimeClasspath").resolvedConfiguration.resolvedArtifacts
+                def output = new File(p.layout.buildDirectory.get().asFile, "inventory/"+fileName)
+                output.parentFile.mkdirs()
+                output.withWriter('UTF-8') { writer ->
+                    artifacts.collect { artifact ->
+                        def id = artifact.moduleVersion.id
+                        def hash = java.security.MessageDigest.getInstance("SHA-256")
+                        artifact.file.withInputStream { input ->
+                            byte[] bytes = new byte[16384]
+                            int n
+                            while ((n = input.read(bytes)) > 0) { hash.update(bytes, 0, n) }
+                        }
+                        [id.group, id.name, id.version, artifact.file.name, hash.digest().encodeHex().toString()].join("\t")
+                    }.sort().each { writer.println(it) }
+                }
             }
         }
     }

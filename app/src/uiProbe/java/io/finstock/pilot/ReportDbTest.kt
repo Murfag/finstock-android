@@ -198,6 +198,17 @@ class ReportDbTest {
                 check(g.quantities.mapValues {it.value.label()}==mapOf("кг" to "12","услуга" to "1"))
                 check(g.delivered.sumKnown()==404000L && g.open.sumKnown()==30000L && g.received.sumKnown()==374000L)
                 check(g.recognized.sumKnown()==354000L && comparison.chosen.expected.sumKnown()==50000L)
+                val report=statementRows(a,day,date,method)
+                val lines=report.table("Сводка · Клиент").rows
+                check(lines.map {it[2]}==listOf("4040.00","3740.00","3540.00","300.00"))
+                check("12 кг" in lines.first()[1]!! && "1 услуга" in lines.first()[1]!!)
+                check(report.table("Труд · Деятельность").rows.isNotEmpty())
+                check(report.table("Остатки").rows.single()[1]!!.contains("кг"))
+                val filtered=statementRows(a,day,date,method,"client")
+                check(filtered.table("Сводка · Клиент").rows==lines)
+                check(filtered.sheets.none {it.name=="Остатки" || it.name=="Сводка · Город"})
+                check(Exchange.write(filtered,report=true).size>500)
+
                 if(i!=0) check(statementRows(a,day,date,method).table("Итоги").rows.single {
                     it[1]?.startsWith("Отклонение результата сделок")==true
                 }[2]==display(diff).replace(',','.'))

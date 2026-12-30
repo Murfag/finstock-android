@@ -189,6 +189,31 @@ class MigrationDbTest {
             check(db.exportAll()==empty)
         } finally {db.close()}
     }
+    @Test fun explicitChoiceForArchiveRemaindersDoesNotCreateStock()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="""03.09
+21см70мк 11,45кг(333шт.35см; 122шт.30см)ост.4.2кг
+2кг(90шт.30см)8кг остаток
+2кг(-10шт.30см)8кг остаток"""
+            val draft=db.migrate(context,raw,false,opts)
+            val (one,two,bad)=draft.archive.filter {it.type==REVIEW}
+            val choices=remainderChoices(one,one.raw)
+            check(choices.size==2 && "7,25 кг" in choices.last().caption)
+            check(remainderChoices(two,two.raw).size==1)
+            check(remainderChoices(bad,bad.raw).isEmpty())
+            val edited=mapOf(one.line to choices.last().corrected,two.line to remainderChoices(two,two.raw).single().corrected)
+            val ready=db.migrate(context,raw,false,opts.copy(edits=edited))
+            val totals=historyTotals(ready.archive).single()
+            check("9,25 кг" in totals && "545 шт" in totals)
+            check(ready.archive.first {it.line==one.line}.raw==one.raw)
+            db.replace(ready.trial)
+            check(db.stockDao().items().isEmpty() && db.journal().ledger().live.isEmpty())
+            check(historyTotals(db.sourceDao().rows()).single()==totals)
+            check(db.migrate(context,raw,false,opts).trial.same)
+        } finally {db.close()}
+    }
     @Test fun rejectAmbiguity()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {

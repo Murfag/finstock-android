@@ -1,0 +1,52 @@
+package io.finstock.pilot
+
+import org.junit.Test
+import java.time.LocalDate
+
+class TaxRulesTest {
+    // All values are illustrative controls, not an operator's profile or legal guidance.
+    private val whenChecked=LocalDate.of(2026,1,1)
+    private val scope=TaxScope("t",1,true,regimes[0],"Пример","2025-01-01","2025-12-31","Тест")
+    private val bill=TaxBill("a",1,true,regimes[0],"Учебная проверка",scope.start,scope.end,
+        "2026-04-01",scope.direction,25000000L,rule="demo",source="Пример")
+    private val totals=BasisSummary(2500000000L,2400000000L,0,emptySet(),emptySet())
+    private val controls=listOf(RuleControl(totals.income,totals.expenses,25000000),RuleControl(100000,0,15000))
+    private fun sample(id:String="demo",checks:List<RuleControl> = controls)=AnnualRule(
+        id,2025,scope.direction,scope.source,"https://www.nalog.gov.ru/rn77/taxation/taxes/usn/",
+        "Только контрольный набор","Без авансов и вычетов",whenChecked,1500,100,"test-only",checks)
+
+    @Test fun illustrativeAnnualTraceAndFailClosedRegistry() {
+        val rules=RuleBook(listOf(sample()))
+        val trace=rules.available(scope,bill,totals,whenChecked)!!.second
+        check(trace==RuleTrace(100000000,15000000,25000000))
+        check(trace.total==bill.amount)
+        check(approvedRules.available(scope,bill,totals,whenChecked)==null)
+        check(rules.available(scope,bill,totals,whenChecked.plusDays(1))==null)
+        check(rules.available(scope,bill,totals,whenChecked.minusDays(2))==null)
+        check(rules.available(scope.copy(source="Иной"),bill,totals,whenChecked)==null)
+        check(rules.available(scope,bill.copy(end="2025-09-30"),totals,whenChecked)==null)
+        check(rules.available(scope,bill,totals.copy(overlaps=setOf("x")),whenChecked)==null)
+        check(rules.available(scope,bill,totals.copy(unresolved=setOf("x")),whenChecked)==null)
+        check(runCatching {sample(checks=controls.take(1))}.isFailure)
+        check(runCatching {sample(checks=controls+RuleControl(10,0,1200))}.isFailure)
+        check(runCatching {RuleBook(listOf(sample(),sample()))}.isFailure)
+        check(RuleBook(listOf(sample(),sample("other"))).available(scope,bill,totals,whenChecked)==null)
+    }
+
+    @Test fun originalCalculationRemainsVerifiableAfterManualCorrection() {
+        fun entry(doc:String,kind:Int,value:Long,included:Boolean=true):Pair<TaxBasis,Posted> {
+            val item=TaxBasis("a",1,doc,1,value,included,"Пример")
+            val rev=Revision(doc,doc,1,"2025-01-01",kind,"Учебная",true,false,"Тест",1)
+            return item to Posted(rev,"card",if(kind==1) value else -value,null,null)
+        }
+        val entries=listOf(entry("x",1,totals.income),entry("y",0,totals.expenses),entry("ignore",0,1700,false))
+        val rule=sample()
+        val corrected=bill.copy(adjustment=10200L,reason="Контрольный пример")
+        check(rule.verifyStored(scope,corrected,entries).total==bill.amount && corrected.total==10200L)
+        check(runCatching {rule.verifyStored(scope,corrected.copy(amount=10200),entries)}.isFailure)
+        check(runCatching {rule.verifyStored(scope,bill,entries+entries.first())}.isFailure)
+        val rounded=rule.quote(scope,bill,totals.copy(income=1000,expenses=0),whenChecked)!!
+        check(rounded.standard==200L)
+        check(rule.quote(scope,bill,totals.copy(income=10000,expenses=11000),whenChecked)==RuleTrace(0,0,100))
+    }
+}
