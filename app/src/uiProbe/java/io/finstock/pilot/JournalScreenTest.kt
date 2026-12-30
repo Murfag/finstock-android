@@ -659,8 +659,12 @@ class JournalScreenTest {
             db.recipeDao().save(ProcessPlan(Recipe("p",0,"Моя сборка"),rules),stock.snapshot(cat.catalog()),"s","1",false)
             Workshop(db).start(Production("batch","p",1,"1","s","s"))
         }
+        fun reveal(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+        }
         fun tap(label:String) {
-            awaitText(label)
+            if(label=="Назад" || label=="Проверить и провести") reveal(label) else awaitText(label)
             ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         }
         fun toggle(i:Int) {
@@ -674,20 +678,25 @@ class JournalScreenTest {
         awaitText("Фактический расход")
         toggle(1)
         awaitText("Расход 2 · остаток 0 шт")
-        ui.onAllNodes(hasSetTextAction())[5].performTextReplacement("7,50")
+        // Set the amount without keeping the keyboard open while the field
+        // is hidden and restored. Moving between sections still requires scrolling.
+        ui.onAllNodes(hasSetTextAction())[5].performScrollTo().assertIsDisplayed()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
+                check(enter(androidx.compose.ui.text.AnnotatedString("7,50")))
+            }
         toggle(3)
         ui.onNodeWithText("Доплаты за отдельные изделия",substring=true).assertExists()
         toggle(3)
-        ui.onNodeWithText("7,50").assertExists()
+        reveal("7,50")
         tap("Назад")
         tap("Продолжить ввод")
         tap("Проверить и провести")
-        awaitText("Себестоимость выпуска · 17,50 ₽")
+        reveal("Себестоимость выпуска · 17,50 ₽")
         tap("Вернуться")
-        ui.onNodeWithText("7,50").assertExists()
+        reveal("7,50")
         tap("Проверить и провести")
         tap("Провести")
-        awaitText("Исправить последний проведённый этап")
+        reveal("Исправить последний проведённый этап")
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
             check(db.workshopDao().finished().size==1)
             check(db.stockDao().snapshot(db.catalogDao().catalog()).active().single().remainingCost==1750L)
