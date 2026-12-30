@@ -65,6 +65,54 @@ class JournalScreenTest {
         awaitText("Наличные   0,00 USD")
     }
 
+    // M00.03, rows 7–10. Reference observations and FinStock expectations are separate.
+    @Test fun sameCashFlowAsOfflineReferenceThenExchange() {
+        awaitText("10000,00 ₽")
+        click("Расход")
+        type(0, "125,50")
+        type(1, "Другое")
+        click("Сохранить")
+        awaitText("9874,50 ₽")
+        click("Доход")
+        type(0, "800")
+        type(1, "Зарплата")
+        click("Сохранить")
+        awaitText("10674,50 ₽")
+        ui.activityRule.scenario.recreate()
+        awaitText("10674,50 ₽")
+
+        click("Обмен")
+        type(0, "8300")
+        type(1, "100")
+        click("Сохранить")
+        awaitText("2374,50 ₽")
+        awaitText("Наличные   100,00 USD")
+        val dao = (ui.activity.application as PilotApplication).db.journal()
+        val rows = kotlinx.coroutines.runBlocking { dao.snapshot() }
+        org.junit.Assert.assertEquals(listOf(0, 1, 2), rows.map { it.kind })
+        org.junit.Assert.assertEquals(listOf(-12550L, 80000L, -830000L), rows.map { it.rub })
+        org.junit.Assert.assertEquals(listOf(0L, 0L, 10000L), rows.map { it.usd })
+        org.junit.Assert.assertEquals(67450L, rows.filter { it.kind != 2 }.sumOf { it.rub })
+        ui.onAllNodesWithText("Отменить")[0].performClick()
+        click("Удалить")
+        awaitText("10674,50 ₽")
+        awaitText("Наличные   0,00 USD")
+        org.junit.Assert.assertEquals(rows.take(2), kotlinx.coroutines.runBlocking { dao.snapshot() })
+    }
+
+    @Test fun exchangeAloneSeparatesBothCurrencyBalances() {
+        awaitText("10000,00 ₽")
+        click("Обмен")
+        type(0, "8300")
+        type(1, "100")
+        click("Сохранить")
+        awaitText("1700,00 ₽")
+        awaitText("Наличные   100,00 USD")
+        ui.activityRule.scenario.recreate()
+        awaitText("1700,00 ₽")
+        awaitText("Наличные   100,00 USD")
+    }
+
     @Test fun backupRequiresAcknowledgementAndLeavesJournalAlone() {
         click("Копия")
         ui.onNodeWithText("Выбрать файл").assertIsNotEnabled()
