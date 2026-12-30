@@ -11,8 +11,8 @@ android {
         applicationId 'io.finstock.pilot'
         minSdk 34
         targetSdk 35
-        versionCode 3
-        versionName '0.0.3-m00'
+        versionCode 4
+        versionName '0.0.4-m00'
         testInstrumentationRunner 'io.finstock.pilot.TransferInstrumentation'
     }
     compileOptions {

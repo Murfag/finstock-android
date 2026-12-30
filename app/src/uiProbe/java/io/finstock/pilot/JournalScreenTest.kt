@@ -13,15 +13,31 @@ import org.robolectric.annotation.Config
 class JournalScreenTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
-    private fun click(label: String) = ui.onNodeWithText(label).performClick()
+    private fun click(label: String) {
+        awaitText(label)
+        ui.onNodeWithText(label).performClick()
+    }
     private fun type(index: Int, value: String) =
         ui.onAllNodes(hasSetTextAction())[index].performTextInput(value)
 
     private fun awaitText(value: String) {
-        ui.waitUntil(timeoutMillis = 15000) {
-            ui.onAllNodesWithText(value).fetchSemanticsNodes().size == 1
+        try {
+            ui.waitUntil(timeoutMillis = 15000) {
+                ui.onAllNodesWithText(value).fetchSemanticsNodes().size == 1
+            }
+        } catch (e: ComposeTimeoutException) {
+            throw AssertionError("Expected $value. " + ui.onRoot().printToString(), e)
         }
         ui.onNodeWithText(value).assertIsDisplayed()
+    }
+
+    private fun reverseExchange() {
+        // Select the exchange by its two currency amounts, independent of lazy list order.
+        val undo = hasText("Отменить") and hasClickAction() and
+            hasAnyAncestor(hasText("+100,00 USD") and hasText("-8300,00 ₽"))
+        ui.onNode(undo).performClick()
+        ui.onNodeWithText("Карта → Наличные · -8300,00 ₽").assertExists()
+        click("Удалить")
     }
 
     @Test fun expenseSurvivesRecreationAndCanBeRemoved() {
@@ -59,8 +75,7 @@ class JournalScreenTest {
         ui.activityRule.scenario.recreate()
         awaitText("1825,50 ₽")
         awaitText("Наличные   100,00 USD")
-        ui.onAllNodesWithText("Отменить")[0].performClick()
-        click("Удалить")
+        reverseExchange()
         awaitText("10125,50 ₽")
         awaitText("Наличные   0,00 USD")
     }
@@ -78,8 +93,10 @@ class JournalScreenTest {
         type(1, "Зарплата")
         click("Сохранить")
         awaitText("10674,50 ₽")
+        awaitText("Зарплата")
         ui.activityRule.scenario.recreate()
         awaitText("10674,50 ₽")
+        awaitText("Зарплата")
 
         click("Обмен")
         type(0, "8300")
@@ -93,8 +110,7 @@ class JournalScreenTest {
         org.junit.Assert.assertEquals(listOf(-12550L, 80000L, -830000L), rows.map { it.rub })
         org.junit.Assert.assertEquals(listOf(0L, 0L, 10000L), rows.map { it.usd })
         org.junit.Assert.assertEquals(67450L, rows.filter { it.kind != 2 }.sumOf { it.rub })
-        ui.onAllNodesWithText("Отменить")[0].performClick()
-        click("Удалить")
+        reverseExchange()
         awaitText("10674,50 ₽")
         awaitText("Наличные   0,00 USD")
         org.junit.Assert.assertEquals(rows.take(2), kotlinx.coroutines.runBlocking { dao.snapshot() })

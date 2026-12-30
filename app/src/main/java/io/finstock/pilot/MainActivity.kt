@@ -11,6 +11,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
@@ -39,7 +40,18 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Screen(dao: Journal) {
     val scope = rememberCoroutineScope()
-    val ledger by remember(dao) { dao.observe() }.collectAsState(emptyList())
+    // Never present the opening amount as a live balance during Room's first read.
+    // Header and rows must be derived from the same immutable emission.
+    val ledger = remember(dao) { dao.observe() }.collectAsState(initial = null).value
+    if (ledger == null) {
+        Surface(Modifier.fillMaxSize()) {
+            Box(contentAlignment = Alignment.Center) { Text("Загружаем журнал…") }
+        }
+        return
+    }
+    val balances = remember(ledger) {
+        display(1000000L + ledger.sumOf { it.rub }) to display(ledger.sumOf { it.usd })
+    }
     var kind by rememberSaveable { mutableIntStateOf(-1) }
     var amount by rememberSaveable { mutableStateOf("") }
     var dollars by rememberSaveable { mutableStateOf("") }
@@ -73,9 +85,9 @@ private fun Screen(dao: Journal) {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xffe6f4eb))) {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
                         Text("Личная карта", style = MaterialTheme.typography.labelLarge)
-                        Text(display(1000000L + ledger.sumOf { it.rub }) + " ₽",
+                        Text(balances.first + " ₽",
                              style = MaterialTheme.typography.headlineMedium)
-                        Text("Наличные   " + display(ledger.sumOf { it.usd }) + " USD")
+                        Text("Наличные   " + balances.second + " USD")
                     }
                 }
             }

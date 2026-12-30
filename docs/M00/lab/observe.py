@@ -123,9 +123,16 @@ def action(nodes, pattern, label, plus=False):
     return nodes
 
 
+def type_slowly(value):
+    # Fast adb input can reorder keystrokes while Compose updates selection.
+    for ch in value:
+        shell('input','text',ch)
+        time.sleep(.16)
+
+
 def fill(node, value):
     shell('input', 'tap', *node['point'])
-    shell('input', 'text', value)
+    type_slowly(value)
     if 'mInputShown=true' in shell('dumpsys','input_method'):
         shell('input', 'keyevent', 4)
 
@@ -162,6 +169,8 @@ def wallet(nodes, name='Pilot', amount='10000'):
             if usd:
                 nodes=tap(usd,'choose-usd')
         nodes = snapshot('wallet-values')
+        if not find(nodes,name) or not find(nodes,amount+'([.,]0+)?'):
+            raise RuntimeError('Unexpected wallet name or initial balance')
         nodes = action(nodes, 'Сохранить|Добавить|Готово', 'wallet-submit')
     return nodes
 
@@ -194,9 +203,10 @@ def record(nodes,title,amount,category,empty=False):
     return action(nodes, 'Сохранить', 'save-'+title)
 
 
-def exchange(nodes):
-    wallet(nodes)
-    wallet(restart(),'Cash','0')
+def exchange(nodes, create=True):
+    if create:
+        wallet(nodes)
+        wallet(restart(),'Cash','0')
     nodes = action(restart(),'Перевод','new-transfer',True)
     keyboard()
     nodes = snapshot('transfer-ready')
@@ -234,7 +244,7 @@ def edit_amount(nodes,value,label):
     shell('input','tap',*field['point'])
     shell('input','keyevent','KEYCODE_MOVE_END')
     shell('input','keyevent',*['KEYCODE_DEL']*9)
-    shell('input','text',value)
+    type_slowly(value)
     keyboard()
     nodes=snapshot('edited-'+label)
     if find(nodes,re.escape(value)+'([.,]0+)?'):
@@ -462,8 +472,11 @@ def backup(nodes):
     action(nodes,'Импорт','import-panel')
     paths=[Path(os.environ['RUNNER_TEMP'],'fixture-'+stage+'.data') for stage in ('before','after')]
     if not all(p.is_file() for p in paths):
-        print('::warning::Incomplete pair of v2 snapshots')
+        raise RuntimeError('Incomplete pair of v2 snapshots')
     else:
+        snapshots=[json.loads(p.read_bytes()) for p in paths]
+        if [len(d['transactions']) for d in snapshots] != [0,1]:
+            raise RuntimeError('Missing expense for the second snapshot')
         subprocess.run(['python3','tools/compare_financepm.py',*paths],check=True)
     for p in paths:
         p.unlink(missing_ok=True)
@@ -543,13 +556,19 @@ def transfer_series(nodes):
         shell('input','tap',*field['point'])
         shell('input','keyevent','KEYCODE_MOVE_END')
         shell('input','keyevent',*['KEYCODE_DEL']*9)
-        shell('input','text',value)
+        type_slowly(value)
         keyboard()
     nodes=snapshot('edited-transfer')
     if find(nodes,'4150([.,]0+)?') and find(nodes,'50([.,]0+)?'):
         action(nodes,'Сохранить','save-edited-transfer')
         action(restart(),'Кошельки','updated-transfer')
         copy_delete('Перевод','4150')
+        check=action(restart(),'Кошельки','reset-balances')
+        if (find(check,r'10\s*000[.,]00 ₽') and find(check,r'0[.,]00 [$]')):
+            nodes=record(restart(),'Расходы','125.50','Другое')
+            nodes=record(nodes,'Доходы','800','Зарплата')
+            exchange(nodes,create=False)
+            action(restart(),'Кошельки','combined-balances')
 
 
 if __name__ == '__main__':
