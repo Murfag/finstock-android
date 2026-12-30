@@ -98,9 +98,12 @@ class TransferDbTest {
             check(file.readBytes().contentEquals(original) && dir.listFiles()!!.size==1)
             check(runCatching {saveWeekly(file,next,4096) {out,_->out.write(5)}}.isFailure)
             check(file.readBytes().contentEquals(original))
+            check(runCatching {saveWeekly(file,next,4096) {out,data->out.write(ByteArray(data.size))}}.isFailure)
+            check(file.readBytes().contentEquals(original) && dir.listFiles()!!.size==1)
             check(!java.io.IOException("file missing").storageMessage("Ошибка").contains("места"))
+            java.io.File(dir,"weekly.fsb.new").writeBytes(byteArrayOf(5))
             saveWeekly(file,next)
-            check(file.readBytes().contentEquals(next))
+            check(file.readBytes().contentEquals(next) && dir.listFiles()!!.size==1)
         } finally {dir.deleteRecursively()}
     }
 

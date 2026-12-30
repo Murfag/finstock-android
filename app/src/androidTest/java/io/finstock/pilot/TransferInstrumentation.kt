@@ -57,6 +57,25 @@ class TransferInstrumentation : Instrumentation() {
                 Entry("exchange", "2026-12-30", "Карта → Наличные", -83000, 1000, 2)
             )
             runBlocking {
+                if(route=="weeklyReplace") {
+                    val trial=File(ctx.cacheDir,uid())
+                    check(trial.mkdir())
+                    val weekly=File(trial,"weekly.fsb")
+                    try {
+                        val original=byteArrayOf(1,2,3)
+                        val next=byteArrayOf(4,5,6)
+                        saveWeekly(weekly,original)
+                        check(runCatching {saveWeekly(weekly,next) {out,_->out.write(byteArrayOf(9,9,9))}}.isFailure)
+                        check(weekly.readBytes().contentEquals(original))
+                        saveWeekly(weekly,next)
+                        check(weekly.readBytes().contentEquals(next) && trial.listFiles()!!.size==1)
+                        result.putString("weeklyReplace","verified")
+                    } finally {
+                        weekly.delete()
+                        trial.delete()
+                    }
+                    return@runBlocking
+                }
                 if(route=="monthlyProfit") {
                     monthlyProfitExample(ctx)
                     result.putString("monthlyProfit","verified")
