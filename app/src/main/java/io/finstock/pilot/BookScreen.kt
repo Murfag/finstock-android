@@ -267,7 +267,10 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
                 row.target?.let { to ->
                     val target=byId.getValue(to)
                     Text("${target.name}   +${display(row.received!!)} ${target.unit()}")
+                    row.rateLines(w,target).forEach {Text(it)}
                 }
+                if(r.action==versions.first().revision.action && !r.voided && (row.target!=null || w.currency!="RUB"))
+                    MovementHistory(ledger,row)
                 HorizontalDivider()
             }
         }
@@ -346,7 +349,9 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
         }
     }
     remove?.let { row ->
-        val changes=remember(row,ledger) { ledger.impact(row.edit(),true) }
+        val changes=remember(row,ledger) {
+            ledger.transferReversal(row)+ledger.impact(row.edit(),true)
+        }
         AlertDialog(onDismissRequest={remove=null},title={Text("Отменить операцию?")},
             text={Column {
                 Text(row.revision.label+" · "+display(row.amount)+" "+byId.getValue(row.wallet).unit())

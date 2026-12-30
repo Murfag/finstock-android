@@ -51,7 +51,13 @@ fun transferCredit(row: Draft, sameCurrency: Boolean, debit: Long = MoneyExpress
 
 data class Cost(val rub: Long?, val fee: Long?, val origin: String)
 data class CurrencyState(val quantity: Long, val rub: Long?)
-class Valuation(wallets: List<Wallet>, newestFirst: List<Posted>) {
+internal data class WalletStep(val wallet:Wallet,val before:CurrencyState,val after:CurrencyState)
+internal data class OperationValue(val source:WalletStep,val target:WalletStep?,val cost:Cost)
+
+class Valuation(wallets: List<Wallet>, newestFirst: List<Posted>,traceDocument:String?=null) {
+    // Capture only the requested movement, never one snapshot per posting.
+    internal var trace:OperationValue?=null
+        private set
     private val accounts=wallets.associateBy { it.id }
     val state=wallets.associate { w -> w.id to CurrencyState(w.opening,
         if(w.currency=="RUB" || w.opening==0L) w.opening else w.openingRub) }.toMutableMap()
@@ -86,6 +92,9 @@ class Valuation(wallets: List<Wallet>, newestFirst: List<Posted>) {
         for(row in newestFirst.asReversed()) {
             val r=row.revision
             if (r.voided) continue
+            val inspect=r.document==traceDocument
+            val before=if(inspect) state.getValue(row.wallet) else null
+            val other=if(inspect) row.target?.let {state.getValue(it)} else null
             val domestic=accounts.getValue(row.wallet).currency=="RUB"
             val cost=if(row.amount<0) take(row.wallet, -row.amount) else {
                 val value=if(domestic) row.amount else r.incomeRub
@@ -100,6 +109,10 @@ class Valuation(wallets: List<Wallet>, newestFirst: List<Posted>) {
                 row.amount>0 -> "Ручной ввод"
                 else -> "Средняя стоимость остатка"
             })
+            if(inspect) {
+                fun step(id:String,start:CurrencyState?)=WalletStep(accounts.getValue(id),requireNotNull(start),state.getValue(id))
+                trace=OperationValue(step(row.wallet,before),row.target?.let {step(it,other)},costs.getValue(r.document))
+            }
         }
     }
 }

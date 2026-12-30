@@ -487,4 +487,60 @@ class LedgerTest {
             check(after.settlements.single().period=="CLOSE" && after.wallets.last().archived)
         }
     }
+
+    @Test fun transferTraceFollowsPostingOrderCorrectionsAndFeeReversal()=runBlocking {
+        open("trace-fx").use {db->
+            val dao=db.journal()
+            dao.start()
+            val buy=exchange().copy(day="2026-03-01",received="",rate="83",fee="5")
+            dao.commit(buy)
+            val spend=Draft(kind=0,wallet="cash",amount="10",label="Кафе",day=buy.day)
+            dao.commit(spend)
+            val cash=dao.ledger()
+            val trace=requireNotNull(cash.explainMovement(buy.document))
+            check(trace.source.before==CurrencyState(1000000,1000000))
+            check(trace.source.after==CurrencyState(169500,169500))
+            check(trace.target?.after==CurrencyState(10000,830000))
+            check(trace.cost.fee==500L)
+            check(cash.explainMovement(spend.document)?.source?.after==CurrencyState(9000,747000))
+            val row=dao.history(buy.document).first()
+            val rates=row.rateLines(legacyWallets[0],legacyWallets[1])
+            check(rates.first().endsWith("1 USD = 83 RUB"))
+            check(rates.last()=="1 RUB ≈ 0,0120481928 USD")
+            val corrected=row.edit().copy(rate="82",amount="8200")
+            check(cash.impact(corrected,false).any {"830,00 ₽ → 820,00 ₽" in it})
+            dao.commit(corrected)
+            val revised=dao.ledger()
+            check(revised.explainMovement(spend.document)?.source?.after==CurrencyState(9000,738000))
+            val latest=dao.history(buy.document).first()
+            val changes=revised.transferReversal(latest)
+            check("Карта · 1795,00 → 10000,00 RUB" in changes)
+            check("Наличные · 90,00 → -10,00 USD" in changes)
+            check(changes.last().endsWith("5,00 RUB"))
+            dao.commit(latest.edit(),cancel=true)
+            val undone=dao.ledger()
+            check(undone.explainMovement(buy.document)==null)
+            check(undone.balances==mapOf("card" to 1000000L,"cash" to -1000L))
+            check(requireNotNull(undone.explainMovement(spend.document)).cost.rub==null)
+        }
+    }
+
+    @Test fun enteredAmountsGiveBothRatesAndSeparateForeignFee()=runBlocking {
+        open("trace-reverse").use {db->
+            val dao=db.journal()
+            dao.start()
+            dao.commit(exchange())
+            val sale=Draft(kind=2,wallet="cash",target="card",amount="10",received="850",fee="1")
+            dao.commit(sale)
+            val line=dao.history(sale.document).first()
+            val rates=line.rateLines(legacyWallets[1],legacyWallets[0])
+            check(rates.size==2 && rates.last()=="1 USD ≈ 85 RUB")
+            val ledger=dao.ledger()
+            val trace=requireNotNull(ledger.explainMovement(sale.document))
+            check(trace.cost.rub==83000L && trace.cost.fee==8300L)
+            check(trace.source.after==CurrencyState(8900,738700))
+            check(trace.target?.after==CurrencyState(255000,255000))
+            check("Наличные · 89,00 → 100,00 USD" in ledger.transferReversal(line))
+        }
+    }
 }

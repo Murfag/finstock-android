@@ -64,6 +64,7 @@ class JournalScreenTest {
             hasAnyAncestor(hasText("+100,00 USD") and hasText("-8300,00 ₽"))
         ui.onNode(undo).performClick()
         ui.onNodeWithText("Карта → Наличные · -8300,00 ₽").assertExists()
+        ui.onNodeWithText("Остатки после отмены").assertExists()
         click("Удалить")
     }
 
@@ -253,6 +254,19 @@ class JournalScreenTest {
         click("Сохранить")
         awaitText("1685,00 ₽")
         awaitText("Наличные   100,00 USD")
+        awaitText("Сбор −15,00 ₽")
+        fun present(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        ui.onNode(hasText("+100,00 USD") and hasText("-8300,00 ₽") and hasClickAction())
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        present("Введённый курс · 1 USD = 83 RUB")
+        ui.onNodeWithText("Как изменились остатки")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        present("Стоимость комиссии · 15,00 ₽")
+        ui.onNodeWithText("После · 1685,00 RUB").assertExists()
+        ui.onNodeWithText("После · 100,00 USD · 8300,00 ₽").assertExists()
+        click("К журналу")
         awaitText("Сбор −15,00 ₽")
         reverseExchange()
         awaitText("10000,00 ₽")
