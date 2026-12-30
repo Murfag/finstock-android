@@ -77,10 +77,21 @@ def finance(nodes):
     # Stop on anything requiring consent, storage permissions or remote accounts.
     for i in range(8):
         if project == "mmex":
+            intro = next((p for p in nodes if p["id"] == "skipTextView"), None)
+            if intro:
+                nodes = ui.tap(intro, "tutorial-close")
+                if ui.find(nodes,"General|General settings|Language"):
+                    # Keep language defaults on this empty emulator.
+                    nodes = ui.back("after-general")
+                    time.sleep(2)
+                    nodes = ui.snapshot("storage-options")
+                continue
             create = next((p for p in nodes if p["id"] == "createDatabaseButton"), None)
             if create:
                 nodes = ui.tap(create, "create-database")
-                if ui.find(nodes,"Downloads") and ui.find(nodes,"Save") and not ui.find(nodes,".*replace.*"):
+                if (ui.find(nodes,"Downloads") and ui.find(nodes,"Save")
+                        and ui.find(nodes,r"your_data_\d{8}_\d{6}[.]mmb")
+                        and not ui.find(nodes,".*replace.*")):
                     nodes = ui.action(nodes, "Save", "create-local-file")
                     time.sleep(3)
                     ui.snapshot("database-landing")
