@@ -28,7 +28,7 @@ def launch(label):
     time.sleep(6)
     print("Foreground", [line[:180] for line in ui.shell("dumpsys", "window").splitlines()
                          if "mCurrentFocus" in line], flush=True)
-    if label=="deposit-reopened":
+    if project == "mmex" and label in ("deposit-reopened", "fx-start", "fx-home", "fx-reopen"):
         # Dismiss the optional Android permission dialog without granting it.
         focus=next((x for x in ui.shell("dumpsys","window").splitlines() if "mCurrentFocus" in x),"")
         if "permissioncontroller" in focus and "GrantPermissionsActivity" in focus:
