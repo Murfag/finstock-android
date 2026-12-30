@@ -246,4 +246,98 @@ class LedgerTest {
             check(dao.ledger().live.size==3 && dao.links(b).size==1)
         }
     }
+    @Test fun warningAndGoalLinksAreRecomputed() = runBlocking {
+        open("plans").use { db ->
+            val dao=db.journal()
+            val deposit=Wallet("safe","Сбережения","RUB",0,"2020-01-01")
+            dao.setup(Profile(),legacyWallets[0].copy(opening=9000000),deposit)
+            val group=Category("food",0,"Еда")
+            val food=Category("market",0,"Магазин","food")
+            dao.saveCategory(group);dao.saveCategory(food)
+            val limit=SpendingLimit("month","Продукты","2026-03-01","2026-03-31","RUB",1500000,"food",false)
+            dao.saveLimit(limit)
+            val a=Draft(kind=0,wallet="card",categoryId="market",day="2026-03-03",amount="14000")
+            val b=Draft(kind=0,wallet="card",categoryId="market",day="2026-03-04",amount="1800")
+            check(limitWarnings(a,dao.ledger()).isEmpty())
+            dao.commit(a)
+            check(limitWarnings(b,dao.ledger()).single().endsWith("800,00 RUB"))
+            dao.commit(b)
+            check(limit.spent(dao.ledger())==1580000L && limit.items(dao.ledger()).size==2)
+            dao.commit(dao.history(b.document).first().edit().copy(day="2026-04-04"))
+            check(limit.spent(dao.ledger())==1400000L)
+            val goal=Goal("g","Запас","2026-03","RUB",4000000)
+            dao.saveGoal(goal)
+            dao.contribute("manual","g","2026-03-10",2000000,null)
+            val move=Draft(kind=2,wallet="card",target="safe",day="2026-03-23",amount="15000")
+            dao.commit(move)
+            val before=dao.ledger().balances
+            dao.contribute("linked","g","",0,move.document)
+            check(runCatching { dao.contribute("dup","g","",0,move.document) }.isFailure)
+            suspend fun left()=dao.ledger().let { book->goal.amount-book.plans.progress(goal,book).sumOf { it.second } }
+            check(left()==500000L && dao.ledger().balances==before)
+            dao.commit(dao.history(move.document).first().edit().copy(amount="23000"))
+            check(left()==-300000L)
+            val changed=dao.ledger().balances
+            dao.removeContribution("linked")
+            check(dao.ledger().balances==changed && left()==2000000L)
+        }
+    }
+    @Test fun depositForecastIsNotIncomeAndSettlementIsUnique() = runBlocking {
+        open("bank").use { db ->
+            val dao=db.journal()
+            val deposit=Wallet("safe","Депозит","RUB",3650000,"2026-01-30")
+            dao.setup(Profile(),legacyWallets[0],deposit)
+            val terms=Contract("safe",1,DEPOSIT,"card","2026-01-30","2026-02-02",
+                terms="30.01.2026 31.01.2026 10\n01.02.2026 02.02.2026 20",calendar=365,capitalise=true)
+            dao.saveContract(terms)
+            check(terms.projection(dao.ledger()).map { it.expected }==listOf(2000L,4002L))
+            check(dao.ledger().live.isEmpty())
+            suspend fun pay()=dao.settle("safe",1,"2026-01-31","2026-01-31",1980,0,"Сверено")
+            pay()
+            check(runCatching { pay() }.isFailure)
+            val ledger=dao.ledger()
+            check(ledger.balances["safe"]==3651980L && ledger.live.size==1)
+            check(terms.projection(ledger).first().actual==1980L)
+            check(terms.projection(ledger).last().expected==4002L)
+            check(runCatching { dao.saveContract(terms.copy(version=2,terms=terms.terms+"\n01.02.2026 02.02.2026 30")) }.isFailure)
+            dao.saveContract(terms.copy(version=2,comment="Проверено"))
+            check(dao.ledger().contracts.size==2)
+        }
+    }
+
+    @Test fun cardToCardAndLoanOnlyChargeInterest() = runBlocking {
+        open("credit").use { db ->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0].copy(opening=-500000),
+                Wallet("card2","Вторая","RUB",0,"2024-01-01"))
+            val credit=Contract("card",1,CREDIT,"card2","2026-01-01","2026-01-31",minimumDue=500000)
+            dao.saveContract(credit)
+            dao.settle("card",1,"2026-01-31","2026-02-02",500000,0,"")
+            check(dao.ledger().balances==mapOf("card" to 0L,"card2" to -500000L))
+            check(totals(dao.wallets(),dao.ledger().live)["RUB"]==CashSummary())
+            dao.addWallet(Wallet("loan","Долг","RUB",-150000,"2025-01-01"))
+            dao.saveContract(Contract("loan",1,LOAN,"card","2026-02-01","2026-02-28","20.02.2026 1500 50"))
+            dao.settle("loan",1,"2026-02-20","2026-02-20",150000,5000,"")
+            check(dao.ledger().balances["loan"]==0L)
+            check(totals(dao.wallets(),dao.ledger().live)["RUB"]==CashSummary(0,5000))
+        }
+    }
+    @Test fun closeReturnsPrincipalOnceAndRestoresOnReversal() = runBlocking {
+        open("close").use { db ->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0],Wallet("s","Депозит","RUB",3650000,"2026-01-30"))
+            val c=Contract("s",1,DEPOSIT,"card","2026-01-30","2026-01-31","30.01.2026 31.01.2026 10",calendar=365)
+            dao.saveContract(c)
+            check(runCatching { dao.closeDeposit("s",1,"2026-01-31") }.isFailure)
+            dao.settle("s",1,"2026-01-31","2026-01-31",2000,0,"")
+            dao.closeDeposit("s",1,"2026-01-31")
+            val ledger=dao.ledger()
+            check(ledger.balances["s"]==0L && ledger.balances["card"]==4652000L)
+            check(ledger.wallets.last().archived)
+            check(totals(ledger.wallets,ledger.live)["RUB"]==CashSummary(2000L,0))
+            check(runCatching { dao.closeDeposit("s",1,"2026-01-31") }.isFailure)
+            dao.commit(ledger.payment("s","CLOSE")!!.edit(),true)
+            check(!dao.ledger().wallets.last().archived && dao.ledger().balances["s"]==3650000L)
+        }
+    }
 }

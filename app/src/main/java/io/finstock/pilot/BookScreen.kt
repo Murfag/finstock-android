@@ -68,8 +68,11 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
                     val iso=runCatching { parseDate(day) }.getOrNull()
                     require(iso!=null)
                     val row=draft.copy(day=iso)
-                    if(!confirmed && (row.base>0 || ledger.live.any { it.revision.day>iso })) {
-                        impacts=withContext(Dispatchers.Default) { ledger.impact(row,false) }
+                    if(!confirmed) {
+                        impacts=withContext(Dispatchers.Default) {
+                            limitWarnings(row,ledger)+if(row.base>0 || ledger.live.any { it.revision.day>iso })
+                                ledger.impact(row,false) else emptyList()
+                        }
                         if(impacts.isNotEmpty()) return@launch
                     }
                     dao.commit(row)
@@ -83,8 +86,8 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
         }
     }
     if(impacts.isNotEmpty()) AlertDialog(onDismissRequest={impacts=emptyList()},
-        title={Text("Изменятся последующие операции")},text={ImpactList(impacts)},
-        confirmButton={ TextButton({impacts=emptyList();finish(true,true)}) { Text("Пересчитать") } },
+        title={Text("Проверьте изменения")},text={ImpactList(impacts)},
+        confirmButton={ TextButton({impacts=emptyList();finish(true,true)}) { Text("Подтвердить") } },
         dismissButton={TextButton({impacts=emptyList()}) { Text("Назад") }})
     BackHandler { finish(false) }
     Sheet {
@@ -165,6 +168,8 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
     var settings by remember { mutableStateOf(false) }
     var cancelled by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var banking by remember { mutableStateOf(false) }
+    var planning by remember { mutableStateOf(false) }
     var filters by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(MoneyFilter()) }
     val visible=remember(ledger,filter,cancelled) { filter.select(ledger,cancelled) }
@@ -175,14 +180,24 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
         Editor(editing,ledger,dao,writer) { draft=null;details=null }
         return
     }
+    if(banking) {
+        BankScreen(ledger,dao,{banking=false}) { writer.write(it);draft=it;banking=false }
+        return
+    }
+    if(planning) {
+        PlanScreen(ledger,dao,{planning=false}) {filter=it;cancelled=false;planning=false}
+        return
+    }
     if(filters) {
-        FilterPage(filter,ledger,{filters=false}) { filter=it;filters=false }
+        FilterPage(filter.copy(limitId=""),ledger,{filters=false}) { filter=it;filters=false }
         return
     }
     if(settings) {
         BackHandler { settings=false }
         Sheet {
             Text("Настройки",style=MaterialTheme.typography.headlineSmall)
+            Button({banking=true;settings=false}) { Text("Банковские продукты") }
+            Button({planning=true;settings=false}) { Text("Лимиты и цели") }
             Button(changePin) { Text("Сменить PIN") }
             OutlinedButton(lock) { Text("Заблокировать") }
             OutlinedButton(addWallet) { Text("Добавить кошелёк") }

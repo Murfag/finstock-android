@@ -255,4 +255,27 @@ class JournalScreenTest {
         reverseExchange()
         awaitText("10000,00 ₽")
     }
+    @Test fun warnBeforeLimitAndConfirmOnce() {
+        click("Настройки")
+        click("Лимиты и цели")
+        click("+ Лимит")
+        type(0,"Покупки")
+        type(1,"100")
+        ui.onNodeWithText("Сохранить").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        awaitText("Покупки · 100,00 RUB")
+        click("Назад")
+        click("Расход")
+        type(0,"150")
+        type(1,"Запчасти")
+        click("Сохранить")
+        awaitText("Покупки · превышение на 50,00 RUB")
+        click("Подтвердить")
+        awaitText("9850,00 ₽")
+        click("Настройки")
+        click("Лимиты и цели")
+        awaitText("Превышение 50,00 RUB")
+        click("Операции")
+        awaitText("Найдено · 1")
+        awaitText("Запчасти")
+    }
 }

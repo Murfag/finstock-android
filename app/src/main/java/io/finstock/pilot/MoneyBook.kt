@@ -3,7 +3,7 @@ package io.finstock.pilot
 import androidx.room.*
 import java.math.RoundingMode
 
-val walletTypes = listOf("Карта","Наличные","Текущий счёт","Вклад","Накопительный","Кредитная карта","Другое")
+val walletTypes = listOf("Карта","Наличные","Текущий счёт","Вклад","Накопительный","Кредитная карта","Кредит","Другое")
 
 @Entity(foreignKeys=[ForeignKey(Category::class,["id"],["parent"])],indices=[Index("parent")])
 data class Category(@PrimaryKey val id: String, val kind: Int, val name: String,
@@ -107,9 +107,10 @@ class Valuation(wallets: List<Wallet>, newestFirst: List<Posted>) {
 data class MoneyFilter(
     val since:String="", val until:String="", val wallet:String="", val kind:Int?=null,
     val business:Boolean?=null, val category:String="", val tags:String="", val text:String="",
-    val min:Long?=null, val max:Long?=null, val byAmount:Boolean=false, val ascending:Boolean=false
+    val min:Long?=null, val max:Long?=null, val byAmount:Boolean=false, val ascending:Boolean=false, val limitId:String=""
 ) {
     fun select(ledger: Ledger, cancelled:Boolean=false): List<Posted> {
+        if(limitId.isNotBlank()) return if(cancelled) emptyList() else ledger.plans.limits.find { it.id==limitId }?.items(ledger).orEmpty()
         val tree=Directory(ledger.categories)
         val wanted=splitTags(tags).map { it.lowercase() }.toSet()
         val rows=ledger.rows.filter { row ->

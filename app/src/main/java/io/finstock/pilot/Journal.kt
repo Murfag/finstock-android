@@ -89,7 +89,8 @@ data class Posted(@Embedded val revision: Revision, val wallet: String, val amou
     }
 }
 
-data class Ledger(val wallets: List<Wallet>, val rows: List<Posted>, val draft: Draft?, val categories: List<Category> = emptyList()) {
+data class Ledger(val wallets: List<Wallet>, val rows: List<Posted>, val draft: Draft?, val categories: List<Category> = emptyList(), val plans:Plans=Plans(),
+                  val contracts:List<Contract> = emptyList(),val settlements:List<Settlement> = emptyList()) {
     val valuation by lazy { Valuation(wallets,rows) }
     val live = rows.filterNot { it.revision.voided }
     val balances = wallets.associate { it.id to it.opening }.toMutableMap().apply {
@@ -112,8 +113,112 @@ WHERE r.version=(SELECT max(p.version) FROM Revision p WHERE p.document=r.docume
 abstract class Journal {
     // Room observes changes to journal tables. SELECT EXISTS keeps the signal independent of ledger size.
     @Query("""SELECT EXISTS(SELECT 1 FROM Wallet) + EXISTS(SELECT 1 FROM Revision)
-                 + EXISTS(SELECT 1 FROM Movement) + EXISTS(SELECT 1 FROM Profile) + EXISTS(SELECT 1 FROM Category)""")
+                 + EXISTS(SELECT 1 FROM Movement) + EXISTS(SELECT 1 FROM Profile) + EXISTS(SELECT 1 FROM Category)
+                 + EXISTS(SELECT 1 FROM SpendingLimit) + EXISTS(SELECT 1 FROM Goal) + EXISTS(SELECT 1 FROM Contribution)
+                 + EXISTS(SELECT 1 FROM Contract) + EXISTS(SELECT 1 FROM Settlement)""")
     abstract fun changes(): kotlinx.coroutines.flow.Flow<Int>
+
+    @Query("SELECT * FROM SpendingLimit ORDER BY start DESC") protected abstract suspend fun limits():List<SpendingLimit>
+    @Query("SELECT * FROM Goal ORDER BY month DESC") protected abstract suspend fun goals():List<Goal>
+    @Query("SELECT * FROM Contribution ORDER BY day DESC") protected abstract suspend fun contributions():List<Contribution>
+    @Upsert protected abstract suspend fun writeLimit(row:SpendingLimit)
+    @Upsert protected abstract suspend fun writeGoal(row:Goal)
+    @Insert protected abstract suspend fun putContribution(row:Contribution)
+    @Query("DELETE FROM Contribution WHERE id=:id") abstract suspend fun removeContribution(id:String)
+    @Query("DELETE FROM SpendingLimit WHERE id=:id") abstract suspend fun removeLimit(id:String)
+    @Transaction
+    open suspend fun saveLimit(row:SpendingLimit) {
+        require(row.name.isNotBlank() && row.amount>0 && wallets().any { it.currency==row.currency })
+        require(java.time.LocalDate.parse(row.start)<=java.time.LocalDate.parse(row.end))
+        if(row.categoryId!=null) require(categories().any { it.id==row.categoryId && it.kind==0 })
+        writeLimit(row)
+    }
+    @Transaction
+    open suspend fun saveGoal(row:Goal) {
+        require(row.name.isNotBlank() && row.amount>0 && wallets().any { it.currency==row.currency })
+        java.time.YearMonth.parse(row.month)
+        goals().firstOrNull { it.id==row.id }?.let {
+            require(it.month==row.month && it.currency==row.currency)
+        }
+        writeGoal(row)
+    }
+    @Transaction
+    open suspend fun contribute(id:String,goalId:String,day:String,amount:Long,document:String?) {
+        val goal=goals().first { it.id==goalId }
+        if(document==null) {
+            require(amount>0 && java.time.YearMonth.from(java.time.LocalDate.parse(day)).toString()==goal.month)
+            putContribution(Contribution(id,goalId,day,amount,null))
+        } else {
+            val row=history(document).first()
+            require(!row.revision.voided && row.revision.kind==2 && row.revision.day.startsWith(goal.month))
+            require(wallets().any { it.id==row.target && it.currency==goal.currency })
+            putContribution(Contribution(id,goalId,row.revision.day,0,document))
+        }
+    }
+
+    @Query("SELECT * FROM Contract ORDER BY version DESC") protected abstract suspend fun contracts():List<Contract>
+    @Query("SELECT * FROM Settlement") protected abstract suspend fun settlements():List<Settlement>
+    @Insert protected abstract suspend fun insertContract(row:Contract)
+    @Upsert protected abstract suspend fun writeSettlement(row:Settlement)
+
+    @Transaction
+    open suspend fun saveContract(row:Contract) {
+        val book=ledger()
+        row.validate(book)
+        val old=book.contracts.firstOrNull { it.wallet==row.wallet }
+        require(row.version==(old?.version ?: 0)+1 && (old==null || old.type==row.type))
+        if(old!=null && row.type!=CREDIT) {
+            require(old.start==row.start)
+            val dates=book.settlements.filter { it.wallet==row.wallet && book.payment(it.wallet,it.period)!=null }.map { it.period }
+            if(dates.isNotEmpty()) {
+                val keys=if(row.type==LOAN) row.schedule().map { it.date } else row.projection(book).map { it.date }
+                require(dates.all { it in keys })
+            }
+        }
+        insertContract(row)
+    }
+
+    @Transaction
+    open suspend fun settle(wallet:String,version:Int,period:String,day:String,amount:Long,interest:Long,reason:String) {
+        val book=ledger()
+        val terms=book.contracts.first { it.wallet==wallet }
+        check(terms.version==version && book.payment(wallet,period)==null)
+        val credit=terms.type==CREDIT || terms.type==LOAN
+        val principal=if(terms.type==LOAN) terms.schedule().first { it.date==period }.principal else amount
+        val expected=when(terms.type) {
+            LOAN -> terms.schedule().first { it.date==period }.interest
+            CREDIT -> { require(period==terms.end);terms.minimumDue ?: amount }
+            else -> terms.projection(book).first { it.date==period }.expected
+        }
+        val value=if(terms.type==LOAN) interest else amount
+        require(value==expected || reason.isNotBlank())
+        require(amount>0 && interest>=0 && reason.length<=256 && amount==principal)
+        val from=if(credit) terms.other else if(terms.capitalise) wallet else terms.other
+        val target=if(credit) wallet else ""
+        val payment=Draft(kind=if(credit) 2 else 1,wallet=from,target=target,day=day,
+            amount=display(amount),fee=if(credit && interest>0) display(interest) else "",
+            label=if(credit) "" else "Проценты",title=if(credit) "Погашение" else "Проценты",
+            note=reason,business=book.wallets.first { it.id==wallet }.business)
+        check(commit(payment,source="Выписка"))
+        writeSettlement(Settlement(wallet,period,expected,payment.document,value,day,reason,version))
+    }
+    @Transaction
+    open suspend fun closeDeposit(wallet:String,version:Int,day:String) {
+        val book=ledger()
+        val agreement=book.contracts.first { it.wallet==wallet }
+        require(agreement.version==version && agreement.type in listOf(DEPOSIT,SAVINGS))
+        require(day>=agreement.end && book.payment(wallet,"CLOSE")==null && book.draft==null)
+        require(book.live.none { it.revision.day>day && (it.wallet==wallet || it.target==wallet) })
+        if(agreement.terms.isNotBlank()) require(agreement.projection(book).all { it.actual!=null || it.expected==0L })
+        val balance=book.balances.getValue(wallet)
+        require(balance>0)
+        val current=book.wallets.first { it.id==wallet }
+        val row=Draft(kind=2,wallet=wallet,target=agreement.other,day=day,amount=display(balance),
+            title="Возврат вклада",business=current.business)
+        check(commit(row,source="Закрытие вклада"))
+        writeSettlement(Settlement(wallet,"CLOSE",balance,row.document,balance,day,"",version))
+        updateWallet(current.copy(archived=true))
+    }
 
     @Query("SELECT * FROM Profile WHERE id=1") abstract suspend fun profile(): Profile?
     @Insert protected abstract suspend fun addProfile(profile: Profile)
@@ -135,6 +240,7 @@ abstract class Journal {
         val wallet=all.first { it.id==id }
         val clean=name.trim()
         require(clean.length in 1..80 && all.none { it.id!=id && it.name.equals(clean,true) })
+        if(wallet.archived && !archived) require(ledger().payment(id,"CLOSE")==null)
         if(archived) {
             require(all.any { it.id!=id && !it.archived })
             require(draft()?.let { it.wallet==id || it.target==id } != true)
@@ -165,7 +271,7 @@ abstract class Journal {
     }
 
     @Transaction
-    open suspend fun ledger() = Ledger(wallets(), current(), draft(), categories())
+    open suspend fun ledger() = Ledger(wallets(), current(), draft(), categories(),Plans(limits(),goals(),contributions()),contracts(),settlements())
 
     @Transaction
     open suspend fun setup(profile: Profile, first: Wallet, extra: Wallet? = null) {
@@ -252,10 +358,20 @@ abstract class Journal {
             require(!cancel)
             addDocument(Document(row.document))
         } else {
+            if(!cancel && settlements().any { it.document==row.document }) {
+                check(prior.wallet==proposed.wallet && prior.target==proposed.target && prior.revision.kind==row.kind)
+                check((prior.amount==debit && prior.fee==fee) || row.note.isNotBlank())
+            }
             check(links(row.document).isEmpty()) { "Есть связанные документы" }
             if (cancel) check(prior.copy(creation=0,revision = rev) == proposed &&
                 prior.revision.copy(action=rev.action,version=rev.version,recorded=rev.recorded,
                     source=rev.source,voided=true)==rev)
+        }
+        if(cancel && settlements().any { it.period=="CLOSE" && it.document==row.document }) {
+            updateWallet(from.copy(archived=false))
+        } else if(cancel && (from.archived || to?.archived==true)) {
+            val closed=settlements().filter { it.period=="CLOSE" && (it.wallet==from.id || it.wallet==to?.id) }
+            for(item in closed) check(history(item.document).first().revision.voided)
         }
         addRevision(rev)
         addMovement(Movement(row.action, 0, from.id, debit))
@@ -299,8 +415,8 @@ val legacyWallets = listOf(Wallet("card","Карта","RUB",1000000,"0001-01-01"
     Wallet("cash","Наличные","USD",0,"0001-01-01"))
 
 @Database(entities = [Entry::class, Profile::class, Wallet::class, Document::class, Revision::class,
-    Movement::class, Dependency::class, Outbound::class, Draft::class, Category::class], version = 3,
-    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class),AutoMigration(from=2,to=3)])
+    Movement::class, Dependency::class, Outbound::class, Draft::class, Category::class, SpendingLimit::class, Goal::class, Contribution::class, Contract::class, Settlement::class], version = 5,
+    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class),AutoMigration(from=2,to=3),AutoMigration(from=3,to=4),AutoMigration(from=4,to=5)])
 abstract class PilotDb : RoomDatabase() {
     abstract fun journal(): Journal
 }

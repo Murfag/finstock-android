@@ -1,0 +1,219 @@
+package io.finstock.pilot
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import java.time.LocalDate
+import kotlinx.coroutines.launch
+
+private fun String.optionalDay()=if(isBlank()) "" else parseDate(this)
+private fun String.dateOrEmpty()=if(isBlank()) "" else dateLabel(this)
+private fun String.optionalMoney()=if(isBlank()) null else if(matches(Regex("0([,.]0{1,2})?"))) 0L else minor(this)
+
+@Composable
+private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?,save:(Contract)->Unit) {
+    val now=LocalDate.now()
+    var type by remember { mutableStateOf(previous?.type ?: account.type.takeIf { it in listOf(SAVINGS,CREDIT,LOAN) } ?: DEPOSIT) }
+    var other by remember { mutableStateOf(others.find { it.id==previous?.other } ?: others.first()) }
+    var start by remember { mutableStateOf(dateLabel(previous?.start ?: maxOf(account.since,now.toString()))) }
+    var end by remember { mutableStateOf(dateLabel(previous?.end ?: now.plusMonths(1).toString())) }
+    var terms by remember { mutableStateOf(previous?.terms.orEmpty()) }
+    var capitalise by remember { mutableStateOf(previous?.capitalise ?: false) }
+    var monthly by remember { mutableStateOf(previous?.monthly ?: true) }
+    var minimum by remember { mutableStateOf(previous?.minimum ?: false) }
+    var daily by remember { mutableStateOf(previous?.daily ?: false) }
+    var calendar by remember { mutableIntStateOf(previous?.calendar ?: 0) }
+    var credit by remember { mutableStateOf(previous?.limit?.let(::display).orEmpty()) }
+    var mandatory by remember { mutableStateOf(previous?.minimumDue?.let(::display).orEmpty()) }
+    var grace by remember { mutableStateOf(previous?.graceAmount?.let(::display).orEmpty()) }
+    var due by remember { mutableStateOf(previous?.due.orEmpty().dateOrEmpty()) }
+    var graceDate by remember { mutableStateOf(previous?.graceDate.orEmpty().dateOrEmpty()) }
+    var note by remember { mutableStateOf(previous?.comment.orEmpty()) }
+    var invalid by remember { mutableStateOf(false) }
+    val investment=type==DEPOSIT || type==SAVINGS
+    Text(account.name+" · "+account.currency,style=MaterialTheme.typography.titleLarge)
+    if(previous==null) Choice("Продукт",type,listOf(DEPOSIT,SAVINGS,CREDIT,LOAN),{it}) {type=it;terms=""}
+    else Text(type+" · новая версия условий")
+    Choice(if(investment) "Связанный счёт" else "Откуда погашать",other,others,{it.name}) {other=it}
+    Field(start,if(type==CREDIT) "Начало расчётного периода" else "Начало договора") { start=it }
+    Field(end,if(type==CREDIT) "Конец расчётного периода" else "Окончание договора") { end=it }
+    if(investment) {
+        Text("Прогноз использует остаток этого кошелька и движения по датам. Для пополнения и снятия оформите перевод.")
+        Text("По одной ставке в строке. Укажите начало, конец и процент за год. Обе границы входят в период.")
+        OutlinedTextField(terms,{ terms=it.take(32000) },Modifier.fillMaxWidth(),minLines=2,
+            label={Text("Ставки")},placeholder={Text("01.01.2026 31.01.2026 10,5")})
+        Choice("Дней в году",calendar,listOf(0,365,366,360),{if(it==0) "По календарю" else it.toString()}) {calendar=it}
+        Choice("Основа",minimum,listOf(false,true),{if(it) "Минимум за период" else "На каждый день"}) {minimum=it}
+        Choice("Выплаты",monthly,listOf(true,false),{if(it) "В конце месяца" else "В конце срока"}) {monthly=it}
+        Choice("Округлять",daily,listOf(false,true),{if(it) "Ежедневно" else "При выплате"}) {daily=it}
+        Row { Checkbox(capitalise,{capitalise=it});Text("Капитализация со следующего дня",Modifier.padding(top=10.dp)) }
+        Text("Проценты зачисляются на "+if(capitalise) account.name else other.name)
+    } else if(type==CREDIT) {
+        Text("Введите сведения по выписке. Срок и сумма для льготы берутся из договора.")
+        Field(credit,"Кредитный лимит") {credit=it}
+        Field(mandatory,"Обязательный платёж") {mandatory=it}
+        Field(due,"Внести до · ДД.ММ.ГГГГ") {due=it}
+        Field(grace,"Для сохранения льготы") {grace=it}
+        Field(graceDate,"Льгота до · ДД.ММ.ГГГГ") {graceDate=it}
+    } else {
+        Text("Для выдачи кредита оформите перевод с долгового счёта на карту. Для уже взятого кредита укажите отрицательный начальный остаток.")
+        Text("По одному платежу в строке. Дата, основной долг и проценты.")
+        OutlinedTextField(terms,{terms=it.take(32000)},Modifier.fillMaxWidth(),minLines=3,
+            label={Text("График")},placeholder={Text("20.02.2026 1500 50")})
+    }
+    Field(note,"Примечание") {note=it}
+    if(invalid) Text("Проверьте даты и суммы.",color=MaterialTheme.colorScheme.error)
+    Button({
+        val row=runCatching { Contract(account.id,(previous?.version ?: 0)+1,type,other.id,parseDate(start),parseDate(end),
+            terms.trim(),calendar,capitalise,minimum,monthly,daily,credit.optionalMoney(),mandatory.optionalMoney(),
+            grace.optionalMoney(),graceDate.optionalDay(),due.optionalDay(),note) }.getOrNull()
+        invalid=row==null
+        if(row!=null) save(row)
+    }) { Text("Сохранить условия") }
+}
+
+private data class PayForm(val period:String,val amount:Long,val fee:Long=0)
+@Composable
+fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
+    val wallets=book.wallets.filterNot { it.archived }
+    val scope=journalScope()
+    var wallet by remember { mutableStateOf(wallets.first().id) }
+    if(wallets.none { it.id==wallet }) {
+        LaunchedEffect(wallets) { wallet=wallets.first().id }
+        return
+    }
+    val account=wallets.first { it.id==wallet }
+    val other=wallets.filter { it.currency==account.currency && it.id!=wallet }
+    val history=book.contracts.filter { it.wallet==wallet }
+    val contract=history.firstOrNull()
+    val balance=book.balances.getValue(wallet)
+    var edit by remember(wallet) { mutableStateOf(false) }
+    var versions by remember(wallet) { mutableStateOf(false) }
+    var pay by remember(wallet) { mutableStateOf<PayForm?>(null) }
+    var error by remember(wallet) { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    fun run(action:suspend ()->Unit) {
+        if(busy) return
+        busy=true
+        scope.launch {
+            try { action(); edit=false; pay=null;error="" }
+            catch (_:Exception) {error="Проверьте условия и даты, сумму или повтор платежа. Для расхождения укажите пояснение."}
+            finally {busy=false}
+        }
+    }
+    fun back() {
+        if(busy) return
+        error=""
+        when { pay!=null -> pay=null; edit->edit=false; versions->versions=false;else->close() }
+    }
+    BackHandler {back()}
+    Sheet {
+        TextButton({back()}) {Text("Назад")}
+        Text("Банковские продукты",style=MaterialTheme.typography.headlineSmall)
+        if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+        val payment=pay
+        if(payment!=null && contract!=null) {
+            var day by remember { mutableStateOf(dateLabel(LocalDate.now().toString())) }
+            var amount by remember { mutableStateOf(if(payment.amount==0L) "" else display(payment.amount)) }
+            var fee by remember { mutableStateOf(display(payment.fee)) }
+            var note by remember { mutableStateOf("") }
+            Text(account.name+" · "+dateLabel(payment.period))
+            Text("По плану "+display(payment.amount)+" "+account.currency)
+            Field(day,"Дата по выписке") {day=it}
+            Field(amount,if(contract.type==LOAN) "Основной долг" else "Фактическая сумма") {amount=it}
+            if(contract.type==LOAN || contract.type==CREDIT) Field(fee,"Проценты и комиссия") {fee=it}
+            Field(note,"Пояснение при расхождении") {note=it}
+            Button({run {dao.settle(wallet,contract.version,payment.period,parseDate(day),minor(amount),fee.optionalMoney() ?: 0L,note)}},
+                enabled=!busy) {Text("Подтвердить по выписке")}
+        } else if(edit && other.isNotEmpty()) {
+            ContractEditor(account,other,contract) {row-> run {dao.saveContract(row)} }
+        } else if(versions) {
+            history.forEach { row->
+                Text("Версия "+row.version+" · "+row.type,style=MaterialTheme.typography.titleMedium)
+                Text(dateLabel(row.start)+" – "+dateLabel(row.end))
+                if(row.terms.isNotBlank()) Text(row.terms)
+                if(row.type==CREDIT) Text("Лимит "+(row.limit?.let(::display) ?: "не указан")+" · платёж "+(row.minimumDue?.let(::display) ?: "не указан"))
+                if(row.comment.isNotBlank()) Text(row.comment)
+                HorizontalDivider()
+            }
+        } else {
+            Choice("Счёт",account,wallets,{it.name}) {wallet=it.id}
+            Text(display(balance)+" "+account.currency,style=MaterialTheme.typography.titleLarge)
+            if(other.isEmpty()) Text("Добавьте второй кошелёк в той же валюте для зачислений или погашения.")
+            else Button({edit=true}) {Text(if(contract==null) "Добавить договор" else "Изменить условия")}
+            if(contract!=null) {
+                val c=contract
+                Text(c.type+" · "+dateLabel(c.start)+" – "+dateLabel(c.end))
+                TextButton({versions=true}) {Text("История условий")}
+                val connected=other.find { it.id==c.other }
+                if(connected!=null) {
+                    fun move(out:Boolean,amount:String="") {
+                        transfer(Draft(kind=2,wallet=if(out) wallet else c.other,target=if(out) c.other else wallet,
+                            amount=amount,business=account.business))
+                    }
+                    Row {
+                        TextButton({move(false)}) { Text("Пополнить") }
+                        TextButton({move(true)}) { Text(if(c.type==LOAN) "Выдать кредит" else "Снять") }
+                    }
+                }
+                when(c.type) {
+                    DEPOSIT,SAVINGS -> {
+                        val periods=remember(book,c) { runCatching { c.projection(book) }.getOrNull() }
+                        if(periods==null) Text("Нужны данные договора. Проверьте интервалы ставок и остатки.")
+                        else {
+                            Text("План процентов за срок · "+display(periods.sumOf { it.expected }))
+                            Text("Подтверждено · "+display(periods.sumOf { it.actual ?: 0L }))
+                            Text("Прогноз не меняет баланс.")
+                            for(p in periods) {
+                                HorizontalDivider()
+                                Text(dateLabel(p.date)+" · план "+display(p.expected))
+                                if(p.actual!=null) {
+                                    Text("Факт "+display(p.actual)+" · "+dateLabel(p.paidDay!!))
+                                    book.payment(wallet,p.date)?.revision?.note?.takeIf { it.isNotBlank() }?.let { Text(it) }
+                                } else TextButton({pay=PayForm(p.date,p.expected)}) {Text("Сверить")}
+                            }
+                        }
+                        if(connected!=null && balance>0) TextButton({
+                            transfer(Draft(kind=2,wallet=wallet,target=c.other,amount=display(balance),title="Возврат вклада",business=account.business))
+                        }) {Text("Перевести весь остаток")}
+                        if(connected!=null && balance>0 && LocalDate.now().toString()>=c.end) {
+                            var confirm by remember { mutableStateOf(false) }
+                            OutlinedButton({confirm=true}) {Text("Закрыть вклад")}
+                            if(confirm) AlertDialog(onDismissRequest={confirm=false},
+                                title={Text("Закрыть вклад и отправить счёт в архив?")},
+                                text={Text("Проверьте начисления. На счёт "+connected.name+" поступит "+display(balance)+" "+account.currency+".")},
+                                confirmButton={ TextButton({confirm=false;run { dao.closeDeposit(wallet,c.version,LocalDate.now().toString()) }}) {Text("Закрыть")} },
+                                dismissButton={TextButton({confirm=false}) {Text("Назад")}})
+                        }
+                    }
+                    CREDIT -> {
+                        val used=(-balance).coerceAtLeast(0)
+                        Text("Долг "+display(used))
+                        c.limit?.let { Text("Лимит "+display(it)+" · доступно "+display((it-used).coerceAtLeast(0))) }
+                        if(c.limit==null || c.minimumDue==null || c.due.isEmpty() || c.graceAmount==null || c.graceDate.isEmpty())
+                            Text("Нужны данные договора")
+                        c.minimumDue?.let {Text("Обязательный платёж "+display(it)+" · "+c.due.dateOrEmpty())}
+                        c.graceAmount?.let {Text("Для сохранения льготы "+display(it)+" · "+c.graceDate.dateOrEmpty())}
+                        val paid=book.payment(wallet,c.end)
+                        if(paid==null) Button({pay=PayForm(c.end,c.minimumDue ?: 0)}) {Text("Внести платёж")}
+                        else Text("Подтверждено "+display(paid.received!!))
+                    }
+                    LOAN -> {
+                        Text("К погашению "+display((-balance).coerceAtLeast(0)))
+                        if(c.terms.isBlank()) Text("Нужны данные договора")
+                        else for(p in c.schedule()) {
+                            HorizontalDivider()
+                            Text(dateLabel(p.date)+" · долг "+display(p.principal)+" · проценты "+display(p.interest))
+                            val paid=book.payment(wallet,p.date)
+                            if(paid==null) TextButton({pay=PayForm(p.date,p.principal,p.interest)}) {Text("Погасить")}
+                            else Text("Внесено "+display(paid.received!!)+" и "+display(paid.fee))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
