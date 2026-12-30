@@ -39,6 +39,20 @@ def verify(path, price):
         require(len(items)==2 and sum(v for _, v in items)==total, "Output value")
         for marker, amount in (("№ 1", price/2+1), ("№ 2", price/2+Decimal("2.50"))):
             require([v for k, v in items if marker in k]==[amount], "Distribution")
+        if price == 60:
+            require("Изменение запасов" not in book, "Baseline should not compare itself")
+        else:
+            changes = list(book["Изменение запасов"].values)[1:]
+            gap = Decimal(60) - price
+            expected = {"material": gap, "label": 0, "short": -gap/2, "long": -gap/2}
+            require(len(changes) == len(expected), "Inventory comparison rows")
+            for key, value in expected.items():
+                matches = [(title, amount) for day, title, amount, ref in changes
+                           if ref == f"Товар {key} · склад s" and day == "2026-03-05"]
+                require(len(matches) == 1 and "По экземпляру" in matches[0][0], "Source of inventory delta")
+                require(Decimal(str(matches[0][1])) == value, "Incorrect stock change")
+            require(sum(Decimal(str(row[2])) for row in changes) == 0, "Net stock change")
+            sections["Изменение запасов"] = changes
         return sections
     finally:
         book.close()

@@ -30,8 +30,8 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             }
         }
     }
-    if(method!=methods.first()) {
-        val delta=a.comparison(first,last,method,client,r)
+    val delta=if(method==methods.first()) null else a.comparison(first,last,method,client,r)
+    if(delta!=null) {
         lines.add(Figure(last,"Отклонение результата сделок от оценки по экземпляру",delta.resultDelta))
         lines.add(Figure(last,"Отклонение ожидаемого результата",delta.expectedDelta))
         if(client.isBlank()) {
@@ -40,6 +40,20 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         }
     }
     table("Итоги",lines)
+    if(delta!=null) {
+        fun changes(name:String,rows:List<Figure>) {
+            if(rows.isNotEmpty()) table(name,rows.map {
+                it.copy(title=it.title+" · "+requireNotNull(it.valuation).label(method),
+                    document=it.lot?.let {lot->"Товар "+lot.first+" · склад "+lot.second} ?: it.document)
+            })
+        }
+        changes("Изменение сделок",delta.saleChanges())
+        changes("Изменение ожидаемых",delta.expectedChanges())
+        if(client.isBlank()) {
+            changes("Изменение до налогов",delta.beforeChanges())
+            changes("Изменение запасов",delta.stockChanges())
+        }
+    }
     table("Сделки",r.earned)
     table("Ожидается",r.expected)
     if(r.earned.isNotEmpty()) table("Расчёт сделок",a.marginEntries(r.earned,last,method))

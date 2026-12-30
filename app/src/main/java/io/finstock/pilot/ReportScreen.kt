@@ -116,13 +116,14 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
             if(rows!=null) {
                 val current=doc
                 if(current==null) {
-                    DetailRows(rows) {doc=it}
+                    DetailRows(rows,applied[2]) {doc=it}
                 } else {
                     val doc=current.document
                     Text(current.title,style=MaterialTheme.typography.titleLarge)
-                    Text(dateLabel(current.day)+" · "+rubles(current.value))
+                    Text(dateLabel(current.day)+" · "+if(current.valuation==null) rubles(current.value) else "Изменение · "+rubles(current.value))
+                    current.valuation?.let {Text(it.label(applied[2]))}
                     if(current.settlement.isNotBlank()) LoanDetails(a,current)
-                    else if(current.lot!=null) LotDetails(a,current,method)
+                    else if(current.lot!=null) LotDetails(a,current,applied[2])
                     else if(current.purchaseRole.isNotBlank()) PurchaseDetails(a,current)
                     else when(current.origin) {
                         ReportOrigin.SALE,ReportOrigin.CURRENT_SALE -> SaleDetails(a,current,parseDate(applied[1]),applied[2])
@@ -153,8 +154,27 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
             if(mode in listOf("Бизнес","Склад","Производство","Доходность")) {
                 if(method!=methods.first()) {
                     Text("Отклонение от оценки по экземпляру",style=MaterialTheme.typography.titleMedium)
-                    Text("По сделкам "+rubles(compare.resultDelta)+" · ожидается "+rubles(compare.expectedDelta))
-                    if(client.isBlank()) Text("До налогов "+rubles(compare.beforeDelta)+" · запасы "+rubles(compare.inventoryDelta))
+                    @Composable fun change(title:String,value:Long?,source:()->List<Figure>) {
+                        TextButton(enabled=!busy,onClick={
+                            if(!busy) {
+                                busy=true
+                                scope.launch {
+                                    try {
+                                        details=withContext(Dispatchers.Default) {source()}
+                                        error=""
+                                    } catch(ex:CancellationException) {throw ex}
+                                    catch(_:Exception) {error="Не удалось сопоставить строки двух оценок. Пересчитайте отчёт."}
+                                    finally {busy=false}
+                                }
+                            }
+                        }) {Text(title+" · "+rubles(value))}
+                    }
+                    change("Изменение результата сделок",compare.resultDelta,compare::saleChanges)
+                    change("Изменение ожидаемого результата",compare.expectedDelta,compare::expectedChanges)
+                    if(client.isBlank()) {
+                        change("Изменение до налогов",compare.beforeDelta,compare::beforeChanges)
+                        change("Изменение стоимости запасов",compare.inventoryDelta,compare::stockChanges)
+                    }
                     Text("Изменён только отчёт. Физические остатки не менялись.")
                 }
                 if(compare.missing.isNotEmpty()) TextButton({details=compare.missing}) {

@@ -25,6 +25,25 @@ class ReportDbTest {
         check(chartTotals(rows,"Как в отчёте").map {it.name}==rows.map {it.first})
     }
 
+    @Test fun valuationDeltasKeepUnknownCostsAndSignedLossesBySource() {
+        val day="2026-03-01"
+        val first=Figure(day,"Рулон",null,lot="a" to "s")
+        val second=Figure(day,"Рулон",500L,lot="b" to "s")
+        val expense=Figure(day,"Аренда",100L,"mixed")
+        val loss=Figure(day,"Брак",400L,"mixed",origin=ReportOrigin.LOSS)
+        val actual=PeriodResult(emptyList(),emptyList(),listOf(expense,loss),emptyList(),emptyList(),
+            emptyList(),java.math.BigDecimal.ZERO,emptyList(),listOf(first,second),0)
+        val selected=actual.copy(common=listOf(expense,loss.copy(value=300L)),
+            inventory=listOf(second.copy(value=300L),first.copy(value=200L)))
+        val pair=CostComparison(actual,selected)
+        val inventory=pair.stockChanges()
+        check(inventory.map {it.value}==listOf(-200L,null) && pair.inventoryDelta==null)
+        check(inventory.last().lot==first.lot && inventory.last().valuation==ValuationPair(null,200L))
+        val before=pair.beforeChanges()
+        check(before.map {it.value}==listOf(0L,100L) && before.sumKnown()==pair.beforeDelta)
+        check(before.last().origin==ReportOrigin.LOSS && before.last().valuation==ValuationPair(-400L,-300L))
+    }
+
     @Test fun extendedJournalExceedsPreviousExchangeLimit()=runBlocking {
         val timing=volumeProbe(RuntimeEnvironment.getApplication(),1800)
         check(timing.split(",").size==5)
@@ -198,6 +217,12 @@ class ReportDbTest {
                 val diff=listOf(0L,16364L,30000L)[i]
                 check(comparison.resultDelta==diff && comparison.beforeDelta==diff && comparison.inventoryDelta==diff)
                 check(comparison.expectedDelta==0L && comparison.missing.isEmpty())
+                val change=comparison.saleChanges().single()
+                check(change.value==diff && change.document=="goods" && change.origin==ReportOrigin.SALE)
+                check(change.valuation==ValuationPair(102000L,102000L+diff))
+                check(comparison.beforeChanges().sumKnown()==comparison.beforeDelta)
+                check(comparison.stockChanges().sumKnown()==comparison.inventoryDelta)
+                check(comparison.expectedChanges().single().document=="service" && comparison.expectedChanges().sumKnown()==0L)
                 val detail=a.dealDetail("goods",date,method)
                 check(detail.inventory==252000L-diff && detail.lines.single().value==detail.inventory)
                 check(detail.lines.single().title.endsWith("12 кг"))
@@ -219,6 +244,14 @@ class ReportDbTest {
                 check(report.table("Остатки").rows.single()[1]!!.contains("кг"))
                 val filtered=statementRows(a,day,date,method,"client")
                 check(filtered.table("Расчёт сделок").rows==breakdown)
+                if(i==0) check(report.sheets.none {it.name.startsWith("Изменение ")})
+                else {
+                    val deltaRow=report.table("Изменение сделок").rows.single()
+                    check(deltaRow[3]=="goods" && deltaRow[2]==display(diff).replace(',','.'))
+                    check(deltaRow[1]!!.contains(requireNotNull(change.valuation).label(method)))
+                    check(filtered.table("Изменение сделок").rows.single()==deltaRow)
+                    check(filtered.sheets.none {it.name=="Изменение запасов" || it.name=="Изменение до налогов"})
+                }
                 check(filtered.table("Сводка · Клиент").rows==lines)
                 check(filtered.sheets.none {it.name=="Остатки" || it.name=="Сводка · Город"})
                 check(Exchange.write(filtered,report=true).size>500)

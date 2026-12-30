@@ -157,11 +157,13 @@ internal fun orderedDetails(rows:List<Figure>,query:String,order:String):List<Fi
 }
 
 @Composable
-internal fun DetailRows(rows:List<Figure>,open:(Figure)->Unit) {
+internal fun DetailRows(rows:List<Figure>,method:String=methods.first(),open:(Figure)->Unit) {
     var query by rememberSaveable {mutableStateOf("")}
     var order by rememberSaveable {mutableStateOf(detailOrders.first())}
     val total=remember(rows) {runCatching {rows.sumKnown()}.getOrNull()}
     Text("Расшифровка · "+rubles(total),style=MaterialTheme.typography.titleLarge)
+    if(rows.firstOrNull()?.valuation!=null)
+        Text("Изменение равно выбранной оценке за вычетом оценки по экземпляру. Расходы в прибыли показаны со знаком минус.")
     if(rows.size>1) {
         Field(query,"Поиск в расшифровке") {query=it}
         Choice("Порядок",order,detailOrders,{it}) {order=it}
@@ -173,7 +175,8 @@ internal fun DetailRows(rows:List<Figure>,open:(Figure)->Unit) {
     }
     key(query,order) {
         ReportPage(filtered) {x->
-            val label=dateLabel(x.day)+" · "+x.title+" · "+rubles(x.value)
+            val label=dateLabel(x.day)+" · "+x.title+" · "+rubles(x.value)+
+                (x.valuation?.let {"\n"+it.label(method)} ?: "")
             if(x.document.isNotBlank() || x.lot!=null || x.settlement.isNotBlank())
                 TextButton({open(x)}) {Text(label)}
             else Text(label)

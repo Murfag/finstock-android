@@ -85,7 +85,7 @@ enum class ReportOrigin { MONEY, SALE, CURRENT_SALE, TAX, LOSS }
 
 data class Figure(val day:String,val title:String,val value:Long?,val document:String="",val lot:Pair<String,String>?=null,
     val purchaseRole:String="",val settlement:String="",val origin:ReportOrigin=ReportOrigin.MONEY,
-    val hours:BigDecimal?=null,val taxBill:String="")
+    val hours:BigDecimal?=null,val taxBill:String="",val valuation:ValuationPair?=null)
 fun List<Figure>.sumKnown():Long?=fold<Figure,Long?>(0L) {a,r->plusKnown(a,r.value)}
 data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val common:List<Figure>,
     val taxes:List<Figure>,val privateIncome:List<Figure>,val revenue:List<Figure>,val hours:BigDecimal,
@@ -351,12 +351,35 @@ fun Analytics.compareWork(result:PeriodResult,by:String):List<WorkResult> {
     }.sortedBy {it.name}
 }
 
+data class ValuationPair(val original:Long?,val selected:Long?) {
+    fun label(method:String)=methods.first()+" · "+rubles(original)+" → "+method+" · "+rubles(selected)
+}
+
 data class CostComparison(val actual:PeriodResult,val chosen:PeriodResult) {
     private fun difference(x:Long?,base:Long?)=if(x==null || base==null) null else Math.subtractExact(x,base)
     val resultDelta=difference(chosen.gross,actual.gross)
     val expectedDelta=difference(chosen.expected.sumKnown(),actual.expected.sumKnown())
     val inventoryDelta=difference(chosen.inventory.sumKnown(),actual.inventory.sumKnown())
     val beforeDelta=difference(chosen.before,actual.before)
+    // The two reports share a snapshot. Sales and expenses keep their source order
+    // (a cash document can have a separate fee). The inventory layer order can differ.
+    private fun contrast(base:Figure,row:Figure):Figure {
+        check(base.copy(value=row.value)==row)
+        return row.copy(value=difference(row.value,base.value),valuation=ValuationPair(base.value,row.value))
+    }
+    private fun ordered(base:List<Figure>,rows:List<Figure>):List<Figure> {
+        check(base.size==rows.size)
+        return rows.mapIndexed {index,row->contrast(base[index],row)}
+    }
+    fun saleChanges()=ordered(actual.earned,chosen.earned)
+    fun expectedChanges()=ordered(actual.expected,chosen.expected)
+    fun beforeChanges()=ordered(actual.breakdown(false),chosen.breakdown(false))
+    fun stockChanges():List<Figure> {
+        val byLot=actual.inventory.associateBy {requireNotNull(it.lot)}
+        check(byLot.size==actual.inventory.size && byLot.size==chosen.inventory.size)
+        return chosen.inventory.map {contrast(byLot.getValue(requireNotNull(it.lot)),it)}
+    }
+
     val missing=buildList {
         fun collect(kind:String,rows:List<Figure>) {
             for(row in rows) if(row.value==null) add(row.copy(title=kind+" · "+row.title))

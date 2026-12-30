@@ -409,6 +409,16 @@ class JournalScreenTest {
         tap("Рассчитать")
         tap("Сортировка · Как в отчёте")
         tap("По сумме")
+        tap("Изменение стоимости запасов · 0,00 ₽")
+        val basis="По экземпляру · 1800,00 ₽ → FIFO · 1800,00 ₽"
+        tap(dateLabel(day)+" · Полотно · Ангар · 0,00 ₽\n"+basis)
+        ui.onNodeWithText(basis).assertExists()
+        tap("Движения · 1")
+        ui.onNodeWithText("0 → 10 кг",substring=true).assertExists()
+        tap("Назад")
+        ui.onNodeWithText("Расшифровка · 0,00 ₽").assertExists()
+        tap("Назад")
+        ui.onNodeWithText("Сортировка · По сумме").assertExists()
         val item="Полотно · Ангар · 1800,00 ₽"
         tap(item)
         tap("Движения · 1")
