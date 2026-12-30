@@ -1,0 +1,205 @@
+package io.finstock.pilot
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.room.withTransaction
+import java.time.LocalDate
+import kotlinx.coroutines.launch
+
+suspend fun PilotDb.tradingState()=withTransaction {
+    TradeState(tradeDao().trading(),stockDao().snapshot(catalogDao().catalog()),journal().ledger())
+}
+
+@Composable
+fun TradeScreen(db:PilotDb,close:()->Unit) {
+    val scope=journalScope()
+    var state by remember { mutableStateOf<TradeState?>(null) }
+    var mode by remember { mutableStateOf("list") }
+    var party by remember { mutableStateOf<Party?>(null) }
+    var bill by remember { mutableStateOf("") }
+    var role by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf("") }
+    val purchases=remember { Purchases(db) }
+    fun write(next:String,action:suspend ()->Unit) {
+        if(busy) return
+        busy=true
+        scope.launch {
+            try {
+                action()
+                state=db.tradingState()
+                mode=next;problem=""
+            } catch (_:Exception) {
+                problem="Проверьте суммы, получателя, доступность платежа и актуальность документа."
+            } finally {busy=false}
+        }
+    }
+    DisposableEffect(Unit) {
+        val job=scope.launch {
+            try { state=db.tradingState() }
+            catch (_:Exception) {problem="Не удалось загрузить закупки."}
+        }
+        onDispose {job.cancel()}
+    }
+    fun back() {
+        if(busy) return
+        problem=""
+        when(mode) {
+            "list"->close()
+            "payment","update"->mode="invoice"
+            "party"->mode="contacts"
+            else->mode="list"
+        }
+    }
+    BackHandler {back()}
+    key(mode) {
+        Sheet {
+            TextButton({back()}) {Text("Назад")}
+            if(problem.isNotBlank()) Text(problem,color=MaterialTheme.colorScheme.error)
+            val s=state ?: return@Sheet
+            val data=s.data
+            val h=data.latest.firstOrNull { it.id==bill }
+            val invoice=h?.let(data::invoice)
+            when(mode) {
+                "contacts" -> {
+                    Text("Контрагенты",style=MaterialTheme.typography.titleLarge)
+                    Button({party=Party(uid(),"");mode="party"}) {Text("Новый контакт")}
+                    for(p in data.directory) {
+                        HorizontalDivider()
+                        TextButton({party=p;mode="party"}) {Text(p.name)}
+                        Text(listOf(p.city,p.phone,p.channel).filter { it.isNotBlank() }.joinToString(" · "))
+                        for(order in data.latest.filter { it.supplier==p.id || it.carrier==p.id })
+                            TextButton({bill=order.id;mode="invoice"}) {Text(dateLabel(order.day)+" · "+order.id.take(8))}
+                    }
+                }
+                "party" -> PartyEditor(requireNotNull(party)) {p->write("contacts") {db.tradeDao().saveParty(p)}}
+                "new" -> PurchaseEditor(s) {header,parts,payments->write("invoice") {
+                    purchases.receive(header,parts,payments);bill=header.id
+                }}
+                "payment" -> PaymentEditor(s,role,requireNotNull(invoice).amount(role)-data.paid(bill,role,s.book)) {
+                    write("invoice") {purchases.pay(bill,it)}
+                }
+                "update" -> if(invoice!=null) {
+                    var amounts by remember {mutableStateOf(invoice.lines.map {display(it.total)})}
+                    var weights by remember {mutableStateOf(invoice.lines.map {it.kg})}
+                    var freight by remember {mutableStateOf(display(h.freight))}
+                    var carrier by remember {mutableStateOf(h.carrier)}
+                    var why by remember {mutableStateOf("")}
+                    Text("Новая оценка · версия "+(h.version+1),style=MaterialTheme.typography.titleLarge)
+                    invoice.lines.forEachIndexed { index,row->
+                        Field(amounts[index],s.item(row.variant).name+" · сумма, ₽") {value->
+                            amounts=amounts.toMutableList().apply { set(index,value) }
+                        }
+                        if(row.kg.isBlank()) Field(weights[index],"Масса строки, кг") {value->
+                            weights=weights.toMutableList().apply { set(index,value) }
+                        }
+                    }
+                    Field(freight,"Доставка, ₽") {freight=it}
+                    Choice("Перевозчик",carrier,listOf(null)+s.suppliers.map {it.id},s::name) {carrier=it}
+                    Field(why,"Причина изменения") {why=it}
+                    val review=runCatching {
+                        val parts=invoice.lines.mapIndexed { i,line->
+                            line.part().copy(total=moneyOrZero(amounts[i]),weightKg=weights[i])
+                        }
+                        splitPurchase(parts,moneyOrZero(freight))
+                    }.getOrNull()
+                    Text("Затронутые экземпляры",style=MaterialTheme.typography.titleMedium)
+                    if(review!=null) invoice.lines.forEachIndexed { i,line->
+                        s.stock.moves.filter { it.action==bill+"/"+line.position }.forEachIndexed { j,move->
+                            val item=s.stock.items.first { it.id==move.item }
+                            val next=review[i].total(j)
+                            Text(item.id.take(8)+" · "+(item.cost?.let(::display) ?: "?")+" → "+(next?.let(::display) ?: "?")+" ₽")
+                            s.stock.moves.filter { it.item==move.item && it.id!=move.id }.forEach { m->
+                                Text(m.reason+" · "+m.reference.ifBlank {m.action.take(8)})
+                            }
+                        }
+                    }
+                    Button({write("invoice") {
+                        purchases.revise(bill,h.version,amounts.map(::moneyOrZero),weights,moneyOrZero(freight),carrier,why)
+                    }},enabled=review!=null && why.isNotBlank() && amounts.none { it.isBlank() } && !busy) {Text("Подтвердить пересчёт")}
+                }
+                "invoice" -> if(h!=null && invoice!=null) {
+                    Text(s.name(h.supplier),style=MaterialTheme.typography.titleLarge)
+                    Text(dateLabel(h.day)+" · № "+h.id.take(8)+" · версия "+h.version)
+                    Text(s.places.firstOrNull { it.id==h.place }?.name ?: "Архив склада")
+                    if(h.note.isNotBlank()) Text(h.note)
+                    if(h.orderRef.isNotEmpty()) Text("Заказ · "+h.orderRef)
+                    for(kind in listOf("Товар","Доставка")) {
+                        val total=invoice.amount(kind)
+                        val remaining=total-data.paid(bill,kind,s.book)
+                        HorizontalDivider()
+                        Text(kind+" · "+display(total)+" ₽",style=MaterialTheme.typography.titleMedium)
+                        if(kind=="Доставка" && h.carrier!=null) Text(s.name(h.carrier))
+                        Text("Осталось оплатить "+display(remaining)+" ₽")
+                        if(remaining>0L) Button({role=kind;mode="payment"}) {Text("Внести платёж")}
+                        for(link in data.links.filter { it.bill==bill && it.role==kind }) {
+                            val row=s.book.live.firstOrNull {it.revision.document==link.document} ?: continue
+                            Text(dateLabel(row.revision.day)+" · "+s.book.wallets.first { it.id==row.wallet }.name+" · "+display(-row.amount))
+                            TextButton({write("invoice") {db.tradeDao().detach(link.document)}}) {Text("Отвязать без возврата денег")}
+                        }
+                    }
+                    TextButton({mode="update"}) {Text("Уточнить стоимость и доставку")}
+                    val stock=s.stock.active().associateBy {it.item.id}
+                    for(line in invoice.lines) {
+                        HorizontalDivider()
+                        val variant=s.item(line.variant)
+                        val unit=s.catalog.typeOf(variant).unit
+                        Text(variant.name+" · "+line.batch,style=MaterialTheme.typography.titleMedium)
+                        Text("Товар "+display(line.total)+" ₽ · доставка "+(line.shipping?.let(::display) ?: "не распределена"))
+                        if(line.shipping==null && line.kg.isBlank()) Text("Не указана масса строки")
+                        for(m in s.stock.moves.filter {it.action==bill+"/"+line.position}) {
+                            Text(m.item.take(8)+" · "+m.after+" "+unit+" · "+(m.amount?.let {display(it)+" ₽"} ?: "Стоимость неизвестна"))
+                            Text("Осталось "+(stock[m.item]?.quantity?.label() ?: "0")+" "+unit)
+                        }
+                    }
+                    Text("Версии оценки",style=MaterialTheme.typography.titleMedium)
+                    for(version in data.purchases.filter { it.id==bill }) Text("№"+version.version+" · товар "+
+                        display(data.invoice(version).amount("Товар"))+" · доставка "+display(version.freight)+" · "+version.reason)
+                }
+                "compare" -> Comparison(s)
+                else -> {
+                    Text("Закупки",style=MaterialTheme.typography.headlineSmall)
+                    Button({mode="new"}) {Text("Новая закупка")}
+                    TextButton({mode="contacts"}) {Text("Контрагенты")}
+                    TextButton({mode="compare"}) {Text("Сравнить методы оценки")}
+                    if(data.latest.isEmpty()) Text("Нет поступлений по закупкам")
+                    for(order in data.latest.sortedByDescending {it.day}) {
+                        HorizontalDivider()
+                        TextButton({bill=order.id;mode="invoice"}) {Text(dateLabel(order.day)+" · "+s.name(order.supplier))}
+                        val amount=data.invoice(order).amount("Товар")+order.freight
+                        Text(display(amount)+" ₽ · долг "+display(amount-data.paid(order.id,"Товар",s.book)-data.paid(order.id,"Доставка",s.book))+" ₽")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Comparison(s:TradeState) {
+    val items=s.catalog.variants.filter { v->s.stock.items.any {it.variant==v.id} }
+    if(items.isEmpty() || s.places.isEmpty()) {Text("Добавьте остатки.");return}
+    var v by remember {mutableStateOf(items.first())}
+    var place by remember {mutableStateOf(s.places.first())}
+    var date by remember {mutableStateOf(dateLabel(LocalDate.now().toString()))}
+    var revenue by remember {mutableStateOf("")}
+    Text("Сравнение методов",style=MaterialTheme.typography.titleLarge)
+    Text("Все выбытия выбранной позиции в пределах склада по указанную дату. Пробная выручка не сохраняется.")
+    Choice("Склад",place,s.places,{it.name}) {place=it}
+    Choice("Позиция",v,items,{it.name+" "+s.stock.label(it)}) {v=it}
+    Field(date,"По дату") {date=it}
+    Field(revenue,"Выручка за выбранные выбытия, ₽") {revenue=it}
+    val results=runCatching {s.stock.compare(v.id,place.id,parseDate(date),if(revenue.isBlank()) null else moneyOrZero(revenue))}.getOrNull()
+    if(results==null) Text("Проверьте сумму и дату.")
+    else for(r in results) {
+        HorizontalDivider()
+        Text(r.method,style=MaterialTheme.typography.titleMedium)
+        if(r.used==null || r.left==null) Text("Стоимость неполная")
+        else {
+            Text("Списано "+display(r.used)+" ₽ · остаток "+display(r.left)+" ₽")
+            r.profit?.let { Text("Прибыль "+display(it)+" ₽ · разница "+display(it-results.first().profit!!)+" ₽") }
+        }
+    }
+}

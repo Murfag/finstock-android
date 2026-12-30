@@ -157,7 +157,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
 
 @Composable
 fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () -> Unit,
-               changePin: () -> Unit, backup: () -> Unit, lock: () -> Unit, catalog: () -> Unit, stock: () -> Unit) {
+               changePin: () -> Unit, backup: () -> Unit, lock: () -> Unit, catalog: () -> Unit, stock: () -> Unit, trading: () -> Unit) {
     val scope=journalScope()
     val wallets=ledger.wallets
     val available=wallets.filterNot { it.archived }
@@ -197,6 +197,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
         Sheet {
             Text("Настройки",style=MaterialTheme.typography.headlineSmall)
             Button(stock) { Text("Склад") }
+            Button(trading) { Text("Закупки") }
             Button({banking=true;settings=false}) { Text("Банковские продукты") }
             Button({planning=true;settings=false}) { Text("Лимиты и цели") }
             Button(changePin) { Text("Сменить PIN") }
@@ -298,7 +299,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
                     }
                 }
             }
-            if(!legacy) Row { TextButton(stock) { Text("Склад") };TextButton({planning=true}) { Text("Лимиты и цели") } }
+            if(!legacy) Row { TextButton(stock) { Text("Склад") };TextButton(trading) { Text("Закупки") };TextButton({planning=true}) { Text("Цели") } }
             if (available.size<2) Text("Для перевода добавьте второй кошелёк.",style=MaterialTheme.typography.bodySmall)
             if (error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,

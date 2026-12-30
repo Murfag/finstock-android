@@ -253,6 +253,7 @@ abstract class Journal {
     @Insert protected abstract suspend fun addRevision(revision: Revision)
     @Insert protected abstract suspend fun addMovement(movement: Movement)
     @Insert protected abstract suspend fun addDependency(link: Dependency)
+    @Query("SELECT * FROM TradeLink WHERE document=:id") abstract suspend fun tradeLink(id:String):TradeLink?
     @Query("SELECT * FROM Dependency WHERE parent=:id OR child=:id")
     abstract suspend fun links(id: String): List<Dependency>
     @Query(POSTED + LATEST + "ORDER BY r.day DESC, d.rowid DESC")
@@ -297,6 +298,7 @@ abstract class Journal {
     open suspend fun link(parent: String, child: String) {
         require(parent != child)
         check(listOf(parent,child).all { history(it).firstOrNull()?.revision?.voided == false })
+        check(tradeLink(child)==null)
         check(links(child).none { it.child==child })
         var ancestor: String?=parent
         val seen=mutableSetOf(child)
@@ -362,7 +364,7 @@ abstract class Journal {
                 check(prior.wallet==proposed.wallet && prior.target==proposed.target && prior.revision.kind==row.kind)
                 check((prior.amount==debit && prior.fee==fee) || row.note.isNotBlank())
             }
-            check(links(row.document).isEmpty()) { "Есть связанные документы" }
+            check(tradeLink(row.document)==null && links(row.document).isEmpty()) { "Есть связанные документы" }
             if (cancel) check(prior.copy(creation=0,revision = rev) == proposed &&
                 prior.revision.copy(action=rev.action,version=rev.version,recorded=rev.recorded,
                     source=rev.source,voided=true)==rev)
@@ -417,12 +419,14 @@ val legacyWallets = listOf(Wallet("card","Карта","RUB",1000000,"0001-01-01"
 @Database(entities = [Entry::class, Profile::class, Wallet::class, Document::class, Revision::class,
     Movement::class, Dependency::class, Outbound::class, Draft::class, Category::class, SpendingLimit::class, Goal::class, Contribution::class, Contract::class, Settlement::class,
     Measure::class,ItemType::class,Property::class,Variant::class,Attribute::class,
-    Place::class,StockItem::class,StockMove::class], version = 7,
-    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class),AutoMigration(from=2,to=3),AutoMigration(from=3,to=4),AutoMigration(from=4,to=5),AutoMigration(from=5,to=6),AutoMigration(from=6,to=7)])
+    Place::class,StockItem::class,StockMove::class,
+    Party::class,Purchase::class,PurchaseLine::class,TradeLink::class], version = 8,
+    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class),AutoMigration(from=2,to=3),AutoMigration(from=3,to=4),AutoMigration(from=4,to=5),AutoMigration(from=5,to=6),AutoMigration(from=6,to=7),AutoMigration(from=7,to=8)])
 abstract class PilotDb : RoomDatabase() {
     abstract fun journal(): Journal
     abstract fun catalogDao(): CatalogDao
     abstract fun stockDao(): StockDao
+    abstract fun tradeDao(): TradeDao
 }
 
 class UpgradeJournal : androidx.room.migration.AutoMigrationSpec {

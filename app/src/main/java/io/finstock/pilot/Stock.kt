@@ -150,6 +150,25 @@ abstract class StockDao {
         }
     }
 
+    @Update protected abstract suspend fun updateItem(row:StockItem)
+    @Update protected abstract suspend fun updateMove(row:StockMove)
+    @Query("SELECT * FROM StockMove WHERE item=:item ORDER BY day,rowid")
+    protected abstract suspend fun events(item:String):List<StockMove>
+
+    @Transaction
+    open suspend fun revalue(id:String,cost:Long?) {
+        val row=item(id)
+        val quantity=number(row.initial)
+        updateItem(row.copy(cost=cost))
+        events(id).forEachIndexed { index,move->
+            val value=if(index==0) cost else cost?.let { price->
+                fun residual(q:String)=(number(q)*price.toBigDecimal()).divide(quantity,0,RoundingMode.HALF_UP).longValueExact()
+                residual(move.before)-residual(move.after)
+            }
+            updateMove(move.copy(amount=value))
+        }
+    }
+
     // Standalone issues only. The caller must reverse the full originating document.
     @Transaction
     open suspend fun reverseIssue(action:String,expectedCount:Int) {
