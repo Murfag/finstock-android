@@ -1,0 +1,69 @@
+package io.finstock.pilot
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.os.Build
+import android.os.Bundle
+import androidx.room.Room
+import kotlinx.coroutines.runBlocking
+import java.io.File
+
+/** Only in the test APK. Never open or clear a user's existing journal. */
+class TransferInstrumentation : Instrumentation() {
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        start()
+    }
+
+    override fun onStart() {
+        val result = Bundle()
+        val success = runCatching {
+            val ctx = targetContext
+            check(Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk", true)
+                    || Build.PRODUCT.contains("sdk"))
+            val db = (ctx.applicationContext as PilotApplication).db
+            val dao = db.journal()
+            val file = File(ctx.filesDir, "transfer.fsb")
+            val keyFile = File(ctx.filesDir, "test-recovery.txt")
+            val example = listOf(
+                Entry("expense", "2026-12-29", "Пример", -12550, 0, 0),
+                Entry("income", "2026-12-30", "Доход", 50000, 0, 1),
+                Entry("exchange", "2026-12-30", "Карта → Наличные", -83000, 1000, 2)
+            )
+            runBlocking {
+                check(dao.snapshot().isEmpty())
+                if (Build.VERSION.SDK_INT == 34) {
+                    example.forEach { dao.post(it) }
+                    val code = JournalBackup.recoveryCode()
+                    val rows = dao.snapshot()
+                    file.writeBytes(JournalBackup.seal(rows, code))
+                    check(JournalBackup.open(file.readBytes(), code) == example)
+                    keyFile.writeText(code)
+                } else {
+                    check(Build.VERSION.SDK_INT == 36)
+                    val code = keyFile.readText()
+                    val bytes = file.inputStream().use { JournalBackup.readBounded(it) }
+                    check(runCatching { JournalBackup.open(bytes, JournalBackup.recoveryCode()) }.isFailure)
+                    check(runCatching { JournalBackup.open(bytes.copyOf(bytes.size - 1), code) }.isFailure)
+                    check(dao.snapshot().isEmpty())
+                    val fresh = JournalBackup.open(bytes, code)
+                    check(fresh == example && dao.restoreEmpty(fresh))
+                    check(!dao.restoreEmpty(fresh))
+                    check(runCatching { dao.restoreEmpty(fresh.drop(1)) }.isFailure)
+                    check(dao.snapshot() == example)
+                    check(file.delete() && keyFile.delete())
+                    db.close()
+                    val reopened = Room.databaseBuilder(ctx, PilotDb::class.java, "pilot.db").build()
+                    try {
+                        check(reopened.journal().snapshot() == example)
+                    } finally {
+                        reopened.close()
+                    }
+                }
+            }
+        }
+        result.putString("result", success.exceptionOrNull()?.let { "FAIL " + it.javaClass.name } ?: "PASS-TRANSFER")
+        success.exceptionOrNull()?.let { android.util.Log.e("FinStockTest", "Synthetic transfer failed", it) }
+        finish(if (success.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
+    }
+}

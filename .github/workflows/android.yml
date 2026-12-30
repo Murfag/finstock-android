@@ -9,7 +9,7 @@ permissions:
 jobs:
   pilot:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -24,7 +24,7 @@ jobs:
           echo '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
           python3 tools/test_financepm.py
       - name: Build and verify
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: FinStock-M00-debug
@@ -33,12 +33,18 @@ jobs:
           retention-days: 7
       - name: Run journal on a clean Android 14 emulator
         timeout-minutes: 12
-        run: tools/ci-device.sh
+        run: tools/ci-device.sh 34
+      - name: Restore journal on an independent Android 16 emulator
+        timeout-minutes: 12
+        run: tools/ci-device.sh 36
+      - name: Remove temporary transfer material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/synthetic-handoff/transfer.fsb" "$RUNNER_TEMP/synthetic-handoff/test-recovery.txt"
       - name: Save synthetic test screens
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: FinStock-API34
+          name: FinStock-API34-36
           path: evidence/*.png
           retention-days: 7
           if-no-files-found: warn

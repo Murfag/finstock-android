@@ -65,6 +65,31 @@ class JournalScreenTest {
         awaitText("Наличные   0,00 USD")
     }
 
+    @Test fun backupRequiresAcknowledgementAndLeavesJournalAlone() {
+        click("Копия")
+        ui.onNodeWithText("Выбрать файл").assertIsNotEnabled()
+        click("Создать копию")
+        ui.onNodeWithText("Выбрать место").assertIsNotEnabled()
+        ui.onNode(isToggleable()).performClick()
+        ui.onNodeWithText("Выбрать место").assertIsEnabled()
+        click("К журналу")
+        awaitText("10000,00 ₽")
+    }
+
+    @Test fun restoreDoesNotReplaceOrDuplicate() {
+        val dao = (ui.activity.application as PilotApplication).db.journal()
+        val rows = listOf(Entry("1", "2026-12-30", "Кафе", -12550, 0, 0))
+        kotlinx.coroutines.runBlocking {
+            check(runCatching { dao.restoreEmpty(rows + rows) }.isFailure)
+            check(dao.snapshot().isEmpty())
+            check(dao.restoreEmpty(rows))
+            check(!dao.restoreEmpty(rows))
+            check(runCatching { dao.restoreEmpty(emptyList()) }.isFailure)
+            check(dao.snapshot() == rows)
+        }
+        awaitText("9874,50 ₽")
+    }
+
     @Test fun invalidInputNeverPosts() {
         click("Расход")
         type(0, "1,005")

@@ -24,6 +24,21 @@ data class Entry(
 interface Journal {
     @Query("SELECT * FROM Entry ORDER BY day DESC, rowid DESC")
     fun observe(): Flow<List<Entry>>
+    @Query("SELECT * FROM Entry ORDER BY rowid ASC LIMIT 25001")
+    suspend fun snapshot(): List<Entry>
+
+    @Insert suspend fun insertAll(rows: List<Entry>)
+
+    @Transaction
+    suspend fun restoreEmpty(rows: List<Entry>): Boolean {
+        val existing = snapshot()
+        if (existing == rows) return false
+        check(existing.isEmpty()) { "Journal not empty" }
+        insertAll(rows)
+        check(snapshot() == rows) { "Restore mismatch" }
+        return true
+    }
+
     @Insert suspend fun post(entry: Entry)
     @Delete suspend fun remove(entry: Entry)
 }

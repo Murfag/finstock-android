@@ -1,0 +1,55 @@
+"""Hand off only a synthetic journal between two clean, ephemeral CI emulators."""
+import os
+import subprocess
+from pathlib import Path
+from importlib.util import module_from_spec, spec_from_file_location
+
+spec = spec_from_file_location("device_ui", Path(__file__).with_name("device-ui.py"))
+ui = module_from_spec(spec)
+spec.loader.exec_module(ui)
+adb, package = ui.adb, ui.PACKAGE
+
+
+def main():
+    if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or adb("shell", "getprop", "ro.kernel.qemu") != "1":
+        raise RuntimeError("Only disposable CI emulators")
+    sdk = int(adb("shell", "getprop", "ro.build.version.sdk"))
+    if sdk not in (34, 36):
+        raise RuntimeError("Unexpected device")
+    area = Path(os.environ["RUNNER_TEMP"]) / "synthetic-handoff"
+    files = ("transfer.fsb", "test-recovery.txt")
+    if sdk == 36:
+        if package in adb("shell", "pm", "list", "packages", package):
+            raise RuntimeError("Not a clean target")
+        adb("install", "-t", "app/build/outputs/apk/debug/app-debug.apk")
+        adb("shell", "run-as", package, "mkdir", "-p", "files")
+        for name in files:
+            path = area / name
+            subprocess.run(["adb", "shell", "-T", f"run-as {package} sh -c 'cat > files/{name}'"],
+                           input=path.read_bytes(), check=True, timeout=30)
+            path.unlink()
+    adb("install", "-t", "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk")
+    result = adb("shell", "am", "instrument", "-w", package + ".test/" + package + ".TransferInstrumentation")
+    if "result=PASS-TRANSFER" not in result:
+        print(result[:800])
+        print(adb("shell", "logcat", "-d", "-s", "FinStockTest:E")[-1400:])
+        raise RuntimeError("Transfer failed")
+    if sdk == 34:
+        area.mkdir(mode=0o700)
+        for name in files:
+            blob = adb("exec-out", "run-as", package, "cat", "files/" + name, binary=True)
+            if not (blob.startswith(b"FinStock:pilot:1") if name.endswith(".fsb") else len(blob) == 43):
+                raise RuntimeError("Missing or invalid transfer file")
+            (area / name).write_bytes(blob)
+        print("PASS API 34: encrypted journal exported")
+    else:
+        ui.start()
+        ui.text("9544,50 ₽")
+        ui.text("Наличные   10,00 USD")
+        ui.text("Пример")
+        ui.snapshot("06-restored-api36")
+        print("PASS API 36: wrong key, truncation, recovery, replay, conflict, reopen and balances")
+
+
+if __name__ == "__main__":
+    main()

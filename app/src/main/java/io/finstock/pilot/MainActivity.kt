@@ -51,6 +51,12 @@ private fun Screen(dao: Journal) {
     var info by rememberSaveable { mutableStateOf(false) }
     var remove by remember { mutableStateOf<Entry?>(null) }
 
+    var backup by rememberSaveable { mutableStateOf(false) }
+    if (backup) {
+        BackupScreen(dao) { backup = false }
+        return
+    }
+
     fun reset() { kind = -1; amount = ""; dollars = ""; label = ""; error = "" }
     androidx.activity.compose.BackHandler(kind >= 0 && !saving) { reset() }
     // Lazy items may recompose once after reset. Capture the selected form for that frame.
@@ -82,7 +88,10 @@ private fun Screen(dao: Journal) {
                     }
                 }
                 item {
-                    TextButton(onClick = { info = !info }) { Text("Контрольный пример ИП  ·  К01–К07") }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { info = !info }) { Text("Пример ИП · К01–К07") }
+                        TextButton(onClick = { backup = true }) { Text("Копия") }
+                    }
                     if (info) {
                         Text("Отдельный расчёт по двум рулонам и двум платежам. С журналом не связан.")
                         Text("Счёт ИП   " + display(report.business) + " ₽")

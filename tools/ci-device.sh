@@ -3,16 +3,18 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-export ANDROID_USER_HOME="$RUNNER_TEMP/finstock-android"
+api=${1:-34}
+[[ "$api" == 34 || "$api" == 36 ]]
+export ANDROID_USER_HOME="$RUNNER_TEMP/finstock-android-$api"
 export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
 export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
 mkdir -p "$ANDROID_AVD_HOME"
-image='system-images;android-34;google_apis;x86_64'
+image="system-images;android-$api;google_apis;x86_64"
 sdkmanager --install 'emulator' "$image" > "$RUNNER_TEMP/sdk.log"
 echo no | avdmanager create avd --name finstock --package "$image" --device pixel_5 --path "$ANDROID_AVD_HOME/finstock.avd"
 test -s "$ANDROID_AVD_HOME/finstock.avd/config.ini"
 # Keep the registration beside the explicit AVD path across SDK layout changes.
-printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/finstock.avd" > "$ANDROID_AVD_HOME/finstock.ini"
+printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-%s\n' "$ANDROID_AVD_HOME/finstock.avd" "$api" > "$ANDROID_AVD_HOME/finstock.ini"
 emulator -list-avds | grep -Fx finstock
 args=("$ANDROID_HOME/emulator/emulator" -avd finstock -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -accel on -cores 2 -memory 3072)
 # GitHub-hosted disposable VM only. Limit access to the runner's primary group.
@@ -22,6 +24,11 @@ previous_group=$(stat -c %g /dev/kvm)
 cleanup() {
     tail -20 "$RUNNER_TEMP/avd.log" || true
     adb emu kill || true
+    for _ in {1..20}; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+    done
+    avdmanager delete avd --name finstock || true
     if [[ "$previous_group" != "$(stat -c %g /dev/kvm)" ]]; then
         sudo -n chgrp "$previous_group" /dev/kvm
     fi
@@ -38,11 +45,14 @@ for i in {1..120}; do
     kill -0 "$pid"
     if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
         adb shell input keyevent 82
-        python3 tools/device-ui.py
-        tools/android-smoke.sh accounting
+        if [[ "$api" == 34 ]]; then
+            python3 tools/device-ui.py
+            tools/android-smoke.sh accounting
+        fi
+        python3 tools/transfer-device.py
         exit 0
     fi
     sleep 2
 done
-echo 'API 34 failed to boot'
+echo "API $api failed to boot"
 exit 1
