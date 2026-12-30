@@ -13,10 +13,10 @@ suspend fun PilotDb.tradingState()=withTransaction {
 }
 
 @Composable
-fun TradeScreen(db:PilotDb,close:()->Unit) {
+fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,close:()->Unit) {
     val scope=journalScope()
     var state by remember { mutableStateOf<TradeState?>(null) }
-    var mode by remember { mutableStateOf("list") }
+    var mode by remember { mutableStateOf(if(request==null) "list" else "new") }
     var party by remember { mutableStateOf<Party?>(null) }
     var bill by remember { mutableStateOf("") }
     var role by remember { mutableStateOf("") }
@@ -75,7 +75,7 @@ fun TradeScreen(db:PilotDb,close:()->Unit) {
                     }
                 }
                 "party" -> PartyEditor(requireNotNull(party)) {p->write("contacts") {db.tradeDao().saveParty(p)}}
-                "new" -> PurchaseEditor(s) {header,parts,payments->write("invoice") {
+                "new" -> PurchaseEditor(s,request) {header,parts,payments->write("invoice") {
                     purchases.receive(header,parts,payments);bill=header.id
                 }}
                 "payment" -> PaymentEditor(s,role,requireNotNull(invoice).amount(role)-data.paid(bill,role,s.book)) {

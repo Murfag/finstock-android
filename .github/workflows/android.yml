@@ -34,7 +34,7 @@ jobs:
           git diff --exit-code -- app/schemas
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: FinStock-M06-debug
+          name: FinStock-M07-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
@@ -49,7 +49,9 @@ jobs:
         run: rm -f "$RUNNER_TEMP/synthetic-handoff/transfer.fsb" "$RUNNER_TEMP/synthetic-handoff/test-recovery.txt"
       - name: Check Compose forms and Room under Robolectric
         if: success() || failure()
-        run: ./gradlew --no-daemon -PuiProbe :app:testDebugUnitTest
+        run: |
+          bash tools/prepare-robolectric.sh
+          ./gradlew --no-daemon -PuiProbe -PandroidTestJars="$RUNNER_TEMP/robo-sdk" :app:testDebugUnitTest
       - name: Check release build without publishing or signing
         if: success() || failure()
         run: ./gradlew --no-daemon :app:assembleRelease

@@ -34,7 +34,7 @@ fun PartyEditor(start:Party,save:(Party)->Unit) {
 fun moneyOrZero(value:String)=if(value.isBlank() || value.matches(Regex("0([.,]0{1,2})?"))) 0L else minor(value)
 
 @Composable
-fun PurchaseEditor(state:TradeState,save:(Purchase,List<PurchasePart>,List<SettlementInput>)->Unit) {
+fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<PurchasePart>,List<SettlementInput>)->Unit) {
     val catalog=state.catalog
     val choices=catalog.variants.filter { !it.archived && catalog.typeOf(it).role!="Услуга" }
     if(state.places.isEmpty() || choices.isEmpty() || state.suppliers.isEmpty()) {
@@ -44,23 +44,24 @@ fun PurchaseEditor(state:TradeState,save:(Purchase,List<PurchasePart>,List<Settl
     val id=remember {uid()}
     var supplier by remember { mutableStateOf(state.suppliers.first()) }
     var carrier by remember { mutableStateOf<String?>(null) }
-    var place by remember {mutableStateOf(state.places.first())}
+    var place by remember {mutableStateOf(state.places.find {it.id==request?.place} ?: state.places.first())}
     var day by remember {mutableStateOf(dateLabel(LocalDate.now().toString()))}
     var lines by remember {mutableStateOf(listOf<PurchasePart>())}
-    var variant by remember {mutableStateOf(choices.first())}
-    var quantities by remember {mutableStateOf("")}
+    var variant by remember {mutableStateOf(choices.find {it.id==request?.row?.rule?.variant} ?: choices.first())}
+    var quantities by remember {mutableStateOf(request?.row?.purchase?.label().orEmpty())}
     var weight by remember {mutableStateOf("")}
     var batch by remember {mutableStateOf("")}
     var price by remember {mutableStateOf("")}
     var fixed by remember {mutableStateOf(false)}
     var freight by remember {mutableStateOf("")}
     var note by remember {mutableStateOf("")}
-    var order by remember {mutableStateOf("")}
+    var order by remember {mutableStateOf(request?.order.orEmpty())}
     var account by remember {mutableStateOf(state.accounts.firstOrNull())}
     var goodsPaid by remember {mutableStateOf("")}
     var shippingPaid by remember {mutableStateOf("")}
     var error by remember {mutableStateOf("")}
     Text("Приёмка",style=MaterialTheme.typography.titleLarge)
+    if(request!=null) Text("По плану нужно докупить "+request.row.purchase.label()+" "+request.row.baseUnit+". Для поэкземплярного учёта укажите фактические веса раздельно.")
     Choice("Поставщик",supplier,state.suppliers,{it.name}) {supplier=it}
     Choice("Склад",place,state.places,{it.name}) {place=it}
     Field(day,"Дата получения") {day=it}

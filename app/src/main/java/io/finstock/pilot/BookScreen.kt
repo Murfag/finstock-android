@@ -2,6 +2,8 @@ package io.finstock.pilot
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -157,7 +159,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
 
 @Composable
 fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () -> Unit,
-               changePin: () -> Unit, backup: () -> Unit, lock: () -> Unit, catalog: () -> Unit, stock: () -> Unit, trading: () -> Unit) {
+               changePin: () -> Unit, backup: () -> Unit, lock: () -> Unit, open: (String) -> Unit) {
     val scope=journalScope()
     val wallets=ledger.wallets
     val available=wallets.filterNot { it.archived }
@@ -196,10 +198,11 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
         BackHandler { settings=false }
         Sheet {
             Text("Настройки",style=MaterialTheme.typography.headlineSmall)
-            Button(stock) { Text("Склад") }
-            Button(trading) { Text("Закупки") }
+            Button({open("Склад")}) { Text("Склад") }
+            Button({open("Закупки")}) { Text("Закупки") }
             Button({banking=true;settings=false}) { Text("Банковские продукты") }
             Button({planning=true;settings=false}) { Text("Лимиты и цели") }
+            Button({open("Производство")}) { Text("Производство") }
             Button(changePin) { Text("Сменить PIN") }
             OutlinedButton(lock) { Text("Заблокировать") }
             OutlinedButton(addWallet) { Text("Добавить кошелёк") }
@@ -269,7 +272,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,
                 verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                 Text("FinStock",style=MaterialTheme.typography.headlineSmall)
-                TextButton(catalog) { Text("Каталог") }
+                TextButton({open("Каталог")}) { Text("Каталог") }
                 if(legacy) TextButton(backup) { Text("Копия") }
                 TextButton({settings=true}) { Text("Настройки") }
             }
@@ -299,7 +302,10 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
                     }
                 }
             }
-            if(!legacy) Row { TextButton(stock) { Text("Склад") };TextButton(trading) { Text("Закупки") };TextButton({planning=true}) { Text("Цели") } }
+            if(!legacy) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                for(title in listOf("Склад","Закупки","Производство")) TextButton({open(title)}) { Text(title) }
+                TextButton({planning=true}) { Text("Цели") }
+            }
             if (available.size<2) Text("Для перевода добавьте второй кошелёк.",style=MaterialTheme.typography.bodySmall)
             if (error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,
