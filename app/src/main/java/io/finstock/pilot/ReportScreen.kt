@@ -47,10 +47,11 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     var last by remember {mutableStateOf(todayLabel())}
     var method by remember {mutableStateOf(methods.first())}
     var client by remember {mutableStateOf("")}
+    var clientsBy by remember {mutableStateOf("Клиент")}
     var group by remember {mutableStateOf("Категория")}
     var mode by remember {mutableStateOf("Бизнес")}
     var details by remember {mutableStateOf<List<Figure>?>(null)}
-    var doc by remember {mutableStateOf("")}
+    var doc by remember {mutableStateOf<Figure?>(null)}
     var error by remember {mutableStateOf("")}
     var result by remember {mutableStateOf<PeriodResult?>(null)}
     var applied by remember {mutableStateOf(emptyList<String>())}
@@ -71,7 +72,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     }
     DisposableEffect(Unit) {refresh();onDispose {}}
     fun back() {
-        if(doc.isNotBlank()) doc="" else if(details!=null) details=null else close()
+        if(doc!=null) doc=null else if(details!=null) details=null else close()
     }
     BackHandler {back()}
     val rows=details
@@ -84,11 +85,12 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
             if(a==null) {if(!busy) Button({refresh()}) {Text("Повторить")};return@Sheet}
             val s=a.sales
             if(rows!=null) {
-                val current=rows.firstOrNull {it.document==doc && doc.isNotBlank()}
+                val current=doc
                 if(current==null) {
                     Text("Расшифровка · "+rubles(rows.sumKnown()),style=MaterialTheme.typography.titleLarge)
-                    for(x in rows) TextButton({doc=x.document}) {Text(dateLabel(x.day)+" · "+x.title+" · "+rubles(x.value))}
+                    for(x in rows) TextButton({doc=x},enabled=x.document.isNotBlank()) {Text(dateLabel(x.day)+" · "+x.title+" · "+rubles(x.value))}
                 } else {
+                    val doc=current.document
                     Text(current.title,style=MaterialTheme.typography.titleLarge)
                     Text(dateLabel(current.day)+" · "+rubles(current.value))
                     s.data.deals.find {it.id==doc}?.let {d->
@@ -99,12 +101,20 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         for(c in s.data.credits.filter {it.deal==doc}) Text(dateLabel(s.cash.getValue(c.document).revision.day)+" · "+rubles(c.amount))
                     }
                     s.cash[doc]?.let {r->Text(r.revision.note+" · "+r.revision.tags+" · "+a.book.wallets.first {it.id==r.wallet}.name)}
+                    s.shop.stages.find {it.id==doc && it.totalLoss}?.let {c->
+                        Text(c.note)
+                        Text("Прямые затраты этапа · "+rubles(c.direct))
+                        a.usage[c.id].orEmpty().forEach {u->
+                            val v=s.trade.item(s.items.getValue(u.item).variant)
+                            Text(v.name+" · "+u.quantity+" "+s.stock.catalog.typeOf(v).unit)
+                        }
+                    }
                     a.tax.latest.find {it.id==doc}?.let {t->Text(t.source+" · "+t.reason+" · "+t.regime)}
                 }
                 return@Sheet
             }
             Text("Отчёты",style=MaterialTheme.typography.headlineSmall)
-            Choice("Раздел",mode,listOf("Бизнес","Деньги","Склад","Производство","Клиенты","Долги"),{it}) {mode=it}
+            Choice("Раздел",mode,listOf("Бизнес","Деньги","Склад","Производство","Клиенты","Долги","Сверка расходов"),{it}) {mode=it}
             Field(first,"С") {first=it}
             Field(last,"По") {last=it}
             Choice("Оценка",method,methods,{it}) {method=it}
@@ -194,15 +204,40 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         if(c.totalLoss) Text("Полная потеря")
                     }
                 }
-                "Клиенты"->for(p in s.clients.filter {client.isBlank() || it.id==client}) {
-                    Text(p.name+" · "+p.city+" · "+p.channel,style=MaterialTheme.typography.titleMedium)
-                    val deals=s.data.deals.filter {it.customer==p.id}.map {it.id}.toSet()
-                    val deliveries=s.data.transfers.filter {it.deal in deals && it.day in range}.map {it.id}.toSet()
-                    for((u,list) in s.data.delivered.filter {it.delivery in deliveries}.groupBy {it.unit})
-                        Text(list.fold(java.math.BigDecimal.ZERO) {acc,x->acc+number(x.quantity)}.label()+" "+u)
-                    metric("Выручка",r.revenue.filter {it.document in deals})
-                    metric("Поступило",s.receipts.values.filter {it.party==p.id}.map {s.cash.getValue(it.document)}
-                        .filter {it.revision.day in range}.map {Figure(it.revision.day,p.name,it.amount,it.revision.document)})
+                "Клиенты"-> {
+                    Choice("Сгруппировать по",clientsBy,listOf("Клиент","Город","Канал"),{it}) {clientsBy=it}
+                    Text("Отгрузки и услуги учитываются на дату исполнения без возмещения доставки. Оплаты включают авансы.")
+                    val groups by produceState<List<ClientFigures>?>(null,r,clientsBy) {
+                        value=null
+                        value=withContext(Dispatchers.Default) {a.clientsFor(range,client,clientsBy,r.revenue)}
+                    }
+                    if(groups==null) LinearProgressIndicator()
+                    for(g in groups.orEmpty()) {
+                        HorizontalDivider()
+                        Text(g.name,style=MaterialTheme.typography.titleMedium)
+                        for((unit,q) in g.quantities) Text(q.label()+" "+unit)
+                        metric("Передано за период",g.delivered)
+                        metric("Признанная выручка",g.recognized)
+                        metric("Поступило",g.received)
+                        metric("Осталось оплатить сейчас",g.open)
+                    }
+                }
+                "Сверка расходов"->ReconcilePanel(a,range,busy) {target,row,party,remove->
+                    if(!busy) {
+                        busy=true
+                        scope.launch {
+                            try {
+                                db.reconcileExpense(target,row,party,remove)
+                                model=null
+                                result=null
+                                busy=false
+                                refresh()
+                            } catch(_:Exception) {
+                                error="Связь не изменена. Проверьте сумму, назначение и другие привязки платежа."
+                                busy=false
+                            }
+                        }
+                    }
                 }
                 "Долги"-> {
                     Text("Текущие долги вне фильтра дат")

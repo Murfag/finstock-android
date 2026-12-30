@@ -83,4 +83,38 @@ class WorkshopDbTest {
             }
         } finally {db.close()}
     }
+
+    @Test fun confirmedTotalLossIsExpensedOnce()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val day="2026-04-04"
+            val cat=db.catalogDao()
+            cat.seed()
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Зал"))
+            for(id in listOf("raw","item")) cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
+            val raw=stock.receive("in","raw","s",day,"",START_STOCK,listOf(Intake("2"))).single()
+            val rules=listOf(Rule(role=STAGE,name="Этап"),
+                Rule(role=INPUT,name="Сырьё",variant="raw",unit="шт",formula="1"),
+                Rule(role=OUTPUT,name="Продукт",variant="item",unit="шт",formula="1"))
+            db.recipeDao().save(ProcessPlan(Recipe("p",0,"Процесс"),rules),stock.snapshot(cat.catalog()),"s","1",false)
+            val batch=Production("b","p",1,"1","s","s")
+            val work=Workshop(db)
+            work.start(batch)
+            suspend fun lose(note:String)=work.finish(batch,Completion("zero","b",1,day,700,note,totalLoss=true),
+                listOf(Usage("zero",raw,"1")),emptyList())
+            check(runCatching {lose("")}.isFailure)
+            lose("Брак")
+            check(runCatching {lose("Повтор")}.isFailure)
+            check(db.analytics().report(day,day,methods.first()).net==null)
+            db.completeOpeningCost(raw,10000,"Сверено")
+            val stats=db.analytics()
+            for(method in methods) {
+                val period=stats.report(day,day,method)
+                check(period.common.single().value==5700L && period.net== -5700L)
+                check(period.inventory.single().value==5000L && period.earned.isEmpty())
+                check(stats.report("2026-04-05","2026-04-30",method).net==0L)
+            }
+            check(db.journal().ledger().live.isEmpty())
+        }
+    }
 }

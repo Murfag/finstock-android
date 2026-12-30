@@ -89,6 +89,15 @@ class SalesDbTest {
             sales.deliver(Handover("z","b",day,"s"),mapOf(item to "100"))
             val second=db.salesState().result(b)
             check(second.expected==375000L && second.due==915000L && second.earned==null)
+            val stats=db.analytics()
+            val year="2026-01-01".."2026-12-31"
+            val revenue=stats.report(year.start,year.endInclusive,methods.first()).revenue
+            for(group in listOf("Клиент","Город","Канал")) {
+                val g=stats.clientsFor(year,"",group,revenue).single()
+                check(g.quantities.getValue("шт").label()=="200" && g.delivered.size==3)
+                check(g.delivered.sumKnown()==2000000L && g.open.sumKnown()==915000L)
+                check(g.received.sumKnown()==1100000L && g.recognized.sumKnown()==1000000L)
+            }
             sales.payFreight("b",SettlementInput("",day,40000,"card"))
             check(db.salesState().result(b)==second)
             check(runCatching {sales.payFreight("b",SettlementInput("",day,40000,"card"))}.isFailure)
@@ -131,5 +140,32 @@ class SalesDbTest {
                 check(db.analytics().report(nov,dec,methods[0]).net==0L && db.analytics().report(jan,jan,methods[0]).net==250000L)
             }
         } finally {ctx.deleteDatabase(name)}
+    }
+
+    @Test fun splitAcrossYearsMultipleUnitsAndCentRounding()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val dec="2025-12-30"
+            val jan="2026-01-03"
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Набор","10","шт"),emptyMap())
+            val s=Sales(db)
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Склад"))
+            val i=stock.receive("in","v","s",dec,"",START_STOCK,listOf(Intake("3",100))).single()
+            for(p in listOf("a","b")) db.tradeDao().saveParty(Party(p,p,city="Город",channel=p,customer=true))
+            s.create(Deal("goods","a",dec),listOf(Sold("goods","v","3","10.005","шт")))
+            s.deliver(Handover("first","goods",dec,"s"),mapOf(i to "1"))
+            s.deliver(Handover("last","goods",jan,"s"),mapOf(i to "2"))
+            s.create(Deal("svc","b",jan,service="Настройка"),listOf(Sold("svc","service","1","200","услуга")))
+            s.deliver(Handover("service","svc",jan),emptyMap())
+            val stats=db.analytics()
+            fun report(from:String,to:String,group:String)=stats.clientsFor(from..to,"",group,emptyList())
+            val byCity=report(jan,jan,"Город").single()
+            check(byCity.name=="Город" && byCity.quantities.mapValues {it.value.label()}==mapOf("шт" to "2","услуга" to "1"))
+            check(byCity.delivered.sumKnown()==22001L && byCity.recognized.isEmpty())
+            check(report(dec,dec,"Город").single().delivered.sumKnown()==1001L)
+            check(report(dec,jan,"Канал").associate {it.name to it.delivered.sumKnown()}==mapOf("a" to 3002L,"b" to 20000L))
+        }
     }
 }

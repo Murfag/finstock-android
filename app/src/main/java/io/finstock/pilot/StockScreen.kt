@@ -121,8 +121,8 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                 if(row.measured.isNotEmpty()) Text("Измерено · "+row.measured+" м")
                 if(row.estimated.isNotEmpty()) Text(row.method+" · "+row.estimated+" м")
                 if(row.measured.isNotEmpty() && row.estimated.isNotEmpty()) {
-                    val delta=number(row.measured)-number(row.estimated)
-                    Text("Измерение минус оценка · "+delta.label()+" м")
+                    val delta=row.measured.replace(',','.').toBigDecimalOrNull()?.let {m->row.estimated.replace(',','.').toBigDecimalOrNull()?.let {m-it}}
+                    if(delta!=null) Text("Измерение минус оценка · "+delta.label()+" м")
                 }
                 if(row.parameters.isNotEmpty()) Text(row.parameters)
                 if(row.note.isNotEmpty()) Text(row.note)

@@ -190,6 +190,9 @@ private suspend fun PilotDb.verifyState() {
     for(a in s.data.credits) require(a.amount>0 && s.data.deals.single {it.id==a.deal}.customer==s.receipts.getValue(a.document).party)
     for(n in s.data.notices) {n.epoch();require(s.data.deals.any {it.id==n.deal})}
     val tax=taxes()
+    try {s.checkTradeLinks(tax.payments.map {it.document}.toSet())} catch (_:Exception) {
+        throw ImportIssue("TradeLink · проверьте документ, счёт, назначение и сумму платежей")
+    }
     for((doc,parts) in tax.payments.groupBy {it.document}) {
         require(parts.all {p->p.amount>0 && tax.latest.any {it.id==p.bill}})
         require(parts.fold(0L) {a,p->Math.addExact(a,p.amount)} == -tax.cash.getValue(doc).amount)

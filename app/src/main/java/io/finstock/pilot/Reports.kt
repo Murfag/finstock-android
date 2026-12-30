@@ -134,6 +134,15 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
             if(rev.business && row.fee>0) common.add(figure.copy(title="Комиссия",value=cost.fee))
             if(!rev.business && rev.kind==1) personal.add(figure)
         }
+        // Only a confirmed zero-output stage is a separate expense. Ordinary
+        // scrap is already in the cost carried forward by the usable outputs.
+        if(client.isBlank()) for(c in sales.shop.stages.filter {it.totalLoss && it.day in range}) {
+            val inputs=events[c.id].orEmpty().filter {it.reason==USE}
+            val amount=if(inputs.isEmpty()) null else inputs.fold<StockMove,Long?>(c.direct) {total,m->
+                plusKnown(total,e.movements[m.id])
+            }
+            common.add(Figure(c.day,"Полная потеря · "+c.batch.take(6)+" · этап "+c.stage,amount,c.id))
+        }
         val bills=tax.latest.filter {client.isBlank() && it.business && it.end in range}
         val obligations=bills.map {Figure(it.end,it.name,it.total,it.id)}
         val inventory=e.stockValues.map { (key,value)->
@@ -146,4 +155,68 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
 suspend fun PilotDb.analytics()=withTransaction {
     val sales=salesState()
     Analytics(sales,taxes(),sales.shop.stages.associate {it.id to workshopDao().used(it.id)})
+}
+
+data class ClientFigures(val name:String,val quantities:Map<String,BigDecimal>,val delivered:List<Figure>,
+    val received:List<Figure>,val open:List<Figure>,val recognized:List<Figure>)
+
+// Valuation follows the quantity dispatched, regardless of payment. Take the
+// difference of cumulative rounded totals so partial dispatches conserve cents.
+fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,revenue:List<Figure>):List<ClientFigures> {
+    val accounts=sales.clients.filter {client.isBlank() || it.id==client}
+    val details=accounts.associateBy {it.id}
+    val deals=sales.data.deals.filter {it.customer in details}.associateBy {it.id}
+    val parts=sales.data.delivered.groupBy {it.delivery}
+    val lines=sales.data.lines.associateBy {it.deal to it.variant}
+    val previous=mutableMapOf<Pair<String,String>,BigDecimal>()
+    val dispatch=mutableMapOf<String,MutableList<Figure>>()
+    val counts=mutableMapOf<String,MutableMap<String,BigDecimal>>()
+    val income=mutableMapOf<String,MutableList<Figure>>()
+    val debt=mutableMapOf<String,MutableList<Figure>>()
+    val recognized=revenue.groupBy {deals[it.document]?.customer}
+    for(h in sales.data.transfers.asReversed().sortedBy {it.day}) {
+        if(h.day>range.endInclusive) break
+        val d=deals[h.deal] ?: continue
+        val rows=parts[h.id].orEmpty()
+        var charge=0L
+        for(item in rows) {
+            val key=d.id to item.variant
+            val order=lines.getValue(key)
+            val qty=number(item.quantity)
+            val before=previous[key] ?: BigDecimal.ZERO
+            val after=before+qty
+            previous[key]=after
+            if(h.day !in range) continue
+            val delta=order.copy(quantity=after.label()).total()-order.copy(quantity=before.label()).total()
+            charge=Math.addExact(charge,delta)
+            val byUnit=counts.getOrPut(d.customer) {mutableMapOf()}
+            byUnit[item.unit]=(byUnit[item.unit] ?: BigDecimal.ZERO)+qty
+        }
+        if(h.day in range) {
+            val label=details.getValue(d.customer).name+" · "+d.service.ifBlank {"Отгрузка"}+" · "+h.id.take(6)
+            dispatch.getOrPut(d.customer) {mutableListOf()}.add(Figure(h.day,label,charge,d.id))
+        }
+    }
+    for(link in sales.receipts.values) {
+        val party=details[link.party] ?: continue
+        val cash=sales.cash.getValue(link.document)
+        if(cash.revision.day in range) income.getOrPut(party.id) {mutableListOf()}.add(
+            Figure(cash.revision.day,party.name,cash.amount,link.document))
+    }
+    for(d in deals.values) {
+        val due=results.getValue(d.id).due
+        if(due>0) debt.getOrPut(d.customer) {mutableListOf()}.add(
+            Figure(d.day,details.getValue(d.customer).name+" · "+d.id.take(6),due,d.id))
+    }
+    return accounts.groupBy {when(group) {
+        "Город"->it.city.trim().ifBlank {"Без города"}
+        "Канал"->it.channel.trim().ifBlank {"Без канала"}
+        else->it.id
+    }}.map { (key,members)->
+        val unitTotals=mutableMapOf<String,BigDecimal>()
+        for(p in members) for((unit,q) in counts[p.id].orEmpty()) unitTotals[unit]=(unitTotals[unit] ?: BigDecimal.ZERO)+q
+        val name=if(group=="Клиент") members.single().let {listOf(it.name,it.city,it.channel).filter {v->v.isNotBlank()}.joinToString(" · ")} else key
+        ClientFigures(name,unitTotals,members.flatMap {dispatch[it.id].orEmpty()},members.flatMap {income[it.id].orEmpty()},
+            members.flatMap {debt[it.id].orEmpty()},members.flatMap {recognized[it.id].orEmpty()})
+    }
 }

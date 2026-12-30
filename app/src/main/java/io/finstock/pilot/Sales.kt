@@ -58,10 +58,15 @@ data class SalesState(val trade:TradeState,val data:ClientData,val shop:ShopData
         require(doc in receipts)
         return cash.getValue(doc).amount-data.credits.filter {it.document==doc}.fold(0L) {a,v->Math.addExact(a,v.amount)}
     }
-    fun sold(id:String)=data.lines.filter {it.deal==id}
+    private val byDeal by lazy {data.lines.groupBy {it.deal}}
+    private val handovers by lazy {data.transfers.groupBy {it.deal}}
+    private val shipmentsById by lazy {data.delivered.groupBy {it.delivery}}
+    private val paymentsByDeal by lazy {data.credits.groupBy {it.deal}}
+    private val timings by lazy {shop.times.groupBy {it.reference}}
+    private val movementsByRef by lazy {stock.moves.filter {it.reason==SHIP || it.reason==USE}.groupBy {it.reference}}
+    fun sold(id:String)=byDeal[id].orEmpty()
     fun shipments(id:String):List<Delivered> {
-        val ids=data.transfers.filter { it.deal==id }.map {it.id}.toSet()
-        return data.delivered.filter {it.delivery in ids}
+        return handovers[id].orEmpty().flatMap {shipmentsById[it.id].orEmpty()}
     }
     fun pending(line:Sold)=number(line.quantity)-shipments(line.deal).filter {it.variant==line.variant}
         .fold(BigDecimal.ZERO) {a,l->a+number(l.quantity)}
@@ -73,19 +78,19 @@ data class SalesState(val trade:TradeState,val data:ClientData,val shop:ShopData
     fun result(d:Deal):DealResult {
         val lines=sold(d.id)
         val total=lines.fold(d.compensation) {a,l->Math.addExact(a,l.total())}
-        val credit=data.credits.filter {it.deal==d.id}
+        val credit=paymentsByDeal[d.id].orEmpty()
         val paid=credit.fold(0L) {a,l->Math.addExact(a,l.amount)}
         val paidOn=if(paid==total) credit.maxOfOrNull {cash.getValue(it.document).revision.day} else null
-        val transfers=data.transfers.filter {it.deal==d.id}
+        val transfers=handovers[d.id].orEmpty()
         val ids=transfers.map {it.id}.toSet()
         val finished=if(lines.all {pending(it).signum()==0}) transfers.maxOfOrNull {it.day} else null
         val day=if(finished!=null && paidOn!=null) maxOf(finished,paidOn) else null
-        val movements=stock.moves.filter {it.reference in ids && it.reason in listOf(SHIP,USE)}
+        val movements=ids.flatMap {movementsByRef[it].orEmpty()}
         val profit=if(finished==null || movements.any {it.amount==null}) null else {
             val cost=movements.fold(Math.addExact(d.direct,d.shipping)) {a,r->Math.addExact(a,requireNotNull(r.amount))}
             Math.subtractExact(total,cost)
         }
-        var time=shop.times.filter {it.reference==d.id}.sumOf {it.minutes?.toLong() ?: 0L}.toBigDecimal()
+        var time=timings[d.id].orEmpty().sumOf {it.minutes?.toLong() ?: 0L}.toBigDecimal()
         for(m in movements) {
             val effort=minutes[m.item] ?: continue
             time+=(effort*(number(m.before)-number(m.after))).divide(number(items.getValue(m.item).initial),12,RoundingMode.HALF_UP)
