@@ -33,6 +33,14 @@ def requirement_checks(proof):
     return output+[""]
 
 
+def validate_coverage(required, reported):
+    if not required or not reported or set(required)!=set(reported):
+        raise ValueError(f"Different test suites: {sorted(set(required)^set(reported))}")
+    for name, count in required.items():
+        if count<=0 or len(reported[name])!=count or len(set(reported[name]))!=count:
+            raise ValueError(f"Missing or duplicated tests in {name}")
+
+
 def main():
     root = Path(__file__).resolve().parents[2]
     base = root / "app/build/test-results/testDebugUnitTest"
@@ -43,7 +51,15 @@ def main():
     version = re.search("versionName '([^']+)'", (root/"app/build.gradle").read_text()).group(1)
     groups = []
     count = 0
-    suites = set()
+    suites = {}
+    required = {}
+    for folder in ("test", "uiProbe", "probeTest"):
+        for path in (root/"app/src"/folder).rglob("*Test.*"):
+            if path.suffix not in (".kt", ".java"):
+                continue
+            if path.stem in required:
+                raise ValueError("Duplicate test class "+path.stem)
+            required[path.stem]=len(re.findall(r"@Test\b", path.read_text(encoding="utf-8")))
     proof = {}
     for path in sorted(base.glob("TEST-io.finstock.pilot.*.xml")):
         xml = ElementTree.parse(path).getroot()
@@ -62,15 +78,17 @@ def main():
         body=source.read_text(encoding="utf-8")
         for method in tests:
             found=re.search(r"\b(?:fun|void)\s+"+re.escape(method)+r"\s*\(",body)
-            if found:
+            if not found:
+                raise ValueError("Stale method "+name+"."+method)
+            else:
                 line=body.count("\n",0,found.start())+1
                 environment="Robolectric 34" if "RobolectricTestRunner" in body else "JVM 17"
                 proof.setdefault(method,[]).append((environment, f"[{name}.{method}]({url}#L{line})"))
         count += len(tests)
-        suites.add(name)
-    if not {"AcceptanceDbTest", "JournalScreenTest", "ExcelTest", "DirectExpenseDbTest",
-            "MigrationDbTest", "ReportDbTest", "TransferDbTest"}.issubset(suites):
-        raise ValueError("Run both uiProbe and excelProbe")
+        if name in suites:
+            raise ValueError("Duplicated report "+name)
+        suites[name]=tests
+    validate_coverage(required, suites)
     output = [f"# Протокол {version}", "",
               f"[Исходная ревизия](https://github.com/Murfag/finstock-android/commit/{ref}). "
               f"Число успешных тестов — {count}. Тестовых классов — {len(groups)}. Пропусков нет.", "",

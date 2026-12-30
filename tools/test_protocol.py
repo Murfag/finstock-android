@@ -24,3 +24,11 @@ class TraceTests(unittest.TestCase):
         del proof[key]
         with self.assertRaises(ValueError):
             report.requirement_checks(proof)
+
+    def test_incomplete_or_repeated_results_do_not_count(self):
+        required = {"One": 2, "Two": 1}
+        report.validate_coverage(required, {"One": ["a", "b"], "Two": ["c"]})
+        for result in ({"One": ["a", "b"]}, {"One": ["a"], "Two": ["c"]},
+                       {"One": ["a", "a"], "Two": ["c"]}, {}):
+            with self.assertRaises(ValueError):
+                report.validate_coverage(required, result)

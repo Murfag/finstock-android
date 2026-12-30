@@ -113,6 +113,8 @@ private fun applyState(sql:SupportSQLiteDatabase,s:Snapshot) {
                         st.bindNull(j+1)
                     } else if(col in t.integers) {
                         val n=raw.toLongOrNull() ?: throw ImportIssue(at+" · требуется целое число")
+                        if(col in booleanColumns[t.name].orEmpty()) checkImport(n in 0L..1L,at+" · ожидается 0 или 1")
+                        if(t.name=="Movement" && col=="amount") checkImport(n in -99999999999999L..99999999999999L,at+" · сумма вне диапазона")
                         st.bindLong(j+1,n)
                     } else {
                         if(col=="day" && t.name!="Draft" && !(t.name in listOf("SourceRow","Contribution") && raw.isEmpty())) checkImport(runCatching {LocalDate.parse(raw).toString()==raw}.getOrDefault(false),at+" · дата")
@@ -240,6 +242,7 @@ private fun verifyImportedPurchases(s:SalesState,sql:SupportSQLiteDatabase) {
 }
 
 private suspend fun PilotDb.verifyState() {
+    openHelper.writableDatabase.checkFinancialSheets()
     val s=salesState()
     val book=s.trade.book
     book.valuation
@@ -367,3 +370,10 @@ suspend fun PilotDb.replace(preview:TransferPreview)=withTransaction {
         verifyState()
     }
 }
+
+private val booleanColumns=mapOf(
+    "Wallet" to setOf("business","archived"),
+    "Revision" to setOf("business","voided"),
+    "Category" to setOf("hidden"),
+    "SpendingLimit" to setOf("business")
+)

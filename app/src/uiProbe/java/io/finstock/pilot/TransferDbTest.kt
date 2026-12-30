@@ -13,6 +13,51 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TransferDbTest {
+    @Test fun plannedTransfersValidateCurrencyDateAndOriginalRevision()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val j=db.journal()
+            val day="2026-04-04"
+            j.setup(Profile(),Wallet("card","Карта","RUB",1000000,day),Wallet("usd","Наличные","USD",0,day))
+            j.saveCategory(Category("food",0,"Питание"))
+            j.saveCategory(Category("salary",1,"Оклад"))
+            j.saveLimit(SpendingLimit("l","Обеды",day,"2026-04-30","RUB",5000,"food",false))
+            j.saveGoal(Goal("g","Отпуск","2026-04","USD",20000))
+            check(j.commit(Draft(action="fx",day=day,kind=2,wallet="card",target="usd",amount="8300",rate="83")))
+            j.contribute("linked","g","",0,"fx")
+            j.contribute("cash","g",day,2500,null)
+            val transfer=j.history("fx").first()
+            check(j.commit(transfer.edit().copy(day="2026-05-01")))
+            val ledger=j.ledger()
+            check(ledger.plans.progress(ledger.plans.goals.single(),ledger).sumOf {it.second}==2500L)
+            val snapshot=db.exportAll()
+            check(db.inspect(snapshot).same)
+            suspend fun reject(sheet:String,field:String,value:String,n:Int=0) {
+                val damaged=snapshot.copy(sheets=snapshot.sheets.map { t->
+                    if(t.name!=sheet) t else t.copy(rows=t.rows.mapIndexed { i,r ->
+                        if(i!=n) r else r.toMutableList().apply { set(t.columns.indexOf(field),value) }
+                    })
+                })
+                val fail=runCatching {db.inspect(damaged)}.exceptionOrNull()
+                check(fail is ImportIssue && "$sheet · строка ${n+2} · $field" in fail.detail) {"$sheet $field $fail"}
+                check(snapshot==db.exportAll())
+            }
+            reject("Wallet","name","карта",1)
+            reject("Wallet","openingRub","190")
+            reject("Wallet","business","2")
+            reject("Revision","categoryId","salary")
+            reject("Revision","rate","85")
+            reject("Revision","incomeRub","5",1)
+            reject("SpendingLimit","end","2026-04-03")
+            reject("SpendingLimit","amount","-1")
+            reject("SpendingLimit","categoryId","salary")
+            reject("Goal","currency","EUR")
+            reject("Goal","month","2026-13")
+            reject("Contribution","amount","12")
+            reject("Contribution","day","2026-05-01",1)
+            reject("Contribution","amount","0",1)
+            reject("Contribution","day","2026-04-05")
+        }
+    }
     @Test fun noSpaceBeforeAndDuringWritePreservesLastGoodCopy() {
         val dir=java.io.File(RuntimeEnvironment.getApplication().cacheDir,uid())
         check(dir.mkdirs())
