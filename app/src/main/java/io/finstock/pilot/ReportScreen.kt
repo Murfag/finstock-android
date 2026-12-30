@@ -128,12 +128,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         ReportOrigin.SALE,ReportOrigin.CURRENT_SALE -> SaleDetails(a,current,parseDate(applied[1]),applied[2])
                         ReportOrigin.MONEY -> s.cash[doc]?.let {r->Text(r.revision.note+" · "+r.revision.tags+" · "+a.book.wallets.first {it.id==r.wallet}.name)}
                         ReportOrigin.LOSS -> s.shop.stages.find {it.id==doc && it.totalLoss}?.let {c->
-                            Text(c.note)
-                            Text("Прямые затраты этапа · "+rubles(c.direct))
-                            a.usage[c.id].orEmpty().forEach {u->
-                                val v=s.trade.item(s.items.getValue(u.item).variant)
-                                Text(v.name+" · "+u.quantity+" "+s.stock.catalog.typeOf(v).unit)
-                            }
+                            StageDetails(a,c,applied[2],parseDate(applied[1]))
                         }
                         ReportOrigin.TAX -> a.tax.latest.find {it.id==doc}?.let {t->Text(t.source+" · "+t.reason+" · "+t.regime)}
                     }
@@ -263,7 +258,10 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 "Производство"-> {
                     val times=s.shop.times.filter {it.day in range}
                     Text("Рабочее время "+times.sumOf {it.minutes?.toLong() ?: 0L}+" мин")
+                    val missing=times.count {it.minutes==null}
+                    if(missing>0) Text("Итог неполный. Без длительности · "+missing)
                     WorkChart(times)
+                    var expanded by rememberSaveable(applied) {mutableStateOf("")}
                     val targets=remember(s) {s.shop.plans.groupBy {it.batch to it.stage}}
                     val outputs=remember(s) {s.shop.outputs.groupBy {it.action}}
                     ReportPage(s.shop.stages.filter {it.day in range}) {c->
@@ -277,6 +275,10 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         }
                         if(c.loss.isNotEmpty()) Text("Потери "+c.loss+" м")
                         if(c.totalLoss) Text("Полная потеря")
+                        TextButton({expanded=if(expanded==c.id) "" else c.id}) {
+                            Text(if(expanded==c.id) "Свернуть этап" else "Из чего сложилась стоимость")
+                        }
+                        if(expanded==c.id) key(c.id) {StageDetails(a,c,method,range.endInclusive)}
                     }
                 }
                 "Клиенты"-> {
