@@ -21,7 +21,7 @@ def snapshot(label):
     time.sleep(.55)
     for _ in range(6):
         raw = ''
-        if os.getenv('SCENARIO') in ('settings','reports') and label in {'calendar','calendar-day','budget-types','budget-wallet','periods','operation-kinds','budget-monthly',
+        if os.getenv('SCENARIO') in ('settings','reports','search','archive') and label in {'search-tools','search-filter','search-ready','search-text','archive-wallet','commit-archive','calendar','calendar-day','budget-types','budget-wallet','periods','operation-kinds','budget-monthly',
                      'monthly','budget-selected','limit','pilot','budget-save','partial-limit','over-limit','budget-detail'}:
             output = shell('am','instrument','-w','io.finstock.windowprobe/.WindowProbe')
             hit = re.search(r'tree64=([A-Za-z0-9+/=]+)',output)
@@ -825,10 +825,11 @@ def search_trial(nodes):
     journal=action(restart(),'Денежные перемещения','search-journal')
     expect_amount(journal,r'125[.,]50 ₽','journal')
     expect_amount(journal,r'800[.,]00 ₽','journal')
-    tool=next((x for x in journal if x['tap'] and x['widget']=='View'
-               and x['point'][1]<270 and 740<x['point'][0]<925),None)
+    tool=next((x for x in journal if x['tap'] and x['widget']=='Button'
+               and x['point'][1]<270 and x['point'][0]>950),None)
     if tool:
         nodes=tap(tool,'search-tools')
+        nodes=action(nodes,'Фильтр|Фильтры','search-filter')
         keyboard()
         nodes=snapshot('search-ready')
         nodes=action(nodes,'Поиск|Поиск по тексту|Текст','search-text')
@@ -856,13 +857,20 @@ def archive_trial(nodes):
         type_slowly('Two')
         keyboard()
         nodes=snapshot('wallet-new-name')
-        if find(nodes,'PilotTwo'):
+        name=next((p['label'] for p in nodes if p['widget']=='EditText' and p['label'] in ('PilotTwo','Two')), None)
+        if name:
             action(nodes,'Сохранить|Готово','wallet-renamed')
             nodes=action(restart(),'Кошельки','after-rename')
-            if find(nodes,'PilotTwo'):
-                expect_amount(nodes,r'9\s*874[.,]50 ₽','after rename')
-                nodes=action(nodes,'PilotTwo','rename-details')
-    nodes=action(nodes,'Скрыть|В архив|Архивировать','archive-wallet')
+            if not find(nodes,name):
+                raise RuntimeError('Missing renamed wallet')
+            expect_amount(nodes,r'9\s*874[.,]50 ₽','after rename')
+            nodes=action(nodes,name,'rename-details')
+            nodes=action(nodes,'Редактировать','edit-renamed')
+            if find(nodes,'Отметить как не активный'):
+                nodes=action(nodes,'Отметить как не активный','archive-wallet')
+                action(nodes,'Сохранить','commit-archive')
+        else:
+            raise RuntimeError('Rename input not verified')
     action(restart(),'Кошельки','after-archive')
     action(restart(),'Денежные перемещения','after-archive-journal')
 
