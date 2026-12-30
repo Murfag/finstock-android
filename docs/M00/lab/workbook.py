@@ -25,7 +25,8 @@ def describe(raw):
                 for col in range(min(sheet.ncols,60)):
                     value=sheet.cell_value(row,col)
                     if str(value).strip().replace(',','.') in (
-                            'Pilot','125.50','125.5','-125.5','-125.50','Другое','Расход','9874.5','10000.0'):
+                            'Pilot','Cash','800.0','-8300.0','8300.0','100.0','Зарплата',
+                            'Перевод','Доход','125.50','125.5','-125.5','-125.50','Другое','Расход','9874.5','10000.0'):
                         matches.append((row+1,col+1,sheet.cell_type(row,col),value))
-            print('XLS dimensions',i+1,sheet.nrows,sheet.ncols,'test markers',matches[:12],flush=True)
+            print('XLS dimensions',i+1,sheet.nrows,sheet.ncols,'test markers',matches[:32],flush=True)
         book.release_resources()

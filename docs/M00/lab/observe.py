@@ -436,6 +436,13 @@ def read_files(stage):
             if data.get('version')==2:
                 counts={k:len(data[k]) for k in ('accounts','transactions','transfers') if k in data}
                 print('Snapshot', stage, counts,flush=True)
+                if stage in ('debt','exchange'):
+                    print('Synthetic ledger',stage,
+                          [(a['name'],a['balance']) for a in data['accounts']],
+                          [(t['type'],t['sum'],t.get('source'),t.get('available'))
+                           for t in data['transactions']],
+                          'loans',len(data.get('arrears',[])),
+                          'links',len(data.get('arrear_transaction_relations',[])),flush=True)
                 if (counts.get('accounts')==1 and data['accounts'][0].get('name')=='Pilot'
                         and stage in ('before','after') and modified>=newest):
                     newest=modified
@@ -615,7 +622,53 @@ def debt_form(nodes):
         if submit and find(nodes,'Pilot.*') and find(nodes,'500') and find(nodes,'Дать в долг'):
             nodes=tap(submit,'debt-save')
             nodes=action(nodes,'Demo','debt-details')
-    action(restart(),'Кошельки','debt-balance')
+    funds=action(restart(),'Кошельки','debt-balance')
+    if not find(funds,r'9\s*500[.,]00 ₽'):
+        raise RuntimeError('Loan did not reduce balance by 500')
+    nodes=action(restart(),'Управление долгами','loan-list')
+    nodes=action(nodes,'Demo','loan-after-restart')
+    if not find(nodes,'Вам должны:') or not find(nodes,'500[.,]00 ₽'):
+        raise RuntimeError('Missing loan after restart')
+    nodes=action(nodes,'Погашение долга','repay')
+    keyboard()
+    nodes=snapshot('repay-form')
+    if not find(nodes,'Pilot'):
+        purse=next((p for p in nodes if p['id']=='purse'),None)
+        if purse:
+            nodes=action(tap(purse,'repay-wallet'),'Pilot','repay-pilot')
+    field=next((p for p in nodes if p['id']=='summa' and p['widget']=='EditText'),None)
+    if not field:
+        raise RuntimeError('No repayment input')
+    shell('input','tap',*field['point'])
+    shell('input','keyevent','KEYCODE_MOVE_END')
+    shell('input','keyevent',*['KEYCODE_DEL']*12)
+    type_slowly('200')
+    keyboard()
+    nodes=snapshot('repay-values')
+    submit=next((p for p in nodes if p['id']=='btn_check'),None)
+    if not submit or not find(nodes,'200([.,]0+)?') or not find(nodes,'Pilot'):
+        raise RuntimeError('Review repayment values')
+    tap(submit,'repay-saved')
+    nodes=action(restart(),'Управление долгами','after-repayment')
+    nodes=action(nodes,'Demo','remaining-debt')
+    balance=action(restart(),'Кошельки','after-repayment-balance')
+    action(restart(),'Денежные перемещения','loan-journal')
+    save_export(open_export(True),'debt')
+    if not find(nodes,'300[.,]00 ₽') or not find(balance,r'9\s*700[.,]00 ₽'):
+        raise RuntimeError('Partial repayment not confirmed')
+
+
+def exchange_export(nodes):
+    exchange(nodes)
+    record(restart(),'Доходы','800','Зарплата')
+    record(restart(),'Расходы','125.50','Другое')
+    action(restart(),'Кошельки','combined-wallets')
+    save_export(open_export(True),'exchange')
+    nodes=action(open_export(False),'Экспорт в XLS','xls-panel')
+    if find(nodes,'Экспорт в XLS'):
+        action(nodes,'Экспорт','create-xls')
+        time.sleep(2)
+        read_files('xls')
 
 
 def budget_form(nodes):
@@ -624,12 +677,25 @@ def budget_form(nodes):
     nodes=action(nodes,'Бюджет по кошельку','budget-account')
     keyboard()
     nodes=snapshot('budget-fields')
+    nodes=action(nodes,'Тип бюджета','budget-types')
+    nodes=action(nodes,'.*месяц.*|Ежемесячный','monthly')
+    keyboard()
+    nodes=snapshot('budget-monthly')
     if find(nodes,'Кошелек:?|По кошельку|Кошельки:?'):
         nodes=action(nodes,'Кошелек:?|По кошельку|Кошельки:?','budget-wallet')
         nodes=action(nodes,'Pilot','pilot')
-    nodes=action(nodes,'Месяц','budget-month')
+    fields=[n for n in nodes if n['widget']=='EditText']
+    if len(fields)==2 and find(nodes,'Pilot.*') and find(nodes,'.*умма.*|.*имит.*'):
+        fill(fields[1],'1000')
+        nodes=snapshot('limit')
+        if find(nodes,'1000'):
+            action(nodes,'Сохранить','budget-save')
+            record(restart(),'Расходы','600','Другое')
+            action(restart(),'Бюджеты','partial-limit')
+            record(restart(),'Расходы','500','Другое')
+            action(restart(),'Бюджеты','over-limit')
     nodes=new_item('Планирование')
-    nodes=action(nodes,'Повторение|Без повторения','periods')
+    nodes=action(nodes,'Без повторения','periods')
     nodes=new_item('Шаблоны')
     action(nodes,'Тип транзакции','operation-kinds')
 
@@ -639,7 +705,7 @@ if __name__ == '__main__':
     if not home(initial):
         raise SystemExit('Home screen differs from the baseline. Inspect launch observations.')
     # Choose the current checkpoints on three independent, empty profiles.
-    suites={'forms':backup,'reports':debt_form,'settings':budget_form,
+    suites={'forms':exchange_export,'backup':backup,'reports':debt_form,'settings':budget_form,
             'income_series':income_series,'transfer_series':transfer_series,
             'combined':forms,'report_matrix':reports,'expense':expense_cycle,'panels':panels}
     suites[os.environ['SCENARIO']](initial)
