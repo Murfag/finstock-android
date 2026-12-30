@@ -355,6 +355,38 @@ class LedgerTest {
         }
     }
 
+    @Test fun cancelledAndFutureCreditsDoNotLockInterestForecast()=runBlocking {
+        open("reforecast").use {db->
+            val dao=db.journal()
+            val start="2026-01-30"
+            val end="2026-01-31"
+            dao.setup(Profile(),legacyWallets[0],Wallet("s","Вклад","RUB",3650000,start))
+            val c=Contract("s",1,DEPOSIT,"card",start,end,
+                terms="30.01.2026 31.01.2026 10",calendar=365,capitalise=true)
+            dao.saveContract(c)
+            dao.settle("s",1,end,end,2000,0,"")
+            // A transfer is recorded later but effective on the first day.
+            dao.commit(Draft(kind=2,wallet="card",target="s",day=start,amount="3650"))
+            val active=dao.ledger()
+            val closed=c.projection(active).single()
+            check(closed.expected==2000L && closed.actual==2000L && closed.recalculated==2200L)
+            check(c.depositView(active,start)==DepositView(1100,0,2200,4015000,4017200))
+            check(c.depositView(active,end).atEnd==4017000L)
+            dao.commit(requireNotNull(active.payment("s",end)).edit(),true)
+            val cancelled=dao.ledger()
+            check(cancelled.settlements.single().forecast==2000L && cancelled.payment("s",end)==null)
+            check(c.projection(cancelled).single()==ModelPeriod(end,2200L,null,null))
+            val quote=c.quoteRate(cancelled,RateEdit(start,end,"20","Исправление ставки"))
+            check(quote.after.single().expected==4400L)
+            dao.applyRate(quote)
+            check(runCatching {dao.settle("s",2,end,end,2000,0,"")}.isFailure)
+            dao.settle("s",2,end,end,4400,0,"")
+            val result=dao.ledger()
+            check(result.settlements.single().forecast==4400L && result.balances["s"]==4019400L)
+            check(result.live.size==2 && quote.next.projection(result).single().actual==4400L)
+        }
+    }
+
     @Test fun depositForecastIsNotIncomeAndSettlementIsUnique() = runBlocking {
         open("bank").use { db ->
             val dao=db.journal()

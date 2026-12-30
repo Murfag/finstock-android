@@ -25,7 +25,7 @@ data class Settlement(val wallet:String,val period:String,val forecast:Long,val 
                       val actual:Long,val day:String,val reason:String,val version:Int)
 
 data class Installment(val date:String,val principal:Long,val interest:Long)
-data class ModelPeriod(val date:String,val expected:Long,val actual:Long?,val paidDay:String?)
+data class ModelPeriod(val date:String,val expected:Long,val actual:Long?,val paidDay:String?,val recalculated:Long=expected)
 
 fun Contract.rates()=terms.lineSequence().filterNot { it.isBlank() }.map { line->
     val values=line.trim().split(Regex("\\s+"))
@@ -64,8 +64,10 @@ fun Contract.projection(book:Ledger):List<ModelPeriod> {
     require(type==DEPOSIT || type==SAVINGS)
     val from=LocalDate.parse(start)
     val until=LocalDate.parse(end)
-    val settled=book.settlements.filter { it.wallet==wallet }.associateBy { it.period }
+    // The settlement metadata survives cancellation and a historical date filter.
+    // Only a live journal entry in this snapshot can freeze the original quote.
     val actual=book.live.associateBy { it.revision.document }
+    val settled=book.settlements.filter { it.wallet==wallet && it.document in actual }.associateBy { it.period }
     val credited=settled.values.map { it.document }.toSet()
     val changes=mutableMapOf<LocalDate,Long>()
     var opening=book.wallets.first { it.id==wallet }.opening
@@ -80,12 +82,12 @@ fun Contract.projection(book:Ledger):List<ModelPeriod> {
         else if(date<=until) changes[date]=Math.addExact(changes[date] ?: 0L,delta)
     }
     // A real credit already appears in journal changes. Skip its simulated value.
-    val actualDates=settled.filterValues { it.document in actual }.keys.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.toSet()
+    val actualDates=settled.keys.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.toSet()
     return interestPeriods(from,until,opening,rates(),changes,calendar,capitalise,minimum,monthly,daily,actualDates).map { part ->
         val key=part.end.toString()
         val payment=settled[key]
         val entry=actual[payment?.document]
-        ModelPeriod(key,payment?.forecast ?: part.amount,entry?.amount,entry?.revision?.day)
+        ModelPeriod(key,payment?.forecast ?: part.amount,entry?.amount,entry?.revision?.day,part.amount)
     }
 }
 

@@ -176,6 +176,10 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                                 Text(dateLabel(p.date)+" · план "+display(p.expected))
                                 if(p.actual!=null) {
                                     Text("Факт "+display(p.actual)+" · "+dateLabel(p.paidDay!!))
+                                    if(p.recalculated!=p.expected) {
+                                        Text("По текущим условиям и движениям · "+display(p.recalculated)+" "+account.currency)
+                                        Text("План при сверке отличался. Проверьте выписку. Фактическое зачисление сохранено.")
+                                    }
                                     book.payment(wallet,p.date)?.revision?.note?.takeIf { it.isNotBlank() }?.let { Text(it) }
                                 } else TextButton({pay=PayForm(p.date,p.expected)}) {Text("Сверить")}
                             }
