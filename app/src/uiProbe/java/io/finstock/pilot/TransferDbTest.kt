@@ -131,6 +131,16 @@ class TransferDbTest {
             })
             check(runCatching {db.inspect(invalid)}.exceptionOrNull() is ImportIssue)
             check(original==db.exportAll())
+            for((field,value) in listOf("version" to "2","day" to "2025-12-31","voided" to "1")) {
+                val damaged=original.copy(sheets=original.sheets.map {t->
+                    if(t.name!="Revision") t else t.copy(rows=t.rows.map {row->
+                        row.toMutableList().apply {set(t.columns.indexOf(field),value)}
+                    })
+                })
+                val error=runCatching {db.inspect(damaged)}.exceptionOrNull()
+                check(error is ImportIssue && field in error.detail)
+                check(original==db.exportAll())
+            }
             journal.changeWallet("two","Второй",false)
             check(db.inspect(original).differences.any {"Второй → Два" in it})
         }

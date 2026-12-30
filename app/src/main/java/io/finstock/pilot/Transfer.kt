@@ -253,13 +253,25 @@ private suspend fun PilotDb.verifyState() {
         }.getOrDefault(false),"Wallet · проверьте название, тип, валюту и дату")
     }
     sql.query("""SELECT r.rowid, r.kind, r.version, m.amount, m.wallet, n.amount, n.wallet, fee.amount, fee.wallet,
-        EXISTS(SELECT 1 FROM Movement x WHERE x.action=r.action AND x.leg NOT IN (0,1,2))
+        EXISTS(SELECT 1 FROM Movement x WHERE x.action=r.action AND x.leg NOT IN (0,1,2)),
+        r.day, r.document, r.voided
         FROM Revision r
         LEFT JOIN Movement m ON m.action=r.action AND m.leg=0
         LEFT JOIN Movement n ON n.action=r.action AND n.leg=1
         LEFT JOIN Movement fee ON fee.action=r.action AND fee.leg=2 ORDER BY r.rowid""").use {c->
+        val versions=mutableMapOf<String,MutableSet<Long>>()
+        val cancelled=mutableMapOf<String,Long>()
         while(c.moveToNext()) {
-            val at="Revision · строка "+(c.getLong(0)+1)+" · Movement"
+            val at="Revision · строка "+(c.position+2)+" · Movement"
+            val doc=c.getString(11)
+            val version=c.getLong(2)
+            versions.getOrPut(doc) {mutableSetOf()}.add(version)
+            val voided=c.getInt(12)
+            checkImport(voided==0 || (voided==1 && version>1L && cancelled.put(doc,version)==null),
+                at+" · voided · неверная отмена")
+            val day=c.getString(10)
+            val from=wallets[c.getString(4)]
+            checkImport(from!=null && day>=from.since,at+" · day · проверьте дату открытия счёта списания или поступления")
             val kind=c.getInt(1)
             val amount=c.getLong(3)
             checkImport(kind in 0..2 && c.getLong(2)>0 && amount!=0L && (amount>0)==(kind==1) && c.getInt(9)==0,at+" · тип или сумма")
@@ -267,9 +279,15 @@ private suspend fun PilotDb.verifyState() {
             if(kind==2) {
                 val a=wallets.getValue(c.getString(4))
                 val b=wallets.getValue(c.getString(6))
+                checkImport(day>=b.since,at+" · day · перевод до открытия счёта получателя")
                 checkImport(a.id!=b.id && c.getLong(5)>0 && (a.currency!=b.currency || -amount==c.getLong(5)),at+" · не сходятся суммы перевода")
             }
             checkImport(c.isNull(7) || (kind==2 && c.getLong(7)<0 && c.getString(8)==c.getString(4)),at+" · комиссия")
+        }
+        for((doc,list) in versions) {
+            val end=list.size.toLong()
+            checkImport(list.maxOrNull()==end && (cancelled[doc] ?: end)==end,
+                "Revision · version · пропуск версии или запись после отмены · "+doc.take(12))
         }
     }
     for(r in book.rows) {
@@ -281,6 +299,7 @@ private suspend fun PilotDb.verifyState() {
     book.categories.forEach {category.branch(it.id)}
     verifyImportedStock(s,sql)
     verifyImportedPurchases(s,sql)
+    checkProduction(s)
     s.stock.active()
     for(d in s.data.deals) {
         require(s.sold(d.id).isNotEmpty() && s.trade.data.directory.any {it.id==d.customer})

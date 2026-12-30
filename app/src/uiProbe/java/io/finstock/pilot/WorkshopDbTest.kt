@@ -95,6 +95,29 @@ class WorkshopDbTest {
             stock.revalue(raw,315000L)
             work.reprice()
             check(value()==315000L)
+            val snap=db.exportAll()
+            check(db.inspect(Exchange.read(Exchange.write(snap))).same)
+            suspend fun reject(sheet:String,column:String,wrong:String) {
+                val damaged=snap.copy(sheets=snap.sheets.map {t->
+                    if(t.name!=sheet) t else t.copy(rows=t.rows.mapIndexed {i,row->
+                        if(i!=0) row else row.toMutableList().apply {set(t.columns.indexOf(column),wrong)}
+                    })
+                })
+                val cause=runCatching {db.inspect(Exchange.read(Exchange.write(damaged)))}.exceptionOrNull()
+                check(cause is ImportIssue && (cause.detail.contains(sheet) || cause.detail.contains(column))) {
+                    "Unexpected check for "+sheet+" · "+column+" · "+cause
+                }
+                check(db.exportAll().sheets==snap.sheets)
+            }
+            reject("Completion","loss","19")
+            reject("Completion","direct","500")
+            reject("Completion","day","2026-03-03")
+            reject("Usage","quantity","269")
+            reject("Usage","directTo","3")
+            reject("YieldRow","weight","20")
+            reject("YieldRow","allowance","0,01")
+            reject("Production","state",RUNNING)
+            reject("Target","batch","unknown")
             for(method in methods) {
                 val report=db.analytics().report(day,"2026-03-02",method)
                 check(report.inventory.sumKnown()==315000L)

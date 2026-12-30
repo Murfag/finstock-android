@@ -313,24 +313,32 @@ class JournalScreenTest {
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
             db.journal().commit(Draft(kind=2,wallet="card",target="cash",amount="8300",received="100",fee="5"))
         }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
         fun tap(label:String) {
-            awaitText(label)
+            find(label)
             ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        fun show(label:String) {
+            find(label)
+            ui.onNodeWithText(label).assertExists()
         }
         click("Настройки")
         tap("Отчёты")
         tap("Раздел · Бизнес")
         tap("Деньги")
-        awaitText("Всего 1695,00 RUB")
-        awaitText("Всего 100,00 USD")
-        tap("Движения · Наличные · 8300,00 ₽")
+        show("Всего 1695,00 RUB")
+        show("Всего 100,00 USD")
+        val deposit="Движения · Наличные · 8300,00 ₽"
+        show(deposit)
+        tap(deposit)
         awaitText("Расшифровка · 8300,00 ₽")
         ui.onNodeWithText("100,00 USD",substring=true).assertExists()
         tap("Назад")
-        awaitText("Раздел · Деньги")
-        awaitText("Всего 100,00 USD")
+        find("Раздел · Деньги")
+        show("Всего 100,00 USD")
     }
-
     @Test fun warehouseReportReturnsToSelectedMethodAndRoll() {
         val db=(ui.activity.application as PilotApplication).db
         val day=java.time.LocalDate.now().toString()
