@@ -584,4 +584,21 @@ class JournalScreenTest {
         ui.onNodeWithText("До операций · Наличные · 0,00 USD",substring=true).assertExists()
         showRow("Порядок · Как в отчёте")
     }
+
+    @Test fun localRehearsalWithoutExportConsentOrSavedKey() {
+        val db=(ui.activity.application as PilotApplication).db
+        fun snapshot()=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {db.exportAll().sheets}
+        val before=snapshot()
+        fun tap(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Excel, PDF и полная копия")
+        tap("Проверить отчёты и восстановление")
+        ui.waitUntil(30000) {ui.onAllNodesWithText("Пробное восстановление прошло",substring=true).fetchSemanticsNodes().size==1}
+        ui.onNodeWithText("Копия не сохранена",substring=true).assertExists()
+        ui.onNodeWithText("Выгрузить полную книгу").assertIsNotEnabled()
+        check(snapshot()==before)
+    }
 }

@@ -223,5 +223,15 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         val ready=consent && clients!=null && (client.isEmpty() || client in names)
         Button({operation="report";excel.launch("Report-"+LocalDate.now()+".xlsx")},enabled=ready) {Text("Отчёт Excel")}
         Button({operation="pdf";pdf.launch("Report-"+LocalDate.now()+".pdf")},enabled=ready) {Text("Отчёт PDF")}
+        if(trial==null && form.archive.isEmpty()) {
+            HorizontalDivider()
+            Text("Проверка на этом телефоне",style=MaterialTheme.typography.titleLarge)
+            Text("Берутся все клиенты, даты и метод оценки выше. Копия восстанавливается во временной базе без сохранения файла и отправки. Проверка может занять несколько минут.")
+            OutlinedButton({task {
+                val first=parseDate(from)
+                val last=parseDate(to)
+                db.checkProfile(context,first,last,method).summary(first,last,method)
+            }}) {Text("Проверить отчёты и восстановление")}
+        }
     }
 }

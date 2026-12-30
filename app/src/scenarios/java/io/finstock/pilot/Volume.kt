@@ -70,6 +70,12 @@ suspend fun volumeProbe(ctx:Context,days:Int=600):String {
             val check=db.analytics()
             check(check.report(recent,last,methods.first()).common.sumKnown()==22500L)
             check(db.exportAll().sheets==snapshot.sheets)
+            if(days==600) {
+                val local=db.checkProfile(ctx,first,last,methods.first())
+                check(local.operations==4200 && local.detailRows==4201)
+                check(local.rows==snapshot.size() && local.cells==snapshot.sheets.sumOf {it.columns.size*it.rows.size})
+                check(db.exportAll().sheets==snapshot.sheets)
+            }
         }
         return timing.joinToString(",")
     } finally {

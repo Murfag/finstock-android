@@ -103,6 +103,10 @@ suspend fun acceptance(context:Context,device:Boolean) {
         if(device) verifyPrintedReport(context,report)
         else System.getenv("FINSTOCK_TEST_XLSX")?.let {java.io.File(it+".report.xlsx").writeBytes(Exchange.write(report,true))}
         val snapshot=db.exportAll()
+        val local=db.checkProfile(context,first,last,"FIFO")
+        check(local.operations>0 && local.detailRows>0 && local.rows==snapshot.size())
+        check(local.bytes in 1..MAX_FILE && local.cells in 1..MAX_CELLS)
+        check(db.exportAll().sheets==snapshot.sheets)
         val code=JournalBackup.recoveryCode()
         val copy=FullBackup.seal(snapshot,code)
         if(device) {
