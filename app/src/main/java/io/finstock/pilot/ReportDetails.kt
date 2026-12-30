@@ -111,8 +111,8 @@ fun WorkChart(times:List<WorkLog>) {
 }
 
 @Composable
-internal fun DealTime(s:SalesState,d:Deal,result:DealResult) {
-    val entries=remember(s,d) {s.shop.times.filter {it.reference==d.id}}
+internal fun DealTime(s:SalesState,d:Deal,result:DealResult,end:String="9999-12-31") {
+    val entries=remember(s,d,end) {s.shop.times.filter {it.reference==d.id && it.day<=end}}
     if(result.hours==null && entries.isEmpty()) {
         Text("Трудозатраты не указаны")
         return

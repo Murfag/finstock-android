@@ -42,6 +42,8 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     table("Итоги",lines)
     table("Сделки",r.earned)
     table("Ожидается",r.expected)
+    if(r.earned.isNotEmpty()) table("Расчёт сделок",a.marginEntries(r.earned,last,method))
+    if(r.expected.isNotEmpty()) table("Расчёт ожидаемых",a.marginEntries(r.expected,last,method))
     for(group in if(client.isBlank()) listOf("Клиент","Город","Канал") else listOf("Клиент")) {
         val byGroup=a.clientsFor(first..last,client,group,r.revenue)
         val rows=byGroup.flatMap {g->

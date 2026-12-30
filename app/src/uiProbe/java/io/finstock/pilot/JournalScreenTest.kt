@@ -346,6 +346,9 @@ class JournalScreenTest {
         tap(dateLabel(day)+" · Покупатель · Уход · job · 2500,00 ₽")
         awaitText("Трудозатраты · 120 мин")
         ui.onNodeWithText(dateLabel(day)+" · Услуга · 120 мин · Визит").assertExists()
+        ui.onNodeWithText("Признано "+dateLabel(day)+" · 2500,00 ₽").assertExists()
+        ui.onNodeWithText("Зачтено · 2500,00 ₽ · остаток · 0,00 ₽").assertExists()
+        ui.onNodeWithText("Списано со склада · По экземпляру · 0,00 ₽").assertExists()
         tap("Назад")
         tap("Назад")
         ui.waitUntil(15000) {ui.onAllNodesWithText(day.take(7)+" · 2500,00 ₽").fetchSemanticsNodes().size==1}

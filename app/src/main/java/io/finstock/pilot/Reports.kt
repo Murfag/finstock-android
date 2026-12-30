@@ -80,8 +80,12 @@ fun SalesState.replay(method:String,end:String,usage:Map<String,List<Usage>>):Ev
     return Evaluation(costs,values)
 }
 
+// IDs belong to their own tables. A payment, deal, tax and stage can share an ID.
+enum class ReportOrigin { MONEY, SALE, CURRENT_SALE, TAX, LOSS }
+
 data class Figure(val day:String,val title:String,val value:Long?,val document:String="",val lot:Pair<String,String>?=null,
-    val purchaseRole:String="",val settlement:String="")
+    val purchaseRole:String="",val settlement:String="",val origin:ReportOrigin=ReportOrigin.MONEY,
+    val hours:BigDecimal?=null)
 fun List<Figure>.sumKnown():Long?=fold<Figure,Long?>(0L) {a,r->plusKnown(a,r.value)}
 data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val common:List<Figure>,
     val taxes:List<Figure>,val privateIncome:List<Figure>,val revenue:List<Figure>,val hours:BigDecimal,
@@ -134,7 +138,7 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         sales.data.deals.mapNotNull {d->
             val due=Math.subtractExact(d.shipping,paid[d.id] ?: 0L)
             if(due==0L) null else Figure(d.day,
-                d.carrier.ifBlank {"Перевозчик"}+" · "+sales.trade.name(d.customer)+" · "+d.id.take(8),due,d.id)
+                d.carrier.ifBlank {"Перевозчик"}+" · "+sales.trade.name(d.customer)+" · "+d.id.take(8),due,d.id,origin=ReportOrigin.CURRENT_SALE)
         }
     }
     val buyerAdvances by lazy {
@@ -198,20 +202,18 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
             val r=results.getValue(d.id)
             val date=r.fulfilled ?: continue
             if(date>last) continue
-            val profit=if(method==methods.first()) r.expected else {
-                val moves=shipments[d.id].orEmpty().flatMap {events[it.id].orEmpty()}
-                val costs=moves.fold<StockMove,Long?>(Math.addExact(d.direct,d.shipping)) {a,m->plusKnown(a,e.movements[m.id])}
-                costs?.let {Math.subtractExact(r.total,it)}
-            }
+            val profit=if(method==methods.first()) r.expected else
+                dealMargin(d,r.total,dealMoves(d.id,last),e)
             val title=sales.trade.name(d.customer)+" · "+d.service.ifBlank {"Продажа"}+" · "+d.id.take(6)
             val whenPaid=r.recognized
             if(whenPaid==null || whenPaid>last) {
-                if(date in range) expected.add(Figure(date,title,profit,d.id))
+                if(date in range) expected.add(Figure(date,title,profit,d.id,origin=ReportOrigin.SALE))
             } else if(whenPaid in range) {
-                val figure=Figure(whenPaid,title,profit,d.id)
+                val effort=sales.hoursThrough(d.id,last)
+                val figure=Figure(whenPaid,title,profit,d.id,origin=ReportOrigin.SALE,hours=effort)
                 earned.add(figure)
                 revenue.add(figure.copy(value=r.total))
-                if(r.hours!=null) {timed.add(figure);hours+=r.hours}
+                if(effort!=null) {timed.add(figure);hours+=effort}
             }
         }
         if(client.isBlank()) for(row in book.live.filter {it.revision.day in range && it.revision.document !in allocated}) {
@@ -229,10 +231,10 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
             val amount=if(inputs.isEmpty()) null else inputs.fold<StockMove,Long?>(c.direct) {total,m->
                 plusKnown(total,e.movements[m.id])
             }
-            common.add(Figure(c.day,"Полная потеря · "+c.batch.take(6)+" · этап "+c.stage,amount,c.id))
+            common.add(Figure(c.day,"Полная потеря · "+c.batch.take(6)+" · этап "+c.stage,amount,c.id,origin=ReportOrigin.LOSS))
         }
         val bills=tax.latest.filter {client.isBlank() && it.business && it.end in range}
-        val obligations=bills.map {Figure(it.end,it.name,it.total,it.id)}
+        val obligations=bills.map {Figure(it.end,it.name,it.total,it.id,origin=ReportOrigin.TAX)}
         val inventory=e.stockValues.map { (key,value)->
             Figure(last,sales.trade.item(key.first).name+" · "+places.getValue(key.second).name,value,lot=key)
         }
@@ -282,7 +284,7 @@ fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,re
         }
         if(h.day in range) {
             val label=details.getValue(d.customer).name+" · "+d.service.ifBlank {"Отгрузка"}+" · "+h.id.take(6)
-            dispatch.getOrPut(d.customer) {mutableListOf()}.add(Figure(h.day,label,charge,d.id))
+            dispatch.getOrPut(d.customer) {mutableListOf()}.add(Figure(h.day,label,charge,d.id,origin=ReportOrigin.SALE))
         }
     }
     for(link in sales.receipts.values) {
@@ -294,7 +296,7 @@ fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,re
     for(d in deals.values) {
         val due=results.getValue(d.id).due
         if(due>0) debt.getOrPut(d.customer) {mutableListOf()}.add(
-            Figure(d.day,details.getValue(d.customer).name+" · "+d.id.take(6),due,d.id))
+            Figure(d.day,details.getValue(d.customer).name+" · "+d.id.take(6),due,d.id,origin=ReportOrigin.CURRENT_SALE))
     }
     return accounts.groupBy {when(group) {
         "Город"->it.city.trim().ifBlank {"Без города"}
@@ -338,8 +340,8 @@ fun Analytics.compareWork(result:PeriodResult,by:String):List<WorkResult> {
         }
     }
     return result.earned.groupBy {key(deals.getValue(it.document))}.map { (group,lines)->
-        val timed=lines.filter {results.getValue(it.document).hours!=null}
-        val total=timed.fold(BigDecimal.ZERO) {sum,f->sum+requireNotNull(results.getValue(f.document).hours)}
+        val timed=lines.filter {it.hours!=null}
+        val total=timed.fold(BigDecimal.ZERO) {sum,f->sum+requireNotNull(f.hours)}
         val order=if(by=="Заказ") orders[group] else null
         val name=order?.let {sales.trade.name(it.customer)+" · "+dateLabel(it.day)+" · "+group.take(6)} ?: group
         WorkResult(name,lines,timed,total)

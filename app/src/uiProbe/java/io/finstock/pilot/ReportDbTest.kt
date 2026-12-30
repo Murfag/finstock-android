@@ -159,6 +159,10 @@ class ReportDbTest {
             for(method in methods) {
                 val r=model.report(day,end,method)
                 check(r.revenue.sumKnown()==20000000L && r.before==8000000L && r.net==7000000L && r.personal==r.net)
+                check(r.earned.single().document==r.taxes.single().document)
+                check(r.earned.single().origin==ReportOrigin.SALE)
+                check(r.taxes.single().origin==ReportOrigin.TAX)
+                check(r.breakdown(true).any {it.origin==ReportOrigin.TAX && it.value== -1000000L})
                 check(r.hourly==null && r.noTime==1)
                 check(model.report(day,end,method,"client").gross==10000000L)
             }
@@ -194,17 +198,27 @@ class ReportDbTest {
                 val diff=listOf(0L,16364L,30000L)[i]
                 check(comparison.resultDelta==diff && comparison.beforeDelta==diff && comparison.inventoryDelta==diff)
                 check(comparison.expectedDelta==0L && comparison.missing.isEmpty())
+                val detail=a.dealDetail("goods",date,method)
+                check(detail.inventory==252000L-diff && detail.lines.single().value==detail.inventory)
+                check(detail.lines.single().title.endsWith("12 кг"))
+                check(detail.result.earned==comparison.chosen.earned.single().value)
+                check(detail.payments.sumKnown()==354000L && detail.result.due==0L)
                 val g=a.clientsFor(day..date,"client","Клиент",comparison.chosen.revenue).single()
                 check(g.quantities.mapValues {it.value.label()}==mapOf("кг" to "12","услуга" to "1"))
                 check(g.delivered.sumKnown()==404000L && g.open.sumKnown()==30000L && g.received.sumKnown()==374000L)
                 check(g.recognized.sumKnown()==354000L && comparison.chosen.expected.sumKnown()==50000L)
                 val report=statementRows(a,day,date,method)
+                val breakdown=report.table("Расчёт сделок").rows
+                check(breakdown.all {it[3]=="goods"} && breakdown.size==2)
+                check(breakdown.sumOf {it[2]!!.toBigDecimal()}.movePointRight(2).longValueExact()==detail.result.earned)
+                check(report.table("Расчёт ожидаемых").rows.single()[2]=="500.00")
                 val lines=report.table("Сводка · Клиент").rows
                 check(lines.map {it[2]}==listOf("4040.00","3740.00","3540.00","300.00"))
                 check("12 кг" in lines.first()[1]!! && "1 услуга" in lines.first()[1]!!)
                 check(report.table("Труд · Деятельность").rows.isNotEmpty())
                 check(report.table("Остатки").rows.single()[1]!!.contains("кг"))
                 val filtered=statementRows(a,day,date,method,"client")
+                check(filtered.table("Расчёт сделок").rows==breakdown)
                 check(filtered.table("Сводка · Клиент").rows==lines)
                 check(filtered.sheets.none {it.name=="Остатки" || it.name=="Сводка · Город"})
                 check(Exchange.write(filtered,report=true).size>500)
@@ -306,6 +320,43 @@ class ReportDbTest {
             for(order in listOf("По возрастанию суммы","По убыванию суммы"))
                 check(orderedDetails(usd+missing,"",order).last()==missing)
             check(snapshot.book.walletPeriods(range).all {it.explain(range.start).sumKnown()==it.end.rub})
+        }
+    }
+
+    @Test fun historicalMarginDoesNotShowLaterCashOrHours()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val march="2026-03-20"
+            val april="2026-04-04"
+            val may="2026-05-01"
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.tradeDao().saveParty(Party("client","Клиент",customer=true))
+            val sales=Sales(db)
+            val d=Deal("svc","client",march,service="Установка",direct=10000,freight=40000,compensation=20000)
+            sales.create(d,listOf(Sold(d.id,"work","1","2500","услуга")))
+            sales.deliver(Handover("done",d.id,march),emptyMap())
+            db.workshopDao().record(WorkLog("visit",d.id,march,"Работа",120,"Визит"))
+            db.workshopDao().record(WorkLog("support",d.id,may,"Связь",60,"Поддержка"))
+            sales.receipt("client",SettlementInput("",march,70000L,"card"),mapOf(d.id to 70000L))
+            sales.receipt("client",SettlementInput("",april,200000L,"card"),mapOf(d.id to 200000L))
+            val a=db.analytics()
+            for(method in methods) {
+                val period=a.report(march,"2026-03-31",method)
+                check(period.expected.single().value==220000L && period.earned.isEmpty())
+                val entries=a.marginEntries(period.expected,"2026-03-31",method)
+                check(entries.map {it.value}==listOf(250000L,20000L,-10000L,-40000L))
+                check(entries.sumKnown()==period.expected.single().value)
+                val partial=a.dealDetail(d.id,"2026-03-31",method)
+                check(partial.payments.single().day==march && partial.result.paid==70000L)
+                check(partial.result.earned==null && partial.result.recognized==null && partial.result.paidOn==null)
+                check(partial.result.expected==220000L && partial.result.due==200000L)
+                val settled=a.dealDetail(d.id,april,method)
+                check(settled.payments.size==2 && settled.result.recognized==april && settled.result.earned==220000L)
+                check(settled.result.hours?.label()=="2")
+                val recognized=a.report(april,april,method)
+                check(recognized.hourly==110000L && recognized.hours.label()=="2")
+                check(a.compareWork(recognized,"Деятельность").single().hourly==110000L)
+                check(a.report(march,may,method).hours.label()=="3")
+            }
         }
     }
 }

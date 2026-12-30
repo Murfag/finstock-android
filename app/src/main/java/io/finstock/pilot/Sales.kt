@@ -90,12 +90,21 @@ data class SalesState(val trade:TradeState,val data:ClientData,val shop:ShopData
             val cost=movements.fold(Math.addExact(d.direct,d.shipping)) {a,r->Math.addExact(a,requireNotNull(r.amount))}
             Math.subtractExact(total,cost)
         }
-        var time=timings[d.id].orEmpty().sumOf {it.minutes?.toLong() ?: 0L}.toBigDecimal()
+        return DealResult(total,paid,finished,day,profit,effort(d.id,movements,"9999-12-31"),paidOn)
+    }
+
+    internal fun hoursThrough(deal:String,end:String):BigDecimal? {
+        val moves=handovers[deal].orEmpty().filter {it.day<=end}.flatMap {movementsByRef[it.id].orEmpty()}
+        return effort(deal,moves,end)
+    }
+
+    private fun effort(deal:String,movements:List<StockMove>,end:String):BigDecimal? {
+        var time=timings[deal].orEmpty().filter {it.day<=end}.sumOf {it.minutes?.toLong() ?: 0L}.toBigDecimal()
         for(m in movements) {
             val effort=minutes[m.item] ?: continue
             time+=(effort*(number(m.before)-number(m.after))).divide(number(items.getValue(m.item).initial),12,RoundingMode.HALF_UP)
         }
-        return DealResult(total,paid,finished,day,profit,time.takeIf {it.signum()>0}?.divide(60.toBigDecimal(),10,RoundingMode.HALF_UP),paidOn)
+        return time.takeIf {it.signum()>0}?.divide(60.toBigDecimal(),10,RoundingMode.HALF_UP)
     }
 }
 
