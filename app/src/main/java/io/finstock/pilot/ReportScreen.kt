@@ -1,0 +1,219 @@
+package io.finstock.pilot
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.dp
+import java.time.LocalDate
+import kotlinx.coroutines.*
+
+fun rubles(value:Long?)=value?.let {display(it)+" ₽"} ?: "Нет полной оценки"
+
+@Composable
+private fun Bars(rows:List<Figure>,select:(List<Figure>)->Unit) {
+    val groups=rows.groupBy {it.day.take(7)}.toSortedMap()
+    val series=groups.values.map {it.sumKnown()}
+    val max=series.filterNotNull().maxOfOrNull {kotlin.math.abs(it.toDouble())}?.coerceAtLeast(1.0) ?: 1.0
+    val positive=MaterialTheme.colorScheme.primary
+    val negative=MaterialTheme.colorScheme.error
+    val gray=MaterialTheme.colorScheme.outline
+    if(groups.isEmpty()) {Text("Нет операций за период");return}
+    Canvas(Modifier.fillMaxWidth().height(132.dp)) {
+        val w=size.width/series.size
+        val base=size.height/2
+        drawLine(gray,Offset(0f,base),Offset(size.width,base))
+        series.forEachIndexed {i,y->
+            if(y==null) drawCircle(gray,4.dp.toPx(),Offset(w*(i+0.5f),base))
+            else {
+                val h=(y/max*base).toFloat()
+                drawRect(if(y<0) negative else positive,Offset((i+0.12f)*w,base-maxOf(0f,h)),Size(w*0.76f,kotlin.math.abs(h)))
+            }
+        }
+    }
+    groups.forEach {(period,list)->TextButton({select(list)}) {Text(period+" · "+rubles(list.sumKnown()))}}
+}
+
+@Composable
+fun ReportScreen(db:PilotDb,close:()->Unit) {
+    val scope=journalScope()
+    var model by remember {mutableStateOf<Analytics?>(null)}
+    var first by remember {mutableStateOf(dateLabel(LocalDate.now().withDayOfYear(1).toString()))}
+    var last by remember {mutableStateOf(todayLabel())}
+    var method by remember {mutableStateOf(methods.first())}
+    var client by remember {mutableStateOf("")}
+    var group by remember {mutableStateOf("Категория")}
+    var mode by remember {mutableStateOf("Бизнес")}
+    var details by remember {mutableStateOf<List<Figure>?>(null)}
+    var doc by remember {mutableStateOf("")}
+    var error by remember {mutableStateOf("")}
+    var result by remember {mutableStateOf<PeriodResult?>(null)}
+    var applied by remember {mutableStateOf(emptyList<String>())}
+    var busy by remember {mutableStateOf(false)}
+    fun refresh() {
+        if(busy) return
+        busy=true
+        val args=listOf(first,last,method,client)
+        scope.launch {
+            try {
+                val source=model ?: db.analytics().also {model=it}
+                result=withContext(Dispatchers.Default) {source.report(parseDate(args[0]),parseDate(args[1]),args[2],args[3])}
+                applied=args
+                error=""
+            } catch(_:Exception){error="Не удалось рассчитать отчёт. Проверьте даты и исходные данные."}
+            finally {busy=false}
+        }
+    }
+    DisposableEffect(Unit) {refresh();onDispose {}}
+    fun back() {
+        if(doc.isNotBlank()) doc="" else if(details!=null) details=null else close()
+    }
+    BackHandler {back()}
+    val rows=details
+    key(rows!=null,doc,mode) {
+        Sheet {
+            TextButton({back()}) {Text("Назад")}
+            if(error.isNotBlank()) Text(error)
+            val a=model
+            if(busy) LinearProgressIndicator()
+            if(a==null) {if(!busy) Button({refresh()}) {Text("Повторить")};return@Sheet}
+            val s=a.sales
+            if(rows!=null) {
+                val current=rows.firstOrNull {it.document==doc && doc.isNotBlank()}
+                if(current==null) {
+                    Text("Расшифровка · "+rubles(rows.sumKnown()),style=MaterialTheme.typography.titleLarge)
+                    for(x in rows) TextButton({doc=x.document}) {Text(dateLabel(x.day)+" · "+x.title+" · "+rubles(x.value))}
+                } else {
+                    Text(current.title,style=MaterialTheme.typography.titleLarge)
+                    Text(dateLabel(current.day)+" · "+rubles(current.value))
+                    s.data.deals.find {it.id==doc}?.let {d->
+                        Text(d.note)
+                        s.sold(doc).forEach {l->Text(d.service.ifBlank {s.trade.item(l.variant).name}+" · "+l.quantity+" "+l.unit+" × "+l.price+" ₽")}
+                        Text("Доставка "+rubles(d.shipping)+" · возмещение "+rubles(d.compensation)+" · прямые "+rubles(d.direct))
+                        for(h in s.data.transfers.filter {it.deal==doc}) Text("Исполнение "+dateLabel(h.day))
+                        for(c in s.data.credits.filter {it.deal==doc}) Text(dateLabel(s.cash.getValue(c.document).revision.day)+" · "+rubles(c.amount))
+                    }
+                    s.cash[doc]?.let {r->Text(r.revision.note+" · "+r.revision.tags+" · "+a.book.wallets.first {it.id==r.wallet}.name)}
+                    a.tax.latest.find {it.id==doc}?.let {t->Text(t.source+" · "+t.reason+" · "+t.regime)}
+                }
+                return@Sheet
+            }
+            Text("Отчёты",style=MaterialTheme.typography.headlineSmall)
+            Choice("Раздел",mode,listOf("Бизнес","Деньги","Склад","Производство","Клиенты","Долги"),{it}) {mode=it}
+            Field(first,"С") {first=it}
+            Field(last,"По") {last=it}
+            Choice("Оценка",method,methods,{it}) {method=it}
+            Choice("Клиент для прибыли",client,listOf("")+s.clients.map {it.id},{if(it=="") "Все" else s.trade.name(it)}) {client=it}
+            Button({refresh()},enabled=!busy) {Text("Рассчитать")}
+            val r=result ?: return@Sheet
+            if(applied!=listOf(first,last,method,client)) {Text("Примените новые параметры");return@Sheet}
+            val range=parseDate(first)..parseDate(last)
+            fun selectRows(list:List<Figure>) {details=list}
+            @Composable fun metric(title:String,lines:List<Figure>,value:Long?=lines.sumKnown()) {
+                TextButton({details=lines}) {Text(title+" · "+rubles(value))}
+            }
+            when(mode) {
+                "Бизнес"-> {
+                    metric("Выручка",r.revenue)
+                    metric("Результат сделок",r.earned)
+                    metric("Ожидается по исполненным на конец периода",r.expected)
+                    if(client.isBlank()) {
+                        metric("Общие расходы",r.common)
+                        Text("До налогов · "+rubles(r.before))
+                        metric("Налоги ИП",r.taxes)
+                        if(r.adjustments>0) Text("Проверьте начисления · "+r.adjustments)
+                        Text("Чистая прибыль · "+rubles(r.net),style=MaterialTheme.typography.titleLarge)
+                        metric("Другие личные доходы",r.privateIncome)
+                        Text("Личные доходы с прибылью ИП · "+rubles(r.personal))
+                        val other=a.book.live.filter {it.revision.business && it.revision.kind==1 && it.revision.day in range && it.revision.document !in a.allocated}
+                        if(other.isNotEmpty()) metric("Поступления ИП вне сделок · не включены",other.map {Figure(it.revision.day,it.revision.label,a.book.valuation.costs[it.revision.document]?.rub,it.revision.document)})
+                    }
+                    Text("За час · "+rubles(r.hourly)+" · сделок без времени "+r.noTime)
+                    Text("Результат сделок по месяцам",style=MaterialTheme.typography.titleMedium)
+                    Bars(r.earned,::selectRows)
+                }
+                "Деньги"-> {
+                    Choice("Группировка",group,listOf("Категория","Кошелёк","Месяц","День","Метка"),{it}) {group=it}
+                    val lines=a.book.live.filter {it.revision.day in range}
+                    val wallets=a.book.wallets.associateBy {it.id}
+                    for(kind in 0..2) {
+                        Text(listOf("Расходы","Поступления","Свои переводы")[kind],style=MaterialTheme.typography.titleMedium)
+                        val mapped=lines.filter {it.revision.kind==kind}.flatMap {p->
+                            val v=p.revision
+                            val names=when(group) {
+                                "Метка"->splitTags(v.tags).ifEmpty {listOf("Без меток")}
+                                "День"->listOf(v.day)
+                                "Месяц"->listOf(v.day.take(7))
+                                "Кошелёк"->listOf(wallets.getValue(p.wallet).name)
+                                else->listOf(v.label)
+                            }
+                            names.map {it to Figure(v.day,v.label+" · "+v.title,a.book.valuation.costs[v.document]?.rub,v.document)}
+                        }
+                        for((k,g) in mapped.groupBy {it.first}) metric(k,g.map {it.second})
+                    }
+                }
+                "Склад"-> {
+                    metric("Стоимость на "+last,r.inventory)
+                    val byPlace=s.stock.on(range.endInclusive).filter {it.quantity.signum()>0}.groupBy {it.item.place}
+                    for((site,items) in byPlace) {
+                        Text(s.stock.places.first {it.id==site}.name,style=MaterialTheme.typography.titleMedium)
+                        for((id,grouped) in items.groupBy {it.item.variant}) {
+                            val v=s.trade.item(id)
+                            val unit=s.stock.catalog.typeOf(v).unit
+                            val count=grouped.fold(java.math.BigDecimal.ZERO) {acc,x->acc+x.quantity}
+                            Text(v.name+" · "+count.label()+" "+unit+" · "+grouped.size+" поз.")
+                            for(x in grouped) {
+                                val value=x.item.measured.ifBlank {x.item.estimated}
+                                if(value.isNotEmpty()) {
+                                    val length=(number(value,12)*x.quantity).divide(number(x.item.initial),3,java.math.RoundingMode.HALF_UP)
+                                    Text((if(x.partial || x.item.measured.isBlank()) "≈ " else "")+length.label()+" м")
+                                }
+                            }
+                        }
+                    }
+                }
+                "Производство"-> {
+                    val times=s.shop.times.filter {it.day in range}
+                    Text("Рабочее время "+times.sumOf {it.minutes?.toLong() ?: 0L}+" мин")
+                    for((activity,work) in times.groupBy {it.activity}) Text(activity+" · "+work.sumOf {it.minutes ?: 0}+" мин")
+                    for(c in s.shop.stages.filter {it.day in range}) {
+                        HorizontalDivider()
+                        Text(dateLabel(c.day)+" · "+c.batch.take(6)+" · этап "+c.stage)
+                        for(t in s.shop.plans.filter {it.batch==c.batch && it.stage==c.stage && it.role==OUTPUT})
+                            Text("План "+s.trade.item(t.variant).name+" · "+t.need+" "+t.unit)
+                        for(y in s.shop.outputs.filter {it.action==c.id}) {
+                            val x=s.items.getValue(y.item)
+                            Text("Факт "+s.trade.item(x.variant).name+" · "+x.initial+" "+s.stock.catalog.typeOf(s.trade.item(x.variant)).unit)
+                        }
+                        if(c.loss.isNotEmpty()) Text("Потери "+c.loss+" м")
+                        if(c.totalLoss) Text("Полная потеря")
+                    }
+                }
+                "Клиенты"->for(p in s.clients.filter {client.isBlank() || it.id==client}) {
+                    Text(p.name+" · "+p.city+" · "+p.channel,style=MaterialTheme.typography.titleMedium)
+                    val deals=s.data.deals.filter {it.customer==p.id}.map {it.id}.toSet()
+                    val deliveries=s.data.transfers.filter {it.deal in deals && it.day in range}.map {it.id}.toSet()
+                    for((u,list) in s.data.delivered.filter {it.delivery in deliveries}.groupBy {it.unit})
+                        Text(list.fold(java.math.BigDecimal.ZERO) {acc,x->acc+number(x.quantity)}.label()+" "+u)
+                    metric("Выручка",r.revenue.filter {it.document in deals})
+                    metric("Поступило",s.receipts.values.filter {it.party==p.id}.map {s.cash.getValue(it.document)}
+                        .filter {it.revision.day in range}.map {Figure(it.revision.day,p.name,it.amount,it.revision.document)})
+                }
+                "Долги"-> {
+                    Text("Текущие долги вне фильтра дат")
+                    metric("Покупатели",s.data.deals.filter {a.results.getValue(it.id).due>0}.map {Figure(it.day,s.trade.name(it.customer),a.results.getValue(it.id).due,it.id)})
+                    val trade=s.trade.data
+                    metric("Поставщикам и перевозчикам",trade.latest.flatMap {h->
+                        listOf("Товар","Доставка").map {k->Figure(h.day,s.trade.name(if(k=="Товар") h.supplier else h.carrier),
+                            trade.invoice(h).amount(k)-trade.paid(h.id,k,a.book),h.id)}
+                    }.filter {it.value!=0L})
+                }
+            }
+        }
+    }
+}

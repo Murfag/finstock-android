@@ -77,6 +77,10 @@ class WorkshopDbTest {
             stock.revalue(raw,315000L)
             work.reprice()
             check(value()==315000L)
+            for(method in methods) {
+                val report=db.analytics().report(day,"2026-03-02",method)
+                check(report.inventory.sumKnown()==315000L)
+            }
         } finally {db.close()}
     }
 }
