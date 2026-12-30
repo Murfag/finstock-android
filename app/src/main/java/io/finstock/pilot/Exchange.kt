@@ -77,35 +77,119 @@ object Exchange {
         return out.toByteArray().also {require(it.size<=MAX_FILE-64)}
     }
 
-    private fun rows(bytes:ByteArray,sheet:String,limit:Int):List<List<String?>> {
-        val text=bytes.toString(Charsets.UTF_8)
-        require(!text.contains("<!") && text.toByteArray().contentEquals(bytes))
-        val parser=Xml.newPullParser()
-        parser.setInput(StringReader(text))
+    private fun parser(bytes:ByteArray):XmlPullParser {
+        val text=bytes.decodeToString(throwOnInvalidSequence=true)
+        require(!text.contains("<!"))
+        return Xml.newPullParser().apply {setInput(StringReader(text))}
+    }
+
+    private fun sharedStrings(bytes:ByteArray):List<String> {
+        val p=parser(bytes)
+        val strings=mutableListOf<String>()
+        var inside=false
+        var value:String?=null
+        while(p.next()!=XmlPullParser.END_DOCUMENT) {
+            if(p.eventType==XmlPullParser.START_TAG) when(p.name) {
+                "sst"->require(p.depth==1)
+                "si"->{require(!inside && strings.size<MAX_CELLS);inside=true;value=null}
+                "t"->{require(inside && value==null);value=p.nextText();require(value.length<=32767)}
+                else->throw ImportIssue("Таблица строк · неподдерживаемое форматирование")
+            } else if(p.eventType==XmlPullParser.END_TAG && p.name=="si") {
+                strings.add(requireNotNull(value))
+                inside=false
+            }
+        }
+        return strings
+    }
+
+    private fun validateWorkbook(files:Map<String,ByteArray>,expected:List<String>) {
+        val links=mutableMapOf<String,String>()
+        for(path in listOf("_rels/.rels","xl/_rels/workbook.xml.rels")) {
+            val p=parser(files.getValue(path))
+            while(p.next()!=XmlPullParser.END_DOCUMENT) if(p.eventType==XmlPullParser.START_TAG && p.name=="Relationship") {
+                val target=requireNotNull(p.getAttributeValue(null,"Target"))
+                if(p.getAttributeValue(null,"TargetMode")=="External" || ':' in target || ".." in target)
+                    throw ImportIssue("Внешние ссылки запрещены")
+                if(path.startsWith("xl/") && p.getAttributeValue(null,"Type")==REL+"/worksheet") {
+                    val id=requireNotNull(p.getAttributeValue(null,"Id"))
+                    require(links.put(id,target.removePrefix("/xl/"))==null)
+                }
+            }
+        }
+        require(links.size==expected.size)
+        val p=parser(files.getValue("xl/workbook.xml"))
+        var i=0
+        while(p.next()!=XmlPullParser.END_DOCUMENT) if(p.eventType==XmlPullParser.START_TAG && p.name=="sheet") {
+            val id=requireNotNull(p.getAttributeValue(REL,"id"))
+            if(p.getAttributeValue(null,"name")!=expected.getOrNull(i) || links.remove(id)!="worksheets/sheet${i+1}.xml")
+                throw ImportIssue("Нарушена последовательность листов · "+(i+1))
+            i++
+        }
+        require(i==expected.size && links.isEmpty())
+    }
+
+    private fun rows(bytes:ByteArray,sheet:String,limit:Int,shared:List<String>):List<List<String?>> {
+        val parser=parser(bytes)
         val result=mutableListOf<List<String?>>()
         var cells=0
         var line=mutableListOf<String?>()
         var value:String?=null
-        var inline=false
+        var cellType=""
+        var inCell=false
+        var inRow=false
+        var width=0
+        var usedChars=0
         while(parser.next()!=XmlPullParser.END_DOCUMENT) {
             val loc=sheet+" · "+column(line.size)+(result.size+1)
             if(parser.eventType==XmlPullParser.START_TAG) when(parser.name) {
-                "worksheet","cols","col","sheetData","is"->Unit
-                "row"->{require(parser.getAttributeValue(null,"r")== (result.size+1).toString());line=mutableListOf()}
-                "c"->{
-                    require(++cells<=limit && line.size<80)
-                    require(parser.getAttributeValue(null,"r")==column(line.size)+(result.size+1))
-                    value=null
-                    val type=parser.getAttributeValue(null,"t")
-                    inline=type=="inlineStr"
-                    if(type!=null && !inline) throw ImportIssue(loc+" · тип ячейки не поддерживается")
+                "worksheet","cols","col","sheetData","is","sheetPr","outlinePr","pageSetUpPr","dimension",
+                "sheetViews","sheetView","selection","sheetFormatPr","pageMargins","pane","printOptions","pageSetup"->Unit
+                "row"->{
+                    require(!inRow && parser.getAttributeValue(null,"r")== (result.size+1).toString())
+                    line=mutableListOf();inRow=true
                 }
-                "t"->{require(inline && value==null);value=parser.nextText()}
+                "c"->{
+                    require(inRow && !inCell)
+                    val ref=parser.getAttributeValue(null,"r").orEmpty()
+                    // Editors may omit blank cells. Preserve their positions, including trailing nulls.
+                    while(line.size<width && ref!=column(line.size)+(result.size+1)) line.add(null)
+                    if(ref!=column(line.size)+(result.size+1) || line.size>=80 || width>0 && line.size>=width)
+                        throw ImportIssue(loc+" · проверьте адрес ячейки")
+                    value=null
+                    cellType=parser.getAttributeValue(null,"t") ?: "n"
+                    if(cellType !in listOf("n","inlineStr","s")) throw ImportIssue(loc+" · тип ячейки не поддерживается")
+                    inCell=true
+                }
+                "t"->{require(inCell && cellType=="inlineStr" && value==null);value=parser.nextText()}
+                "v"->{
+                    require(inCell && value==null)
+                    val raw=parser.nextText()
+                    value=when(cellType) {
+                        "s"->shared.getOrNull(raw.toIntOrNull() ?: -1) ?: throw ImportIssue(loc+" · нет строки")
+                        "n"->if(raw.matches(Regex("-?[0-9]{1,15}([.][0-9]{1,12})?"))) raw else throw ImportIssue(loc+" · запишите точное значение текстом")
+                        else->throw ImportIssue(loc+" · тип ячейки")
+                    }
+                }
                 "f"->throw ImportIssue(loc+" · формулы запрещены")
                 else->throw ImportIssue(loc+" · элемент вне формата обмена")
             } else if(parser.eventType==XmlPullParser.END_TAG) when(parser.name) {
-                "c"->{require(inline==(value!=null));line.add(value)}
-                "row"->{require(line.isNotEmpty());result.add(line)}
+                "c"->{
+                    require(inCell && (value?.length ?: 0)<=32767)
+                    if(cellType=="s") require(value!=null)
+                    usedChars+=value?.length ?: 0
+                    require(usedChars<=32*1024*1024)
+                    line.add(if(cellType=="inlineStr") value.orEmpty() else value)
+                    inCell=false
+                }
+                "row"->{
+                    require(inRow && !inCell && line.isNotEmpty())
+                    if(result.isEmpty()) width=line.size
+                    cells+=width
+                    require(cells<=limit)
+                    while(line.size<width) line.add(null)
+                    result.add(line)
+                    inRow=false
+                }
             }
         }
         return result
@@ -117,7 +201,7 @@ object Exchange {
         ZipInputStream(bytes.inputStream()).use {zip->
             while(true) {
                 val name=zip.nextEntry?.name ?: break
-                require(files.size<100 && name !in files && (name in listOf("[Content_Types].xml","_rels/.rels","xl/workbook.xml","xl/_rels/workbook.xml.rels") ||
+                require(files.size<100 && name !in files && (name in listOf("docProps/app.xml","docProps/core.xml","xl/styles.xml","xl/theme/theme1.xml","xl/sharedStrings.xml","[Content_Types].xml","_rels/.rels","xl/workbook.xml","xl/_rels/workbook.xml.rels") ||
                     name.matches(Regex("xl/worksheets/sheet[0-9]+[.]xml"))))
                 val content=zip.bounded(remaining)
                 remaining-=content.size
@@ -125,15 +209,18 @@ object Exchange {
             }
         }
         fun sheet(i:Int)=files.remove("xl/worksheets/sheet$i.xml") ?: throw ImportIssue("Нет листа $i")
-        val info=rows(sheet(1),"Описание",1024)
+        val strings=files.remove("xl/sharedStrings.xml")?.let(::sharedStrings).orEmpty()
+        for(name in listOf("docProps/app.xml","docProps/core.xml","xl/styles.xml","xl/theme/theme1.xml")) files.remove(name)
+        val info=rows(sheet(1),"Описание",1024,strings)
         val legacy=info.firstOrNull()?.firstOrNull()=="FinStock-12.1"
         if(!legacy && info.firstOrNull()?.firstOrNull()!=FORMAT) throw ImportIssue("Нужна полная книга FinStock "+FORMAT)
+        validateWorkbook(files,listOf("Описание")+info.drop(1).map {requireNotNull(it[1])})
         val day=LocalDate.parse(info.first()[1]).toString()
         var left=MAX_CELLS+4096
         val tables=info.drop(1).mapIndexed {i,line->
             require(line.size==3 && line[0]==(i+2).toString())
             val name=requireNotNull(line[1])
-            val entries=rows(sheet(i+2),name,left)
+            val entries=rows(sheet(i+2),name,left,strings)
             if(entries.isEmpty() || entries.size-1!=line[2]?.toIntOrNull()) throw ImportIssue(name+" · неверное число строк")
             left-=entries.sumOf {it.size}
             TableData(name,entries.first().map {requireNotNull(it)},entries.drop(1))

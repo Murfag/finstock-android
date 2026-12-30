@@ -71,4 +71,24 @@ class TransferDbTest {
             check(db.inspect(original).differences.any {"Второй → Два" in it})
         }
     }
+    @Test fun independentEditors() {
+        fun fixture(name:String):Snapshot {
+            val file=java.io.File("src/test/resources/editor/"+name+".xlsx")
+            val local=if(file.exists()) file else java.io.File("app",file.path)
+            return Exchange.read(local.readBytes())
+        }
+        val table=TableData("Sample",listOf("id","value","third","last"),
+            listOf(listOf("001",null,"Пример & <A>",null),listOf("002","А\nБ","12550","")))
+        check(fixture("inline").table("Sample")==table)
+        check(fixture("shared").table("Sample")==table)
+        check(runCatching {fixture("formula")}.exceptionOrNull() is ImportIssue)
+        val base=System.getenv("FINSTOCK_TEST_XLSX")?.removeSuffix(".xlsx") ?: return
+        val source=java.io.File(base+".source.xlsx")
+        if(!source.exists()) return
+        val expected=Exchange.read(source.readBytes())
+        for(format in listOf("openpyxl","shared")) {
+            val actual=Exchange.read(java.io.File(base+"."+format+".xlsx").readBytes())
+            check(actual==expected) {actual.sheets.zip(expected.sheets).filter {it.first!=it.second}.map {it.first.name}.toString()}
+        }
+    }
 }
