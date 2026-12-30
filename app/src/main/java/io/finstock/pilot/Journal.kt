@@ -212,7 +212,7 @@ abstract class Journal {
     @Transaction
     open suspend fun settle(wallet:String,version:Int,period:String,day:String,amount:Long,interest:Long,reason:String) {
         val book=ledger()
-        val terms=book.contracts.first { it.wallet==wallet }
+        val terms=book.settlementTerms(wallet,period)
         check(terms.version==version && book.payment(wallet,period)==null)
         terms.checkPostingDay(day)
         val credit=terms.type==CREDIT || terms.type==LOAN

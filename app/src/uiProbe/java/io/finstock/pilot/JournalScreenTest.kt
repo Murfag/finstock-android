@@ -771,4 +771,48 @@ class JournalScreenTest {
             check(after.stock.quote(after.trade.item(line.variant),after.stock.active()).second==17346L)
         }
     }
+
+    @Test fun switchingCardStatementsKeepsPaymentWithTheChosenMonth() {
+        val db=(ui.activity.application as PilotApplication).db
+        val first=Contract("card",1,CREDIT,"source","2024-01-01","2024-01-31",minimumDue=32500,
+            due="2024-02-05",graceAmount=70000,graceDate="2024-02-20")
+        val second=first.copy(version=2,other="second",start="2024-02-01",end="2024-02-29",
+            minimumDue=55000,due="2024-03-05",graceDate="2024-03-20")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("source","Счёт А","RUB",100000,first.start))
+            dao.addWallet(Wallet("second","Счёт Б","RUB",100000,first.start))
+            dao.saveContract(first)
+            dao.saveContract(second)
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).assertExists()
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Банковские продукты")
+        find("Откуда погашать · Счёт Б")
+        tap("Предыдущая выписка")
+        find("Откуда погашать · Счёт А")
+        tap("Внести платёж")
+        find("Списание со счёта · Счёт А")
+        find("По плану 325,00 RUB")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("06.02.2024")
+        tap("Подтвердить по выписке")
+        find("Зачислено по выписке · 325,00 RUB")
+        find("Разница до обязательной суммы на дату платежа · 325,00")
+        find("Разница до суммы для льготы на её дату · 375,00")
+        tap("Следующая выписка")
+        find("Зачислено по выписке · 0,00 RUB")
+        find("Откуда погашать · Счёт Б")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val ledger=db.journal().ledger()
+            check(ledger.live.single().wallet=="source" && ledger.live.single().target=="card")
+            check(first.cardProgress(ledger).paid()==32500L && second.cardProgress(ledger).paid()==0L)
+        }
+    }
 }

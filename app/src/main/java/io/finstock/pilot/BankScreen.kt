@@ -14,7 +14,7 @@ private fun String.dateOrEmpty()=if(isBlank()) "" else dateLabel(this)
 private fun String.optionalMoney()=if(isBlank()) null else if(matches(Regex("0([,.]0{1,2})?"))) 0L else minor(this)
 
 @Composable
-private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?,save:(Contract)->Unit) {
+private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?,statements:List<Contract>,save:(Contract)->Unit) {
     val now=LocalDate.now()
     var type by remember { mutableStateOf(previous?.type ?: account.type.takeIf { it in listOf(SAVINGS,CREDIT,LOAN) } ?: DEPOSIT) }
     var other by remember { mutableStateOf(others.find { it.id==previous?.other } ?: others.first()) }
@@ -34,6 +34,8 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
     var note by remember { mutableStateOf(previous?.comment.orEmpty()) }
     var invalid by remember { mutableStateOf(false) }
     val investment=type==DEPOSIT || type==SAVINGS
+    val statementEnd=if(type==CREDIT) runCatching {parseDate(end)}.getOrNull() else null
+    val duplicate=statementEnd!=null && statementEnd!=previous?.end && statements.any {it.end==statementEnd}
     Text(account.name+" · "+account.currency,style=MaterialTheme.typography.titleLarge)
     if(previous==null) Choice("Продукт",type,listOf(DEPOSIT,SAVINGS,CREDIT,LOAN),{it}) {type=it;terms=""}
     else Text(type+" · новая версия условий")
@@ -53,6 +55,12 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
         Text("Проценты зачисляются на "+if(capitalise) account.name else other.name)
     } else if(type==CREDIT) {
         Text("Введите сведения по выписке. Срок и сумма для льготы берутся из договора.")
+        when {
+            duplicate -> Text("Выписка с такой датой уже есть. Откройте её для исправления.",color=MaterialTheme.colorScheme.error)
+            statementEnd==null -> Unit
+            previous?.end==statementEnd -> Text("Сохранится новая версия этой выписки. Для нового периода измените даты.")
+            else -> Text("Будет добавлена отдельная выписка. Проверьте суммы и оба срока.")
+        }
         Field(credit,"Кредитный лимит") {credit=it}
         Field(mandatory,"Обязательный платёж") {mandatory=it}
         Field(due,"Внести до · ДД.ММ.ГГГГ") {due=it}
@@ -72,10 +80,10 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
             grace.optionalMoney(),graceDate.optionalDay(),due.optionalDay(),note) }.getOrNull()
         invalid=row==null
         if(row!=null) save(row)
-    }) { Text("Сохранить условия") }
+    },enabled=!duplicate) { Text("Сохранить условия") }
 }
 
-private data class PayForm(val period:String,val amount:Long,val fee:Long=0)
+private data class PayForm(val period:String,val amount:Long,val fee:Long=0,val statement:Contract?=null)
 @Composable
 fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
     val wallets=book.wallets.filterNot { it.archived || it.isLoanSettlement }
@@ -88,7 +96,10 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
     val account=wallets.first { it.id==wallet }
     val other=wallets.filter { it.currency==account.currency && it.id!=wallet }
     val history=book.contracts.filter { it.wallet==wallet }
-    val contract=history.firstOrNull()
+    val statements=remember(book.contracts,wallet) {book.cardStatements(wallet)}
+    var selectedEnd by remember(wallet) {mutableStateOf("")}
+    val statementIndex=statements.indexOfFirst {it.end==selectedEnd}.coerceAtLeast(0)
+    val contract=statements.getOrNull(statementIndex) ?: history.firstOrNull()
     val balance=book.balances.getValue(wallet)
     var edit by remember(wallet) { mutableStateOf(false) }
     var versions by remember(wallet) { mutableStateOf(false) }
@@ -116,13 +127,20 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
         if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
         val payment=pay
         if(payment!=null && contract!=null) {
+            if(payment.statement!=null && payment.statement!=contract) {
+                Text("Условия выписки изменились. Вернитесь и проверьте платёж заново.")
+                return@Sheet
+            }
             var day by remember { mutableStateOf(dateLabel(LocalDate.now().toString())) }
             var amount by remember { mutableStateOf(if(payment.amount==0L) "" else display(payment.amount)) }
             var fee by remember { mutableStateOf(display(payment.fee)) }
             var note by remember { mutableStateOf("") }
             Text(account.name+" · "+dateLabel(payment.period.substringBefore("/")))
             Text("По плану "+display(payment.amount)+" "+account.currency)
-            if(contract.type==CREDIT) Text("Запишите только новый платёж по этой выписке. Проверьте сумму зачисления без комиссии по данным банка.")
+            if(contract.type==CREDIT) {
+                Text("Списание со счёта · "+book.wallets.first {it.id==contract.other}.name)
+                Text("Запишите только новый платёж по этой выписке. Проверьте сумму зачисления без комиссии по данным банка.")
+            }
             Field(day,"Дата по выписке") {day=it}
             val posting=runCatching {parseDate(day)}.getOrNull()
             if(posting!=null) for(hint in contract.timing(payment.period,posting))
@@ -133,7 +151,10 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
             Button({run {dao.settle(wallet,contract.version,payment.period,parseDate(day),minor(amount),fee.optionalMoney() ?: 0L,note)}},
                 enabled=!busy && posting!=null && posting>=contract.start) {Text("Подтвердить по выписке")}
         } else if(edit && other.isNotEmpty()) {
-            ContractEditor(account,other,contract) {row-> run {dao.saveContract(row)} }
+            ContractEditor(account,other,contract,statements) {row-> run {
+                dao.saveContract(row.copy(version=(history.maxOfOrNull {it.version} ?: 0)+1))
+                selectedEnd=row.end
+            } }
         } else if(versions) {
             history.forEach { row->
                 Text("Версия "+row.version+" · "+row.type,style=MaterialTheme.typography.titleMedium)
@@ -147,9 +168,24 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
             Choice("Счёт",account,wallets,{it.name}) {wallet=it.id}
             Text(display(balance)+" "+account.currency,style=MaterialTheme.typography.titleLarge)
             if(other.isEmpty()) Text("Добавьте второй кошелёк в той же валюте для зачислений или погашения.")
-            else Button({edit=true}) {Text(if(contract==null) "Добавить договор" else "Изменить условия")}
+            else Button({edit=true}) {Text(when {
+                contract==null -> "Добавить договор"
+                contract.type==CREDIT -> "Изменить условия или добавить выписку"
+                else -> "Изменить условия"
+            })}
             if(contract!=null) {
                 val c=contract
+                if(statements.size>1) {
+                    Text("Выписка "+(statementIndex+1)+" из "+statements.size+" · сначала новые")
+                    Column {
+                        if(statementIndex<statements.lastIndex) TextButton({selectedEnd=statements[statementIndex+1].end}) {
+                            Text("Предыдущая выписка")
+                        }
+                        if(statementIndex>0) TextButton({selectedEnd=statements[statementIndex-1].end}) {
+                            Text("Следующая выписка")
+                        }
+                    }
+                }
                 Text(c.type+" · "+dateLabel(c.start)+" – "+dateLabel(c.end))
                 TextButton({versions=true}) {Text("История условий")}
                 val connected=other.find { it.id==c.other }
@@ -206,13 +242,15 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                     }
                     CREDIT -> {
                         val used=(-balance).coerceAtLeast(0)
-                        Text("Долг "+display(used))
+                        Text("Долг по карте за все периоды · "+display(used)+" "+account.currency)
                         c.limit?.let { Text("Лимит "+display(it)+" · доступно "+display((it-used).coerceAtLeast(0))) }
                         if(c.limit==null || c.minimumDue==null || c.due.isEmpty() || c.graceAmount==null || c.graceDate.isEmpty())
                             Text("Нужны данные договора")
                         c.minimumDue?.let {Text("Обязательный платёж "+display(it)+" · "+c.due.dateOrEmpty())}
                         c.graceAmount?.let {Text("Для сохранения льготы "+display(it)+" · "+c.graceDate.dateOrEmpty())}
-                        val progress=c.cardProgress(book)
+                        val progress=remember(c,book) {c.cardProgress(book)}
+                        if(connected!=null) Text("Откуда погашать · "+connected.name)
+                        else Text("Для погашения выберите действующий счёт в условиях выписки.")
                         Text("Зачислено по выписке · "+display(progress.paid())+" "+account.currency)
                         progress.left(c.minimumDue,c.due)?.let {
                             Text("Разница до обязательной суммы на дату платежа · "+display(it))
@@ -228,7 +266,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                             for(hint in c.timing(c.end,post.revision.day)) Text(hint)
                         }
                         val pending=c.minimumDue?.let {(it-progress.paid()).coerceAtLeast(0L)} ?: 0L
-                        Button({pay=PayForm(progress.next,pending)}) {
+                        Button({pay=PayForm(progress.next,pending,statement=c)},enabled=connected!=null && !busy) {
                             Text(if(progress.rows.isEmpty()) "Внести платёж" else "Ещё один платёж по выписке")
                         }
                     }

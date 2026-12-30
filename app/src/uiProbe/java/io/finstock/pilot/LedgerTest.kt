@@ -621,4 +621,47 @@ class LedgerTest {
             check("Наличные · 89,00 → 100,00 USD" in ledger.transferReversal(line))
         }
     }
+
+    @Test fun lateCardPaymentsUseTheSelectedStatementAndItsLatestRevision()=runBlocking {
+        val name="statement-history"
+        val since="2024-01-01"
+        val jan=Contract("credit",1,CREDIT,"bank",since,"2024-01-31",minimumDue=50000,
+            due="2024-02-05",graceAmount=80000,graceDate="2024-02-15")
+        val feb=jan.copy(version=2,other="cash",start="2024-02-01",end="2024-02-29",
+            due="2024-03-05",graceDate="2024-03-15")
+        val revised=jan.copy(version=3,minimumDue=60000)
+        open(name).use {db->
+            val dao=db.journal()
+            dao.setup(Profile(),Wallet("credit","Кредитная","RUB",-120000,since,type=CREDIT),
+                Wallet("bank","Счёт","RUB",100000,since))
+            dao.addWallet(Wallet("cash","Наличные","RUB",90000,since))
+            dao.saveContract(jan)
+            dao.settle(jan.wallet,1,jan.end,jan.due,20000,0,"Часть")
+            dao.saveContract(feb)
+            val next=jan.cardProgress(dao.ledger()).next
+            dao.saveContract(revised)
+            val before=dao.ledger()
+            check(before.cardStatements(jan.wallet)==listOf(feb,revised))
+            check(runCatching {dao.settle(jan.wallet,1,next,jan.graceDate,40000,0,"Старая версия")}.isFailure)
+            check(runCatching {dao.settle(jan.wallet,2,next,jan.graceDate,40000,0,"Другой месяц")}.isFailure)
+            check(dao.ledger()==before)
+            dao.settle(jan.wallet,3,next,jan.graceDate,40000,150,"")
+            check(runCatching {dao.settle(jan.wallet,3,next,jan.graceDate,40000,150,"Повтор")}.isFailure)
+            dao.settle(feb.wallet,2,feb.end,feb.due,50000,0,"")
+        }
+        open(name).use {db->
+            val dao=db.journal()
+            val restored=dao.ledger()
+            val first=revised.cardProgress(restored)
+            check(first.paid()==60000L && first.left(revised.minimumDue,revised.due)==40000L)
+            check(first.left(revised.graceAmount,revised.graceDate)==20000L)
+            check(feb.cardProgress(restored).paid()==50000L)
+            check(restored.balances==mapOf("credit" to -10000L,"bank" to 39850L,"cash" to 40000L))
+            check(restored.settlements.single {it.period==jan.end+"/2"}.version==3)
+            dao.commit(requireNotNull(restored.payment(jan.wallet,jan.end+"/2")).edit(),true)
+            val undone=dao.ledger()
+            check(revised.cardProgress(undone).paid()==20000L && revised.cardProgress(undone).next==jan.end+"/3")
+            check(feb.cardProgress(undone).paid()==50000L && undone.balances["bank"]==80000L)
+        }
+    }
 }

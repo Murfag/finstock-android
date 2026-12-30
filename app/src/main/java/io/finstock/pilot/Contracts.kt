@@ -141,3 +141,16 @@ fun Contract.cardProgress(book:Ledger):CardProgress {
     while(next in keys) next=end+"/"+i++
     return CardProgress(next,book.live.filter {it.revision.document in ids && it.target==wallet})
 }
+
+// A new monthly statement does not erase a preceding statement's remaining
+// payment. Only the latest revision for each period may receive new payments.
+internal fun Ledger.cardStatements(wallet:String):List<Contract> =
+    contracts.asSequence().filter {it.wallet==wallet && it.type==CREDIT}
+        .sortedByDescending {it.version}.distinctBy {it.end}
+        .sortedByDescending {it.end}.toList()
+
+internal fun Ledger.settlementTerms(wallet:String,period:String):Contract {
+    val latest=contracts.filter {it.wallet==wallet}.maxBy {it.version}
+    if(latest.type!=CREDIT) return latest
+    return cardStatements(wallet).first {it.end==period.substringBefore("/")}
+}
