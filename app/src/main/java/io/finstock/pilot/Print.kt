@@ -96,10 +96,42 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             table("Займы · я должен",accounts.loanDues(false))
             table("Расчёты по займам",cash.filter {it.wallet.isLoanSettlement}.map {it.signed()})
         }
-        val values=a.sales.replay(method,last,a.usage).movements
+        val values=a.closing(method,last).movements
+        val stages=a.sales.shop.stages.filter {it.day in first..last}
+        val made=mutableMapOf<String,StageLine>()
+        if(stages.isNotEmpty()) {
+            val summary=mutableListOf<Figure>()
+            val costs=mutableListOf<Figure>()
+            for(c in stages) {
+                val audit=a.stageAudit(c,method,last)
+                val label=buildString {
+                    append("Партия "+c.batch+" · этап "+c.stage)
+                    if(c.totalLoss) append(" · полная потеря")
+                    if(c.span.isNotBlank()) append((if(c.estimated) " · оценка " else " · расход ")+c.span+" м")
+                    if(c.loss.isNotBlank()) append(" · потери "+c.loss+" м")
+                    if(audit.work.isEmpty()) append(" · нет записей времени")
+                    else {
+                        append(" · труд этапа "+audit.work.sumOf {it.minutes?.toLong() ?: 0L}+" мин")
+                        if(audit.work.any {it.minutes==null}) append(" · время неполное")
+                    }
+                }
+                summary.add(Figure(c.day,label,audit.total,c.id))
+                for(line in audit.inputs) {
+                    costs.add(Figure(c.day,line.title+" · "+line.quantity+" · "+line.detail+" · "+line.item,line.cost,c.id))
+                }
+                if(c.direct!=0L) costs.add(Figure(c.day,"Прямые затраты этапа",c.direct,c.id))
+                for(y in a.stageProducts[c.id].orEmpty()) if(y.direct!=0L)
+                    costs.add(Figure(c.day,"Доплата за выпуск № "+(y.position+1)+" · "+y.item,y.direct,c.id))
+                for(row in audit.outputs) made[row.item]=row
+            }
+            table("Этапы производства",summary)
+            table("Состав затрат этапа",costs)
+        }
         table("Выпуск",a.sales.stock.moves.filter {it.day in first..last && it.reason=="Выпуск"}.map {m->
             val v=a.sales.trade.item(a.sales.items.getValue(m.item).variant)
-            Figure(m.day,v.name+" · "+m.after+" "+a.sales.stock.catalog.typeOf(v).unit,values[m.id],m.reference)
+            val title=v.name+" · "+m.after+" "+a.sales.stock.catalog.typeOf(v).unit
+            val note=made[m.item]?.let {" · "+it.detail+" · "+it.item}.orEmpty()
+            Figure(m.day,title+note,values[m.id],m.reference)
         })
         table("Долги покупателей сейчас",a.sales.data.deals.map {d->Figure(d.day,a.sales.trade.name(d.customer),a.results.getValue(d.id).due,d.id)})
         table("Долги поставщикам сейчас",a.supplierDues)

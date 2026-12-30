@@ -129,7 +129,7 @@ fun Analytics.periodWork(first:String,last:String,result:PeriodResult):PeriodWor
 data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,List<Usage>>) {
     val book=sales.trade.book
     val allocated=sales.trade.data.links.map {it.document}.toSet()+tax.payments.map {it.document}
-    private val places by lazy {sales.stock.places.associateBy {it.id}}
+    internal val places by lazy {sales.stock.places.associateBy {it.id}}
     val carrierDues by lazy {
         val paid=mutableMapOf<String,Long>()
         for(link in sales.trade.data.links) if(link.role==OUTBOUND_FREIGHT) {
@@ -171,6 +171,9 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         }
     }
     val results by lazy {sales.data.deals.associate {it.id to sales.result(it)}}
+    internal val stageReceipts by lazy {sales.stock.moves.filter {it.reason=="Выпуск"}.groupBy {it.reference}}
+    internal val stageProducts by lazy {sales.shop.outputs.groupBy {it.action}}
+    internal val stageHours by lazy {sales.shop.times.groupBy {it.reference}}
     val events by lazy {sales.stock.moves.filter {it.reason in listOf(SHIP,USE)}.groupBy {it.reference}}
     val shipments by lazy {sales.data.transfers.groupBy {it.deal}}
     // An Analytics value is an immutable database snapshot. Keep only the last

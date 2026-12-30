@@ -19,15 +19,12 @@ internal data class StageAudit(
 internal fun Analytics.stageAudit(c:Completion,method:String,end:String):StageAudit {
     require(c.day<=end)
     val values=closing(method,end).movements
-    val shop=sales.shop
-    val moves=sales.stock.moves.filter {it.reference==c.id && it.day==c.day}
-    val issued=moves.filter {it.reason==USE}.associateBy {it.item}
-    val received=moves.filter {it.reason=="Выпуск"}.associateBy {it.item}
-    val sites=sales.stock.places.associate {it.id to it.name}
+    val issued=events[c.id].orEmpty().filter {it.reason==USE && it.day==c.day}.associateBy {it.item}
+    val received=stageReceipts[c.id].orEmpty().filter {it.day==c.day}.associateBy {it.item}
     fun line(id:String,qty:String,move:StockMove?,note:String):StageLine {
         val x=sales.items.getValue(id)
         val v=sales.trade.item(x.variant)
-        val title=v.name+" · "+sites.getValue(x.place)
+        val title=v.name+" · "+places.getValue(x.place).name
         val amount=qty+" "+sales.stock.catalog.typeOf(v).unit
         return StageLine(id,title,amount,move?.let {values[it.id]},note)
     }
@@ -38,7 +35,7 @@ internal fun Analytics.stageAudit(c:Completion,method:String,end:String):StageAu
             else -> "Только для выпуска № "+(u.directTo+1)
         })
     }
-    val yields=shop.outputs.filter {it.action==c.id}.sortedBy {it.position}
+    val yields=stageProducts[c.id].orEmpty().sortedBy {it.position}
     val outputs=yields.map {y->
         line(y.item,sales.items.getValue(y.item).initial,received[y.item],buildString {
             append("Выпуск № "+(y.position+1)+" · прямые затраты "+rubles(y.direct))
@@ -52,7 +49,7 @@ internal fun Analytics.stageAudit(c:Completion,method:String,end:String):StageAu
         for(row in rows) value=Math.addExact(value,row.cost ?: return null)
         return value
     }
-    val work=shop.times.filter {it.reference==c.ref() && it.day<=end}
+    val work=stageHours[c.ref()].orEmpty().filter {it.day<=end}
     return StageAudit(inputs,outputs,work,extra,sum(inputs,extra),sum(outputs,0L))
 }
 
