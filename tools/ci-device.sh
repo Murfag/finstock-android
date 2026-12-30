@@ -60,26 +60,26 @@ fi
 adb start-server
 "${args[@]}" > "$RUNNER_TEMP/avd.log" 2>&1 &
 pid=$!
+# Match Android Tradefed's foreground user-state probe. Some images do not
+# implement "cmd user is-user-unlocked". Unknown states never count as ready.
+boot_ready() {
+    [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]] || return 1
+    [[ "$(adb shell getprop init.svc.bootanim 2>/dev/null | tr -d '\r')" != running ]] || return 1
+    adb shell am get-started-user-state 0 2>/dev/null | grep -w RUNNING_UNLOCKED >/dev/null ||
+        adb shell dumpsys activity users 2>/dev/null | grep -E 'User #0:.*state=RUNNING_UNLOCKED' >/dev/null
+}
+ready_since=-1
 for i in {1..120}; do
     kill -0 "$pid"
-    if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
-        # sys.boot_completed can precede both user unlock and the end of boot animation.
-        if [[ "$(adb shell getprop init.svc.bootanim | tr -d '\r')" == running ||
-              "$(adb shell cmd user is-user-unlocked 0 2>/dev/null | tr -d '\r')" == false ]]; then
-            sleep 2
-            continue
-        fi
+    if ! boot_ready; then
+        if (( ready_since >= 0 )); then echo "API $api: readiness interrupted"; fi
+        ready_since=-1
+    elif (( ready_since < 0 )); then
         adb shell settings put system screen_off_timeout 1800000
         adb shell input keyevent 82
-        # A fresh image still starts packages after BOOT_COMPLETED. Require
-        # a continuous readiness interval before installing any test APK.
-        for _ in {1..5}; do
-            sleep 4
-            kill -0 "$pid"
-            [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
-            [[ "$(adb shell getprop init.svc.bootanim | tr -d '\r')" != running ]]
-            [[ "$(adb shell cmd user is-user-unlocked 0 | tr -d '\r')" == true ]]
-        done
+        ready_since=$SECONDS
+        echo "API $api: waiting for first-boot services"
+    elif (( SECONDS - ready_since >= 20 )); then
         echo "API $api: user unlocked and boot stable for 20s"
         if [[ -n "${FINSTOCK_RELEASE_TEST:-}" ]]; then
             [[ "$api" == 34 && "${FINSTOCK_UPGRADE:-}" == 1 ]]
