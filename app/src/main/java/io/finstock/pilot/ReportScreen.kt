@@ -98,6 +98,12 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
         else if(details!=null) {holder.removeState("list");details=null} else close()
     }
     BackHandler {back()}
+    // Keep completed sections when showing a document. Rebuild them on
+    // filter, section or snapshot changes, not on the back gesture.
+    val accountRows=remember(model,mode,applied) {ReportLoad<List<WalletPeriod>>()}
+    val cashRows=remember(model,mode,applied) {ReportLoad<CashGroups>()}
+    val clientRows=remember(model,mode,applied) {ReportLoad<List<ClientFigures>>()}
+    val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
     val rows=details
     holder.SaveableStateProvider(when {doc!=null->"entry";rows!=null->"list";else->"report-"+mode}) {
         Sheet {
@@ -221,7 +227,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     Text("Суммы в валюте счёта и их учётная стоимость. Остатки включают начальные суммы и долги по картам.")
                     Text("Нажмите на итог в валюте или конечный остаток. В расшифровке суммы показаны в рублях с учётом начального остатка. Движения показаны отдельно.")
                     if(client.isNotBlank()) Text("Здесь показаны все кошельки. Выбор клиента действует на сделки и доходность.")
-                    val periods by rememberLoad<List<WalletPeriod>>(a,range) {
+                    val periods by accountRows.read(range) {
                         withContext(Dispatchers.Default) {a.book.walletPeriods(range)}
                     }
                     val accounts=periods
@@ -248,7 +254,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     val order=chartOrder()
                     if(group=="Метка") Text("Одна операция может входить в несколько меток. Общий итог учитывает её один раз.")
                     key(range,group) {
-                        val grouped by rememberLoad<CashGroups>(wallets,group) {
+                        val grouped by cashRows.read(range,group) {
                             withContext(Dispatchers.Default) {groupCash(wallets,group)}
                         }
                         val sections=listOf("Расходы","Поступления","Свои переводы · отправлено","Свои переводы · получено")
@@ -291,7 +297,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 "Клиенты"-> {
                     Choice("Сгруппировать по",clientsBy,listOf("Клиент","Город","Канал"),{it}) {clientsBy=it}
                     Text("Отгрузки и услуги учитываются на дату исполнения без возмещения доставки. Оплаты включают авансы.")
-                    val groups by rememberLoad<List<ClientFigures>>(a,range,client,r,clientsBy) {
+                    val groups by clientRows.read(range,client,clientsBy) {
                         withContext(Dispatchers.Default) {a.clientsFor(range,client,clientsBy,r.revenue)}
                     }
                     if(groups==null) LinearProgressIndicator()
@@ -320,7 +326,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     Choice("Сравнить",compareBy,listOf("Деятельность","Товар или услуга","Заказ"),{it}) {compareBy=it}
                     Text("По дате признания прибыли, до общих расходов. В расчёт за час входят только сделки с указанным временем.")
                     val sort=chartOrder()
-                    val groups by rememberLoad<List<WorkResult>>(a,r,compareBy,sort) {
+                    val groups by workRows.read(compareBy,sort) {
                         withContext(Dispatchers.Default) {
                             val all=a.compareWork(r,compareBy)
                             if(sort=="По сумме") all.sortedByDescending {it.earned.sumKnown()} else all
@@ -361,7 +367,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 "Долги"-> {
                     if(a.book.wallets.any {it.isLoanSettlement}) {
                         Text("Займы из FinancePM на "+last,style=MaterialTheme.typography.titleMedium)
-                        val loans by rememberLoad<List<WalletPeriod>>(a,last) {
+                        val loans by accountRows.read(last) {
                             withContext(Dispatchers.Default) {a.book.walletPeriods(last..last).loanAccounts()}
                         }
                         val cut=loans

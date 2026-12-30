@@ -11,8 +11,8 @@ android {
         applicationId 'io.finstock.pilot'
         minSdk 34
         targetSdk 35
-        versionCode 75
-        versionName '0.15.55-m15'
+        versionCode 76
+        versionName '0.15.56-m15'
         testInstrumentationRunner 'io.finstock.pilot.TransferInstrumentation'
     }
     compileOptions {
@@ -56,6 +56,13 @@ if (providers.gradleProperty("uiProbe").isPresent()) {
     }
     tasks.withType(Test).configureEach {
         maxHeapSize = "2g"
+        // CI uses only synthetic profiles. Emit method names, never the UI hierarchy.
+        if (System.getenv("GITHUB_ACTIONS") == "true") {
+            testLogging {
+                events "started", "failed", "skipped"
+                showStandardStreams = false
+            }
+        }
         systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
         if (providers.gradleProperty("androidTestJars").isPresent()) {
             systemProperty 'robolectric.dependency.dir', providers.gradleProperty("androidTestJars").get()

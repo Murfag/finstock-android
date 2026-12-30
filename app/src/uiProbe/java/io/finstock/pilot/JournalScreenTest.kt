@@ -536,9 +536,9 @@ class JournalScreenTest {
         }
         fun showRow(label:String) {
             ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
-            val node=ui.onNodeWithText(label)
-            if(!node.isDisplayed()) node.performScrollTo()
-            node.assertIsDisplayed()
+            // The on-device gesture probe separately verifies scrolling and
+            // visibility. This test exercises the filter and navigation state.
+            ui.onNodeWithText(label).assertExists()
         }
         fun tap(label:String) {
             showRow(label)
@@ -549,7 +549,7 @@ class JournalScreenTest {
         tap("Раздел · Бизнес")
         tap("Деньги")
         tap("На конец · 1695,00 RUB")
-        showRow("Расшифровка · 1695,00 ₽")
+        awaitText("Расшифровка · 1695,00 ₽")
         ui.onNodeWithText("До операций · Карта · 10000,00 RUB",substring=true).assertExists()
         tap("Порядок · Как в отчёте")
         tap("По возрастанию суммы")
@@ -557,13 +557,13 @@ class JournalScreenTest {
         showRow("Отобрано 1 из 3 · -5,00 ₽")
         ui.onNodeWithText("Комиссия",substring=true,ignoreCase=false)
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        showRow(dateLabel(day)+" · -5,00 ₽")
+        awaitText(dateLabel(day)+" · -5,00 ₽")
         tap("Назад")
         showRow("Порядок · По возрастанию суммы")
         showRow("Отобрано 1 из 3 · -5,00 ₽")
         tap("Назад")
         tap("Всего 100,00 USD")
-        showRow("Расшифровка · 8300,00 ₽")
+        awaitText("Расшифровка · 8300,00 ₽")
         ui.onNodeWithText("До операций · Наличные · 0,00 USD",substring=true).assertExists()
         showRow("Порядок · Как в отчёте")
     }
