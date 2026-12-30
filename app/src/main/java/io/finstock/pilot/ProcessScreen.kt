@@ -48,14 +48,14 @@ private fun RuleEditor(initial:Rule,c:Catalog,done:(Rule)->Unit) {
 }
 
 @Composable
-fun ProcessScreen(db:PilotDb,close:()->Unit) {
+fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",close:()->Unit) {
     val dao=db.recipeDao()
     val scope=journalScope()
     var stock by remember { mutableStateOf<Stock?>(null) }
     var versions by remember {mutableStateOf(emptyList<Recipe>())}
     var plan by remember {mutableStateOf<ProcessPlan?>(null)}
-    var qty by remember {mutableStateOf("1")}
-    var order by remember {mutableStateOf("")}
+    var qty by remember {mutableStateOf(amount)}
+    var order by remember {mutableStateOf(orderId)}
     var place by remember {mutableStateOf("")}
     var selection by remember {mutableStateOf<Rule?>(null)}
     var pos by remember {mutableIntStateOf(0)}
@@ -97,7 +97,7 @@ fun ProcessScreen(db:PilotDb,close:()->Unit) {
         TradeScreen(db,purchase) {request=null;rows=emptyList();perform {reload()}}
         return
     }
-    fun leave() {plan=null;rows=emptyList();exit=false;dirty=false;order="";qty="1";problem=""}
+    fun leave() {plan=null;rows=emptyList();exit=false;dirty=false;order=orderId;qty=amount;problem=""}
     fun back() {
         if(busy) return
         when {

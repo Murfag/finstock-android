@@ -13,12 +13,12 @@ suspend fun PilotDb.tradingState()=withTransaction {
 }
 
 @Composable
-fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,close:()->Unit) {
+fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",close:()->Unit) {
     val scope=journalScope()
     var state by remember { mutableStateOf<TradeState?>(null) }
-    var mode by remember { mutableStateOf(if(request==null) "list" else "new") }
+    var mode by remember { mutableStateOf(if(initialBill.isNotBlank()) "invoice" else if(request==null) "list" else "new") }
     var party by remember { mutableStateOf<Party?>(null) }
-    var bill by remember { mutableStateOf("") }
+    var bill by remember { mutableStateOf(initialBill) }
     var role by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf("") }

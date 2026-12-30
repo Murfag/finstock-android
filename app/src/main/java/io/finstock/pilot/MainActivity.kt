@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val app = application as PilotApplication
+        val initialDeal=if(intent.action==OPEN_DEAL) intent.data?.schemeSpecificPart.orEmpty() else ""
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xff126451),
                 secondaryContainer = Color(0xffd9eee6), onSecondaryContainer = Color(0xff113f34),
@@ -78,7 +79,7 @@ class MainActivity : ComponentActivity() {
                     } else if (!backup) {
                         var change by remember { mutableStateOf(false) }
                         if (change) Gate(app.access,true,{change=false},{change=false})
-                        else Home(app, lifecycleScope, { change=true }, { backup=true }, { unlocked=false })
+                        else Home(app, initialDeal, lifecycleScope, { change=true }, { backup=true }, { unlocked=false })
                     }
                 }
             }
@@ -169,12 +170,13 @@ fun WalletForm(first: Boolean, dao: Journal, close: () -> Unit) {
 }
 
 @Composable
-private fun Home(app: PilotApplication, owner: CoroutineScope, changePin: () -> Unit, backup: () -> Unit, lock: () -> Unit) {
+private fun Home(app: PilotApplication, initialDeal:String, owner: CoroutineScope, changePin: () -> Unit, backup: () -> Unit, lock: () -> Unit) {
     val dao = app.db.journal()
     var state by remember { mutableStateOf<Ledger?>(null) }
     var error by remember { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
-    var module by remember { mutableStateOf("") }
+    var targetDeal by remember {mutableStateOf(initialDeal)}
+    var module by remember { mutableStateOf(if(initialDeal.isEmpty()) "" else "Продажи") }
     var retry by remember { mutableIntStateOf(0) }
     // Keep Room's Flow collection outside Compose's frame clock. Its lifetime is
     // limited to an unlocked home screen, including after an Activity restart.
@@ -198,7 +200,7 @@ private fun Home(app: PilotApplication, owner: CoroutineScope, changePin: () -> 
             Button({ error=""; retry++ }) { Text("Повторить") }
         }
         ledger==null -> Sheet { Text("Загружаем журнал…") }
-        module=="Продажи" -> SalesScreen(app.db) { module="" }
+        module=="Продажи" -> SalesScreen(app.db,targetDeal) { targetDeal="";module="" }
         module=="Закупки" -> TradeScreen(app.db) { module="" }
         module=="Склад" -> StockScreen(app.db) { module="" }
         module=="Каталог" -> CatalogScreen(app.db) { module="" }

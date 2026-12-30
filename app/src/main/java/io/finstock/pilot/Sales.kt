@@ -110,7 +110,7 @@ abstract class SalesDao {
     @Insert abstract suspend fun sell(parts:List<Sold>)
     @Insert abstract suspend fun record(row:Handover)
     @Insert abstract suspend fun ship(parts:List<Delivered>)
-    @Insert abstract suspend fun credit(part:Credit)
+    @Upsert abstract suspend fun credit(part:Credit)
     @Upsert abstract suspend fun remind(row:DueNotice)
     @Query("DELETE FROM Credit WHERE document=:id") abstract suspend fun release(id:String)
     suspend fun state()=ClientData(orders(),ordered(),deals(),lines(),transfers(),delivered(),credits(),notices())
@@ -214,9 +214,27 @@ class Sales(private val db:PilotDb) {
             val deal=s.data.deals.single {it.id==id && it.customer==owner}
             val due=s.result(deal).due
             require(amount in 1..due)
-            dao.credit(Credit(doc,id,amount))
+            val previous=s.data.credits.find {it.document==doc && it.deal==id}?.amount ?: 0L
+            dao.credit(Credit(doc,id,Math.addExact(previous,amount)))
             if(amount==due) s.data.notices.find {it.deal==id}?.let {dao.remind(it.copy(closed=true))}
         }
+    }
+    suspend fun payFreight(id:String,p:SettlementInput)=db.withTransaction {
+        val s=db.salesState()
+        val d=s.data.deals.first {it.id==id}
+        val left=d.shipping-s.trade.data.paid(id,OUTBOUND_FREIGHT,s.trade.book)
+        require(p.amount in 1..left && s.trade.accounts.any {it.id==p.wallet})
+        val row=Draft(kind=0,wallet=p.wallet,amount=display(p.amount),day=p.day,business=true,
+            label=OUTBOUND_FREIGHT,title=d.carrier,note="Доставка по продаже "+id)
+        check(db.journal().commit(row,source=OUTBOUND_FREIGHT))
+        db.tradeDao().attach(TradeLink(row.document,id,d.customer,OUTBOUND_FREIGHT))
+    }
+    suspend fun setNotice(n:DueNotice)=db.withTransaction {
+        val s=db.salesState()
+        val d=s.data.deals.first {it.id==n.deal}
+        require(n.closed || s.result(d).due>0)
+        n.epoch()
+        dao.remind(n)
     }
     suspend fun release(doc:String)=db.withTransaction {
         require(db.journal().tradeLink(doc)?.role==CLIENT_PAYMENT)

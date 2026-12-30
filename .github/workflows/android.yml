@@ -34,7 +34,7 @@ jobs:
           git diff --exit-code -- app/schemas
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: FinStock-M09-debug
+          name: FinStock-M10-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7

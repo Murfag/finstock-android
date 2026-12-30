@@ -7,8 +7,12 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 @Composable
-fun SalesScreen(db:PilotDb,close:()->Unit) {
+fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
     val scope=journalScope()
+    val context=androidx.compose.ui.platform.LocalContext.current
+    var required by remember { mutableStateOf("1") }
+    var selectedBatch by remember { mutableStateOf("") }
+    var selectedBill by remember { mutableStateOf("") }
     val sales=remember {Sales(db)}
     var data by remember {mutableStateOf<SalesState?>(null)}
     var page by remember {mutableStateOf("list")}
@@ -28,7 +32,9 @@ fun SalesScreen(db:PilotDb,close:()->Unit) {
         scope.launch {
             try {
                 action()
+                val before=data?.data?.notices.orEmpty()
                 data=db.salesState()
+                for(n in data?.data?.notices.orEmpty()) if(n !in before) schedule(context,n)
                 go(next)
             } catch(_:Exception) {
                 problem="Проверьте данные, единицы, доступность товара и суммы. Зачёт не может превышать долг или свободный аванс."
@@ -36,7 +42,10 @@ fun SalesScreen(db:PilotDb,close:()->Unit) {
         }
     }
     DisposableEffect(Unit) {
-        val job=scope.launch {try {data=db.salesState()} catch(_:Exception) {problem="Не удалось открыть список клиентов"}}
+        val job=scope.launch {try {
+            data=db.salesState()
+            data?.data?.deals?.find {it.id==initial}?.let {d->client=d.customer;deal=d.id;go("deal")}
+        } catch(_:Exception) {problem="Не удалось открыть список клиентов"}}
         onDispose {job.cancel()}
     }
     fun back() {
@@ -45,9 +54,17 @@ fun SalesScreen(db:PilotDb,close:()->Unit) {
             "list"->close()
             "client"->{client="";go("list")}
             "party"->go(if(client.isBlank()) "list" else "client")
-            "delivery","time","receipt"->go(if(deal.isBlank()) "client" else "deal")
+            "goods"->go(if(order.isBlank()) "client" else "order")
+            "deal"->{deal="";go(if(order.isBlank()) "client" else "order")}
+            "order"->{order="";go("client")}
+            "delivery","time","receipt","notice","freight"->go(if(deal.isBlank()) "client" else "deal")
             else->{deal="";go("client")}
         }
+    }
+    when(page) {
+        "process"->{ProcessScreen(db,order,required) {write("order") {}};return}
+        "batch"->{WorkshopScreen(db,selectedBatch) {write("order") {}};return}
+        "bill"->{TradeScreen(db,initialBill=selectedBill) {write("order") {}};return}
     }
     BackHandler {back()}
     if(unlink.isNotEmpty()) AlertDialog(onDismissRequest={unlink=""},title={Text("Снять все зачёты платежа?")},
@@ -68,6 +85,10 @@ fun SalesScreen(db:PilotDb,close:()->Unit) {
             when(page) {
                 "list"-> {
                     Text("Продажи и услуги",style=MaterialTheme.typography.headlineSmall)
+                    for(n in s.data.notices.filterNot {it.closed}) {
+                        val h=s.data.deals.firstOrNull {it.id==n.deal} ?: continue
+                        TextButton({client=h.customer;deal=h.id;go("deal")}) {Text(n.due.replace("T"," ")+" · "+n.note)}
+                    }
                     Field(query,"Имя, телефон, город, площадка") {query=it}
                     Button({edit=Party(uid(),query,supplier=false,customer=true);go("party")}) {Text("Добавить клиента")}
                     for(p in s.trade.data.directory.filter {it.matches(query)}) {
@@ -80,6 +101,40 @@ fun SalesScreen(db:PilotDb,close:()->Unit) {
                 "party"->PartyEditor(requireNotNull(edit),s.trade.data.directory) {row->
                     write(if(row.customer) "client" else "list") { db.tradeDao().saveParty(row);client=if(row.customer) row.id else "" }
                 }
+                "notice"->ReminderForm(deal,s.data.notices.find {it.deal==deal}) {n->write("deal") {sales.setNotice(n)}}
+                "freight"->FreightForm(s,requireNotNull(d)) {input->write("deal") {sales.payFreight(deal,input)}}
+                "goods","ordering"->GoodsForm(s,client,order,page=="ordering") {h,doc,parts->
+                    if(h==null) create(requireNotNull(doc),parts) else write("order") {
+                        sales.order(h,parts.map {Ordered(h.id,it.variant,it.quantity,it.price,it.unit)});order=h.id
+                    }
+                }
+                "order"-> {
+                    val h=s.data.orders.first {it.id==order}
+                    Text("Заказ "+h.id.take(6)+" · "+dateLabel(h.day),style=MaterialTheme.typography.titleLarge)
+                    Text(h.note+" · срок "+h.due.takeIf {it.isNotBlank()}?.let(::dateLabel).orEmpty())
+                    val positions=s.data.ordered.filter {it.orderId==order}
+                    val deals=history.filter {it.orderId==order}
+                    val jobs=s.shop.batches.filter {it.orderRef==order}
+                    val made=s.shop.stages.filter {stage->jobs.any {it.id==stage.batch}}.map {it.id}.toSet()
+                    if(positions.any {s.outstanding(it).signum()>0}) Button({go("goods")}) {Text("Выделить продажу")}
+                    for(p in positions) {
+                        val available=s.stock.active().filter {it.item.variant==p.variant}.fold(java.math.BigDecimal.ZERO) {a,x->a+x.quantity}
+                        val shipped=deals.flatMap {s.shipments(it.id)}.filter {it.variant==p.variant}.fold(java.math.BigDecimal.ZERO) {a,x->a+number(x.quantity)}
+                        val produced=s.stock.moves.filter {it.reason=="Выпуск" && it.reference in made && s.items.getValue(it.item).variant==p.variant}
+                            .fold(java.math.BigDecimal.ZERO) {a,x->a+number(x.after)}
+                        val waiting=number(p.quantity)-shipped
+                        val need=(waiting-available).max(java.math.BigDecimal.ZERO)
+                        HorizontalDivider()
+                        Text(s.trade.item(p.variant).name+" · "+p.quantity+" "+p.unit+" × "+p.price+" ₽")
+                        Text("На складах "+available.label()+" · выпущено "+produced.label()+" · отгружено "+shipped.label())
+                        Text("Осталось исполнить "+waiting.label()+" · вне продаж "+s.outstanding(p).label())
+                        if(need.signum()>0) OutlinedButton({required=need.label();go("process")}) {Text("Запланировать "+need.label()+" "+p.unit)}
+                    }
+                    for(h1 in deals) TextButton({deal=h1.id;go("deal")}) {Text(h1.caption()+" · долг "+display(s.result(h1).due)+" ₽")}
+                    for(j in jobs) TextButton({selectedBatch=j.id;go("batch")}) {Text("Производство "+j.id.take(6)+" · "+j.state)}
+                    for(bill in s.trade.data.latest.filter {it.orderRef==order})
+                        TextButton({selectedBill=bill.id;go("bill")}) {Text("Закупка "+bill.id.take(6)+" · "+dateLabel(bill.day))}
+                }
                 "service"->ServiceForm(s,client,::create)
                 "receipt"->ReceiptForm(s,client,deal) {input,doc,parts->write(if(deal.isBlank()) "client" else "deal") {
                     if(input!=null) sales.receipt(client,input,parts) else sales.assign(requireNotNull(doc),parts)
@@ -89,6 +144,8 @@ fun SalesScreen(db:PilotDb,close:()->Unit) {
                 "client"->if(c!=null) {
                     Text(listOf(c.organization,c.phone,c.address,c.city,c.source,c.channel,c.note).filter {it.isNotBlank()}.joinToString(" · "))
                     TextButton({edit=c;go("party")}) {Text("Изменить контакт")}
+                    Button({order="";go("ordering")}) {Text("Новый заказ")}
+                    Button({order="";go("goods")}) {Text("Прямая продажа")}
                     Button({go("service")}) {Text("Новая услуга")}
                     OutlinedButton({deal="";go("receipt")}) {Text("Платёж или аванс")}
                     val debt=history.fold(0L) {a,h->Math.addExact(a,s.result(h).due)}
@@ -103,6 +160,9 @@ fun SalesScreen(db:PilotDb,close:()->Unit) {
                         Text("Наш долг поставщику "+display(owed)+" ₽")
                     }
                     Field(year,"Год или пусто для всех дат") {year=it}
+                    for(h in s.data.orders.filter {it.customer==client && it.day.startsWith(year)}) {
+                        TextButton({order=h.id;go("order")}) {Text("Заказ "+h.id.take(6)+" · "+dateLabel(h.day)+" · "+h.note)}
+                    }
                     val shipments=s.data.transfers.filter {h->history.any {it.id==h.deal} && h.day.startsWith(year)}
                     val quantities=s.data.delivered.filter {l->shipments.any {it.id==l.delivery}}.groupBy {it.unit}
                     for((unit,rows) in quantities) Text("Исполнено · "+rows.fold(java.math.BigDecimal.ZERO) {a,l->a+number(l.quantity)}.label()+" "+unit)
@@ -137,6 +197,22 @@ fun SalesScreen(db:PilotDb,close:()->Unit) {
                     val rate=s.shop.goal
                     val hourly=r.hourly
                     if(rate!=null && hourly!=null) Text("Отклонение от цели "+display(hourly-rate)+" ₽/ч")
+                    if(d.freight>0) {
+                        Text("Перевозчик "+d.carrier+" · "+display(d.freight)+" ₽"+d.perKg()?.let {" · "+display(it)+" ₽/кг"}.orEmpty())
+                        if(d.clientPays) Text("Клиент оплачивает напрямую") else {
+                            val paid=s.trade.data.paid(deal,OUTBOUND_FREIGHT,s.trade.book)
+                            Text("Возмещение "+display(d.compensation)+" ₽ · свои затраты "+display(d.shipping-d.compensation)+" ₽")
+                            if(paid<d.shipping) OutlinedButton({go("freight")}) {Text("Перевозчику осталось "+display(d.shipping-paid)+" ₽")}
+                        }
+                    }
+                    for(h in s.data.transfers.filter {it.deal==deal}) {
+                        Text(dateLabel(h.day)+" · "+s.data.delivered.filter {it.delivery==h.id}.joinToString {it.quantity+" "+it.unit})
+                        for(m in s.stock.moves.filter {it.reference==h.id})
+                            Text(s.trade.item(s.items.getValue(m.item).variant).name+" · "+m.item.take(6)+" · "+(number(m.before)-number(m.after)).label())
+                    }
+                    if(r.due>0) OutlinedButton({go("notice")}) {
+                        Text(s.data.notices.firstOrNull {it.deal==deal && !it.closed}?.let {"Перенести · "+it.due} ?: "Напомнить об оплате")
+                    }
                     if(r.fulfilled==null) Button({go("delivery")}) {Text(if(d.service.isBlank()) "Отгрузить" else "Отметить выполнение")}
                     if(r.due>0) Button({go("receipt")}) {Text("Принять оплату")}
                     OutlinedButton({go("time")}) {Text("Добавить работу")}
