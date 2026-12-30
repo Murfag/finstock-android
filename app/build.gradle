@@ -11,8 +11,8 @@ android {
         applicationId 'io.finstock.pilot'
         minSdk 34
         targetSdk 35
-        versionCode 19
-        versionName '0.14.0-m14'
+        versionCode 20
+        versionName '0.15.0-m15'
         testInstrumentationRunner 'io.finstock.pilot.TransferInstrumentation'
     }
     compileOptions {
@@ -47,6 +47,7 @@ if (providers.gradleProperty("excelProbe").isPresent()) {
 // Host-side UI regression on API 34. No test libraries in the normal APK.
 if (providers.gradleProperty("uiProbe").isPresent()) {
     android.sourceSets.test.java.srcDir("src/uiProbe/java")
+    android.sourceSets.test.java.srcDir("src/scenarios/java")
     android.testOptions.unitTests.includeAndroidResources = true
     dependencies {
         testImplementation 'org.robolectric:robolectric:4.14.1'
@@ -63,3 +64,4 @@ if (providers.gradleProperty("uiProbe").isPresent()) {
 }
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
+android.sourceSets.androidTest.java.srcDir("src/scenarios/java")

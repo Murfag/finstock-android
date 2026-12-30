@@ -24,6 +24,7 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
     var order by remember {mutableStateOf("")}
     var busy by remember {mutableStateOf(false)}
     var problem by remember {mutableStateOf("")}
+    var correcting by remember {mutableStateOf("")}
     var unlink by remember {mutableStateOf("")}
     fun go(next:String) {page=next;problem=""}
     fun write(next:String,action:suspend ()->Unit) {
@@ -136,6 +137,9 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                         TextButton({selectedBill=bill.id;go("bill")}) {Text("Закупка "+bill.id.take(6)+" · "+dateLabel(bill.day))}
                 }
                 "service"->ServiceForm(s,client,::create)
+                "correct"->EditReceipt(s,correcting) {version,day,amount,parts,reason->
+                    write("client") {sales.correctReceipt(correcting,version,day,amount,parts,reason)}
+                }
                 "receipt"->ReceiptForm(s,client,deal) {input,doc,parts->write(if(deal.isBlank()) "client" else "deal") {
                     if(input!=null) sales.receipt(client,input,parts) else sales.assign(requireNotNull(doc),parts)
                 }}
@@ -177,6 +181,7 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                         HorizontalDivider()
                         Text(dateLabel(cash.revision.day)+" · "+display(cash.amount)+" ₽ · свободно "+display(s.advance(link.document))+" ₽")
                         for(a in s.data.credits.filter {it.document==link.document}) Text("Зачтено "+display(a.amount)+" ₽ · "+caption(a.deal))
+                        TextButton({correcting=link.document;go("correct")}) {Text("Исправить дату или сумму")}
                         TextButton({unlink=link.document}) {Text("Снять зачёты и отвязать")}
                     }
                 }

@@ -236,6 +236,27 @@ class Sales(private val db:PilotDb) {
         n.epoch()
         dao.remind(n)
     }
+    suspend fun correctReceipt(doc:String,version:Int,day:String,amount:Long,parts:Map<String,Long>,reason:String)=db.withTransaction {
+        val s=db.salesState()
+        val owner=s.receipts.getValue(doc)
+        val old=s.cash.getValue(doc)
+        require(old.revision.version==version && amount>0 && reason.trim().isNotBlank())
+        val original=s.data.credits.filter {it.document==doc}.associate {it.deal to it.amount}
+        require(original.keys.containsAll(parts.keys))
+        val row=old.edit().copy(day=day,amount=display(amount),note=reason.trim())
+        val changed=original.keys+parts.keys
+        dao.release(doc)
+        db.tradeDao().detach(doc)
+        check(db.journal().commit(row,source="Исправление оплаты"))
+        db.tradeDao().attach(owner)
+        assign(doc,parts)
+        val now=db.salesState()
+        for(n in now.data.notices.filter {it.deal in changed}) {
+            val due=now.result(now.data.deals.single {it.id==n.deal}).due
+            if(n.closed && due>0 && n.epoch()>System.currentTimeMillis() && original.getOrDefault(n.deal,0L)>parts.getOrDefault(n.deal,0L))
+                dao.remind(n.copy(closed=false))
+        }
+    }
     suspend fun release(doc:String)=db.withTransaction {
         require(db.journal().tradeLink(doc)?.role==CLIENT_PAYMENT)
         dao.release(doc)

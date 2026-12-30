@@ -97,4 +97,39 @@ class SalesDbTest {
             check(db.salesState().result(a)==half)
         } finally {db.close()}
     }
+    @Test fun correctionAndPrepaymentAreAtomic()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        val name="receipt-"+uid()+".db"
+        fun open()=Room.databaseBuilder(ctx,PilotDb::class.java,name).build()
+        val nov="2026-11-25"
+        val dec="2026-12-01"
+        val jan="2027-01-03"
+        val d=Deal("d","p",dec,service="Услуга")
+        try {
+            open().withDatabase {db->
+                db.journal().setup(Profile(),Wallet("w","ИП","RUB",0,nov,true))
+                db.tradeDao().saveParty(Party("p","Клиент",customer=true))
+                val sales=Sales(db)
+                sales.create(d,listOf(Sold("d","svc","1","2500","услуга")))
+                val doc=sales.receipt("p",SettlementInput("",nov,250000,"w"),mapOf("d" to 250000L))
+                sales.deliver(Handover("done","d",dec),emptyMap())
+                check(db.analytics().report(nov,nov,methods[0]).net==0L)
+                check(db.salesState().result(d).recognized==dec)
+                val before=db.exportAll()
+                check(runCatching {sales.correctReceipt(doc,1,jan,150000,mapOf("d" to 200000L),"Ошибка")}.isFailure)
+                check(db.exportAll()==before)
+                sales.correctReceipt(doc,1,jan,150000,mapOf("d" to 150000L),"Часть суммы")
+                check(db.salesState().result(d).due==100000L && db.salesState().result(d).earned==null)
+                check(runCatching {sales.correctReceipt(doc,1,jan,250000,mapOf("d" to 250000L),"Старая версия")}.isFailure)
+                sales.correctReceipt(doc,2,jan,250000,mapOf("d" to 250000L),"Уточнено")
+            }
+            open().withDatabase {db->
+                val state=db.salesState()
+                check(state.result(d).recognized==jan && state.result(d).due==0L)
+                val record=state.cash.values.single().revision
+                check(record.note=="Уточнено" && db.journal().history(record.document).size==3)
+                check(db.analytics().report(nov,dec,methods[0]).net==0L && db.analytics().report(jan,jan,methods[0]).net==250000L)
+            }
+        } finally {ctx.deleteDatabase(name)}
+    }
 }

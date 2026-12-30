@@ -1,0 +1,121 @@
+package io.finstock.pilot
+
+import android.content.Context
+import androidx.room.Room
+
+/** Full reference scenario with synthetic values only. Compiled into test targets. */
+suspend fun acceptance(context:Context,device:Boolean) {
+    val first="2026-03-01"
+    val last="2026-03-31"
+    val database="qa-"+uid()+".db"
+    fun open()=Room.databaseBuilder(context,PilotDb::class.java,database).build()
+    suspend fun verify(db:PilotDb) {
+        val a=db.analytics()
+        check(a.book.balances==mapOf("business" to 4950000L,"personal" to 1150000L))
+        check(a.book.balances.values.sum()-6000000L==100000L)
+        check(a.sales.stock.active().single().remainingCost==200000L)
+        check(a.sales.data.credits.size==2 && a.results.values.single().due==0L)
+        for(method in methods) {
+            val r=a.report(first,last,method)
+            check(r.earned.size==1 && r.gross==400000L && r.hourly==100000L)
+            check(r.net==300000L && r.personal==300000L && r.before==320000L)
+            check(r.inventory.sumKnown()==200000L)
+        }
+    }
+    val db=open()
+    try {
+        val j=db.journal()
+        j.setup(Profile(),Wallet("business","ИП","RUB",5000000L,first,true),Wallet("personal","Карта","RUB",1000000L,first))
+        val stock=db.stockDao()
+        val catalog=db.catalogDao()
+        catalog.seed()
+        stock.savePlace(Place("s","Склад"))
+        check(stock.items().isEmpty() && j.ledger().live.isEmpty())
+        val props=mapOf("material" to "ПВД","width" to "25","gauge" to "80")
+        catalog.createVariant(Variant("v","film",1,"Рукав","295","кг"),props)
+        for(n in listOf("50","40")) catalog.createVariant(Variant(n,"bag",1,"Пакет "+n,"","шт"),props+("length" to n))
+        db.tradeDao().saveParty(Party("supplier","Поставка"))
+        db.tradeDao().saveParty(Party("carrier","Доставка"))
+        db.tradeDao().saveParty(Party("buyer","Покупатель",supplier=false,customer=true))
+        fun pay(n:Long,role:String="")=SettlementInput(role,first,n,"business")
+        suspend fun balance()=j.ledger().balances.getValue("business")
+        val bill=Purchase("b",1,"supplier","carrier","s",first,40000L)
+        Purchases(db).receive(bill,listOf(PurchasePart("v",listOf("10","10"),360000L)),listOf(pay(360000,"Товар"),pay(40000,"Доставка")))
+        check(balance()==4600000L && stock.items().map {it.cost}==listOf(200000L,200000L))
+        val raw=stock.items().first()
+        val rules=listOf(Rule(role=STAGE,name="Раскрой"),Rule(role=INPUT,name="Плёнка",variant="v",unit="кг",formula="10"),
+            Rule(role=OUTPUT,name="Большие",variant="50",unit="шт",formula="200"),
+            Rule(role=OUTPUT,name="Малые",variant="40",unit="шт",formula="250"))
+        db.recipeDao().save(ProcessPlan(Recipe("p",0,"Пакеты"),rules),stock.snapshot(catalog.catalog()),"s","1",false)
+        val work=Workshop(db)
+        val batch=Production("batch","p",1,"1","s","s")
+        work.start(batch)
+        work.finish(batch,Completion("cut",batch.id,1,first,span="200"),listOf(Usage("cut",raw.id,"10")),
+            listOf(OutputPart("50","200","0.50"),OutputPart("40","250","0.40")))
+        db.workshopDao().record(WorkLog("time",batch.ref(),first,"Производство",240))
+        val bags=stock.snapshot(catalog.catalog()).active().filter {it.item.variant!="v"}
+        check(bags.size==2 && bags.all {it.item.cost==100000L})
+        check(bags.associate {it.item.variant to (it.item.cost!!/it.quantity.longValueExact())}==mapOf("50" to 500L,"40" to 400L))
+        val sales=Sales(db)
+        val d=Deal("d","buyer",first)
+        sales.create(d,listOf(Sold("d","50","200","15","шт"),Sold("d","40","250","12","шт")))
+        sales.deliver(Handover("ship","d",first,"s"),bags.associate {it.item.id to it.quantity.label()})
+        sales.receipt("buyer",pay(200000),mapOf("d" to 200000L))
+        val r=db.salesState().result(d)
+        check(balance()==4800000L && r.due==400000L && r.expected==400000L && r.earned==null)
+        check(db.analytics().report(first,last,methods[0]).gross==0L)
+        sales.receipt("buyer",pay(400000),mapOf("d" to 400000L))
+        val paid=db.salesState().result(d)
+        check(balance()==5200000L && paid.due==0L && paid.earned==400000L && paid.hourly==100000L)
+        j.commit(Draft(kind=0,wallet="business",label="Аренда",business=true,amount="800",day=first))
+        val tax=TaxBook(db)
+        tax.record(TaxBill("tax",1,true,regimes[0],"Пример",first,last,last,"",20000,source="Пример",confirmed=true),emptyList())
+        tax.pay(pay(20000),mapOf("tax" to 20000L))
+        check(balance()==5100000L)
+        j.commit(Draft(kind=2,wallet="business",target="personal",amount="1500",business=true,day=first))
+        verify(db)
+        val report=statementRows(db.analytics(),first,last,methods.first())
+        check(report.table("Итоги").rows.single {it[1]=="Чистая прибыль"}[2]=="3000.00")
+        if(device) check(printReport(report).take(4).toByteArray().decodeToString()=="%PDF")
+        else System.getenv("FINSTOCK_TEST_XLSX")?.let {java.io.File(it+".report.xlsx").writeBytes(Exchange.write(report,true))}
+        val snapshot=db.exportAll()
+        val code=JournalBackup.recoveryCode()
+        val copy=FullBackup.seal(snapshot,code)
+        if(device) {
+            val file=java.io.File(context.filesDir,"control.fsb")
+            val recovery=java.io.File(context.filesDir,"qa-recovery.txt")
+            val excel=java.io.File(context.filesDir,"control.xlsx")
+            if(android.os.Build.VERSION.SDK_INT==34) {
+                file.writeBytes(copy)
+                recovery.writeText(code)
+                excel.writeBytes(Exchange.write(snapshot))
+            } else {
+                check(android.os.Build.VERSION.SDK_INT==36)
+                val incoming=FullBackup.open(file.readBytes(),recovery.readText())
+                check(incoming==Exchange.read(excel.readBytes()))
+                val testName="restore-"+uid()+".db"
+                try {
+                    Room.databaseBuilder(context,PilotDb::class.java,testName).build().withDatabase {target->
+                        target.replace(target.inspect(incoming))
+                        verify(target)
+                    }
+                    Room.databaseBuilder(context,PilotDb::class.java,testName).build().withDatabase {target->
+                        verify(target)
+                        check(target.exportAll().sheets==incoming.sheets)
+                    }
+                } finally {context.deleteDatabase(testName)}
+                check(file.delete() && recovery.delete() && excel.delete())
+            }
+        }
+        db.close()
+        open().withDatabase {reopened->verify(reopened);check(reopened.exportAll()==snapshot)}
+        for(s in listOf(Exchange.read(Exchange.write(snapshot)),FullBackup.open(copy,code))) {
+            val fresh=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+            try {fresh.replace(fresh.inspect(s));verify(fresh);check(fresh.exportAll()==snapshot)} finally {fresh.close()}
+        }
+    } finally {db.close();context.deleteDatabase(database)}
+}
+
+suspend fun <T> PilotDb.withDatabase(block:suspend (PilotDb)->T):T {
+    try {return block(this)} finally {close()}
+}

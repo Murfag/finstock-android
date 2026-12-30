@@ -35,6 +35,7 @@ class TransferInstrumentation : Instrumentation() {
             )
             runBlocking {
                 if (!stageCrash) {
+                    acceptance(ctx,true)
                     val isolated=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
                     try {
                         val journal=isolated.journal()

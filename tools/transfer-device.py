@@ -20,7 +20,16 @@ def main():
     if sdk not in (34, 36):
         raise RuntimeError("Unexpected device")
     area = Path(os.environ["RUNNER_TEMP"]) / "synthetic-handoff"
-    files = ("transfer.fsb", "test-recovery.txt")
+    files = ("transfer.fsb", "test-recovery.txt", "control.fsb", "qa-recovery.txt", "control.xlsx")
+    adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
+    adb("shell", "svc", "wifi", "disable")
+    adb("shell", "svc", "data", "disable")
+    time.sleep(2)
+    routes = adb("shell", "ip", "route").splitlines() + adb("shell", "ip", "-6", "route").splitlines()
+    if adb("shell", "settings", "get", "global", "airplane_mode_on").strip() != "1" or any(
+        route.startswith("default") for route in routes
+    ):
+        raise RuntimeError("Emulator is still online")
     if sdk == 36:
         if package in adb("shell", "pm", "list", "packages", package):
             raise RuntimeError("Not a clean target")
@@ -62,9 +71,10 @@ def main():
         area.mkdir(mode=0o700)
         for name in files:
             blob = adb("exec-out", "run-as", package, "cat", "files/" + name, binary=True)
-            if not (blob.startswith(b"FinStock:pilot:1") if name.endswith(".fsb") else len(blob) == 43):
+            signatures = {"transfer.fsb": b"FinStock:pilot:1", "control.fsb": b"FinStock:full:1", "control.xlsx": b"PK"}
+            if not (blob.startswith(signatures[name]) if name in signatures else len(blob) == 43):
                 raise RuntimeError("Missing or invalid transfer file")
-            if name.endswith(".fsb"):
+            if name == "transfer.fsb":
                 # Simulate the Gmail API locally. Never include the key in MIME.
                 sent = []
                 def fake(request):
@@ -80,11 +90,11 @@ def main():
                 blob = sent[0]
                 print("PASS offline MIME simulation: encrypted attachment unchanged")
             (area / name).write_bytes(blob)
-        print("PASS API 34: encrypted journal exported")
+        print("PASS API 34: K01-K08, Excel and full snapshot exported offline")
     else:
         # Instrumentation closes and reopens Room. Start a new process after
         # test teardown, without clearing the database or authentication state.
-        print("PASS API 36: restore and on-disk verification")
+        print("PASS API 36: K01-K08 restored from API 34, Excel equality and on-disk verification")
         adb("shell", "am", "force-stop", package)
         adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
         adb("shell", "wm", "dismiss-keyguard")

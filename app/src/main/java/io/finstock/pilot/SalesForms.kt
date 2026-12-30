@@ -127,3 +127,32 @@ fun ReceiptForm(s:SalesState,client:String,current:String,done:(SettlementInput?
 }
 
 fun Deal.caption()=dateLabel(day)+" · "+service.ifBlank {"Продажа"}+" · "+id.take(6)
+
+@Composable
+fun EditReceipt(s:SalesState,doc:String,done:(Int,String,Long,Map<String,Long>,String)->Unit) {
+    val old=s.cash.getValue(doc)
+    var day by remember {mutableStateOf(dateLabel(old.revision.day))}
+    var amount by remember {mutableStateOf(display(old.amount))}
+    var reason by remember {mutableStateOf("")}
+    var parts by remember {mutableStateOf(s.data.credits.filter {it.document==doc}.associate {it.deal to display(it.amount)})}
+    var error by remember {mutableStateOf(false)}
+    Text("Исправление оплаты",style=MaterialTheme.typography.titleLarge)
+    Text("Было "+display(old.amount)+" ₽ · "+dateLabel(old.revision.day))
+    Field(day,"Дата оплаты") {day=it}
+    Field(amount,"Поступило, ₽") {amount=it}
+    for((id,value) in parts) {
+        Text(s.data.deals.single {it.id==id}.caption())
+        Field(value,"Зачтено, ₽ · пусто для снятия") {parts=parts+(id to it)}
+    }
+    Field(reason,"Причина изменения") {reason=it}
+    val split=runCatching {parts.filterValues {it.isNotBlank()}.mapValues {minor(it.value)}}.getOrNull()
+    val unassigned=runCatching {Math.subtractExact(minor(amount),requireNotNull(split).values.fold(0L,Math::addExact))}.getOrNull()
+    if(unassigned!=null && unassigned>=0) Text("Останется авансом "+display(unassigned)+" ₽")
+    else Text("Проверьте сумму платежа и зачёты")
+    Text("Приложение пересчитает задолженность и дату признания прибыли. Прежняя сумма сохранится в истории.")
+    Button({
+        try {done(old.revision.version,parseDate(day),minor(amount),requireNotNull(split),reason)}
+        catch(_:Exception){error=true}
+    },enabled=reason.isNotBlank() && unassigned!=null && unassigned>=0) {Text("Сохранить исправление")}
+    if(error) Text("Проверьте дату и сумму")
+}
