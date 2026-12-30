@@ -11,7 +11,7 @@ internal data class StageLine(
 
 internal data class StageAudit(
     val inputs:List<StageLine>,val outputs:List<StageLine>,val work:List<WorkLog>,
-    val extra:Long,val total:Long?,val produced:Long?
+    val extra:Long,val total:Long?,val produced:Long?,val includedWaste:Long?
 )
 
 // The ledger already contains the original receipt and issue charges. Reuse
@@ -50,7 +50,9 @@ internal fun Analytics.stageAudit(c:Completion,method:String,end:String):StageAu
         return value
     }
     val work=stageHours[c.ref()].orEmpty().filter {it.day<=end}
-    return StageAudit(inputs,outputs,work,extra,sum(inputs,extra),sum(outputs,0L))
+    val primary=primaryInputs[c.batch to c.stage]
+    val included=c.wasteShare(inputs.filter {sales.items.getValue(it.item).variant==primary}.map {it.cost})
+    return StageAudit(inputs,outputs,work,extra,sum(inputs,extra),sum(outputs,0L),included)
 }
 
 @Composable
@@ -73,6 +75,11 @@ internal fun StageDetails(a:Analytics,c:Completion,method:String,end:String) {
     Text("Прямые затраты этапа · "+rubles(c.direct))
     Text("Все прямые затраты с доплатами по выпускам · "+rubles(audit.extra))
     Text("Материалы и прямые затраты · "+rubles(audit.total))
+    if(c.hasCutBreakdown) {
+        Text("Потери "+c.loss+" м из "+c.span+" м")
+        Text(c.wasteLabel(audit.includedWaste))
+        Text("Эта доля уже входит в стоимость годных изделий.")
+    }
     if(!c.totalLoss) {
         Text("Оприходовано · "+rubles(audit.produced),style=MaterialTheme.typography.titleMedium)
         ReportPage(audit.outputs) {StageLineText(it)}

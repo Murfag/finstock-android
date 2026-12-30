@@ -199,7 +199,9 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null)
                     listOf("Чистаяприбыль","750.00","3000.00","6000.00","5,73","КОНЕЦ","нетзаписей","продолжение")
                 else listOf("Этапыпроизводства","Составзатратэтапа","30мин","Выпуск","mix",
                     listOf("63.50","43.50","23.50")[stage],listOf("31.00","21.00","11.00")[stage],
-                    listOf("32.50","22.50","12.50")[stage])
+                    listOf("32.50","22.50","12.50")[stage],
+                    "Втомчислепотерисырья","1миз3м","ужевключено",
+                    listOf("20.00","13.33","6.67")[stage])
                 for(value in expected)
                     check(compact.contains(value)) {"PDF missing "+value}
             }

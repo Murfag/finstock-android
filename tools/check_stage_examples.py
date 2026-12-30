@@ -1,5 +1,5 @@
 """Independently verify the three fixed, synthetic reports pulled from API 34."""
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import subprocess
 import sys
@@ -17,7 +17,7 @@ def verify(path, price):
     book = openpyxl.load_workbook(path)
     try:
         sections = {}
-        for name in ("Этапы производства", "Состав затрат этапа", "Выпуск"):
+        for name in ("Этапы производства", "Состав затрат этапа", "Выпуск", "В том числе потери сырья"):
             ws = book[name]
             require(list(ws.values)[0] == ("Дата", "Статья", "Сумма, ₽", "Документ"), name)
             rows = []
@@ -32,6 +32,10 @@ def verify(path, price):
         summary = sections["Этапы производства"]
         costs = sections["Состав затрат этапа"]
         items = sections["Выпуск"]
+        losses = sections["В том числе потери сырья"]
+        included = (price / 3).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        require(len(losses) == 1 and losses[0][1] == included, "Included waste amount")
+        require("1 м из 3 м" in losses[0][0] and "уже включено" in losses[0][0], "Loss basis")
         total = price + Decimal("3.50")
         require(len(summary)==1 and "30 мин" in summary[0][0] and summary[0][1]==total, "Time or total")
         require(len(costs)==4 and sum(v for _, v in costs)==total, "Components")
@@ -71,7 +75,8 @@ def main(folder):
                         "--outdir", result, *books], timeout=120, check=True)
         for i, path in enumerate(books):
             require(verify(result / path.name, prices[i]) == original[i], "Calc changed export")
-            print("PASS Android XLSX and Calc", path.name, prices[i] + Decimal("3.50"))
+            print("PASS Android XLSX and Calc", path.name, prices[i] + Decimal("3.50"),
+                  "included waste", original[i]["В том числе потери сырья"][0][1])
 
 
 if __name__ == "__main__":

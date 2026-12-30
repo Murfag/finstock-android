@@ -1,6 +1,7 @@
 package io.finstock.pilot
 
 import java.time.LocalDate
+import java.math.RoundingMode
 
 internal class ProductionIssue(message:String):IllegalArgumentException(message)
 
@@ -9,7 +10,25 @@ internal data class RawReview(val item:StockItem,val last:String,val name:String
 internal data class ProductReview(val name:String,val unit:String,val cost:Long?)
 internal data class ProductionReview(val batch:Production,val record:Completion,val inputs:List<Usage>,
     val parts:List<OutputPart>,val raw:List<RawReview>,val output:List<ProductReview>,val site:String,
-    val total:Long?,val extras:Long)
+    val total:Long?,val extras:Long,val includedWaste:Long?)
+
+// This is a share of the main material already charged to the finished goods.
+// Never create an additional expense or include labour, packaging or supplements.
+internal val Completion.hasCutBreakdown:Boolean
+    get()=!totalLoss && span.isNotBlank() && loss.isNotBlank()
+
+internal fun Completion.wasteShare(material:List<Long?>):Long? {
+    if(!hasCutBreakdown || material.isEmpty()) return null
+    var amount=0L
+    for(cost in material) amount=Math.addExact(amount,cost ?: return null)
+    val quantity=number(span)
+    val waste=number(loss,12)
+    require(quantity.signum()>0 && waste.signum()>=0 && waste<=quantity)
+    return (amount.toBigDecimal()*waste).divide(quantity,0,RoundingMode.HALF_UP).longValueExact()
+}
+
+internal fun Completion.wasteLabel(amount:Long?)="В том числе потери основного сырья · "+
+    (if(estimated && amount!=null) "≈ " else "")+rubles(amount)
 
 // No database write, even temporarily. Re-evaluated inside the posting transaction.
 internal fun reviewProduction(batch:Production,c:Completion,inputs:List<Usage>,parts:List<OutputPart>,
@@ -65,5 +84,6 @@ internal fun reviewProduction(batch:Production,c:Completion,inputs:List<Usage>,p
     val extras=parts.fold(c.direct) {sum,p->Math.addExact(sum,p.direct)}
     val total=if(raw.any {it.cost==null}) null else raw.fold(extras) {sum,row->Math.addExact(sum,requireNotNull(row.cost))}
     if(!c.totalLoss && total!=null) check(costs.fold(0L) {sum,cost->Math.addExact(sum,requireNotNull(cost))}==total)
-    return ProductionReview(batch,record,inputs.toList(),parts.toList(),raw,output,site.name,total,extras)
+    val included=record.wasteShare(raw.filter {it.item.variant==main.variant}.map {it.cost})
+    return ProductionReview(batch,record,inputs.toList(),parts.toList(),raw,output,site.name,total,extras,included)
 }

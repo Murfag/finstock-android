@@ -172,6 +172,10 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
     }
     val results by lazy {sales.data.deals.associate {it.id to sales.result(it)}}
     internal val stageReceipts by lazy {sales.stock.moves.filter {it.reason=="Выпуск"}.groupBy {it.reference}}
+    internal val primaryInputs by lazy {
+        sales.shop.plans.filter {it.role==INPUT}.groupBy {it.batch to it.stage}
+            .mapValues {(_,rows)->rows.minBy {it.position}.variant}
+    }
     internal val stageProducts by lazy {sales.shop.outputs.groupBy {it.action}}
     internal val stageHours by lazy {sales.shop.times.groupBy {it.reference}}
     val events by lazy {sales.stock.moves.filter {it.reason in listOf(SHIP,USE)}.groupBy {it.reference}}

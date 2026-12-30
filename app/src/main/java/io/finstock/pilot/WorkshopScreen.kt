@@ -206,6 +206,7 @@ private fun ProductionSummary(r:ProductionReview) {
         HorizontalDivider()
         Text((if(c.totalLoss) "Потери за этап" else "Итого за этап")+" · "+rubles(r.total),
             style=MaterialTheme.typography.titleMedium)
+        if(c.hasCutBreakdown) Text(c.wasteLabel(r.includedWaste))
         if(r.total==null) Text("Стоимость части сырья неизвестна. Количество будет учтено без полной оценки стоимости.")
     }
 }
@@ -319,11 +320,10 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
                     }
                     if(c.span.isNotEmpty()) {
                         Text("Потери "+(if(c.estimated) "≈ " else "")+c.loss+" м из "+c.span+" м")
-                        val first=d.plans.first {it.batch==b.id && it.stage==c.stage && it.role==INPUT}
-                        val costs=movements.filter {m->m.reason==USE && s.items.any {it.id==m.item && it.variant==first.variant}}.map {it.amount}
-                        if(null !in costs) {
-                            val portion=costs.filterNotNull().sum().toBigDecimal()*number(c.loss,12)
-                            Text("В том числе потеря сырья "+display(portion.divide(number(c.span),0,RoundingMode.HALF_UP).longValueExact())+" ₽")
+                        if(c.hasCutBreakdown) {
+                            val first=d.plans.first {it.batch==b.id && it.stage==c.stage && it.role==INPUT}
+                            val costs=movements.filter {m->m.reason==USE && s.items.any {it.id==m.item && it.variant==first.variant}}.map {it.amount}
+                            Text(c.wasteLabel(c.wasteShare(costs)))
                         }
                     }
                 }
