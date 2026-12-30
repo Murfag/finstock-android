@@ -88,9 +88,30 @@ def inventory(nodes):
         if icon:
             nodes=ui.tap(icon, "sale-icon")
             print("Sale screen controls", [n["label"][:56] for n in nodes if n["label"]][:18],flush=True)
-    if ui.find(nodes, "Select Product|Choose product|Select a product"):
-        nodes = ui.action(nodes, "Select Product|Choose product|Select a product", "choose-product")
-        ui.action(nodes, "Film", "film-out")
+    if not ui.find(nodes,r"Product \*") or not ui.find(nodes,"Record Sale"):
+        raise RuntimeError("Missing new sale form")
+    nodes=ui.action(nodes,r"Product \*","choose-product")
+    match=ui.find(nodes,r"Film(?:\s.*)?")
+    if not match:
+        raise RuntimeError("Missing product in selector")
+    nodes=ui.tap(match,"film-out")
+    for caption,value in [(r"Quantity \*","4"),(r"Selling Price per Unit \*","295")]:
+        label=ui.find(nodes,caption)
+        if not label:
+            raise RuntimeError("Missing sale field "+caption)
+        edit=min((x for x in nodes if x["widget"]=="EditText"),key=lambda x:abs(x["point"][1]-label["point"][1]))
+        ui.fill(edit,value)
+        nodes=ui.snapshot("sale-preview-"+value)
+        if not ui.find(nodes,value):
+            raise RuntimeError("Missing typed sale value")
+    if not ui.find(nodes,"4") or not ui.find(nodes,"295"):
+        raise RuntimeError("Review sale before confirmation")
+    nodes=select(nodes,"Record Sale","posted-sale")
+    print("Sale journal", [n["label"][:60] for n in nodes if n["label"]][:18],flush=True)
+    nodes=select(launch("reopen-sale"),"Products","after-sale")
+    if not (ui.find(nodes,"Film") and ui.find(nodes,r"16(\.0+)? .*") and ui.find(nodes,r".*195[.,]00.*")):
+        raise RuntimeError("No confirmation of sale quantity and average on reopen")
+    print("PASS Inventra: 20 less 4 leaves 16 at 195 after restart",flush=True)
 
 
 def preview_input(field, value, step):
