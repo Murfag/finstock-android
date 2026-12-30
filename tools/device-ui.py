@@ -75,17 +75,30 @@ def wait_for_home():
     adb("shell", "wm", "dismiss-keyguard")
     # The home screen can regain focus after BOOT_COMPLETED.
     settled = 0
+    interruptions = 0
     for _ in range(45):
         focus = [line for line in adb("shell", "dumpsys", "window").splitlines()
                  if "mCurrentFocus" in line]
-        if any("launcher" in line.lower() for line in focus):
+        # A transient boot window can overlap the first launcher frames.
+        # Observe only. Do not tap, dismiss or launch anything until the home
+        # screen alone has held focus for three consecutive samples.
+        visible = [line.lower() for line in focus if "null" not in line.lower()]
+        if any(tag in line for line in visible for tag in
+               ("permissioncontroller", "application error", "application not responding",
+                "has stopped", "grantpermissionsactivity", "crashdialog", "anrdialog")):
+            raise RuntimeError("Unexpected window before baseline launch (dialog)")
+        if visible and all("launcher" in line for line in visible):
             settled += 1
             if settled == 3:
+                if interruptions:
+                    print("Cold boot settled after transient focus samples:", interruptions)
                 return
-        elif any("null" not in line for line in focus):
-            raise RuntimeError("Unexpected window before baseline launch")
         else:
             settled = 0
+            if visible:
+                interruptions += 1
+                if interruptions >= 15:
+                    raise RuntimeError("Unexpected window before baseline launch (persistent)")
         time.sleep(1)
     raise RuntimeError("Cold emulator never settled on its home screen")
 

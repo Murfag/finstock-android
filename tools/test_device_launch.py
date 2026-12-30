@@ -75,3 +75,20 @@ class LaunchTest(unittest.TestCase):
         with patch.object(ui, "adb", return_value="mCurrentFocus=permissioncontroller"):
             with self.assertRaisesRegex(RuntimeError, "Unexpected window"):
                 ui.wait_for_home()
+
+    def test_transient_focus_must_clear_without_a_tap(self):
+        windows = ["launcher", "launcher", "NotificationShade",
+                   "launcher\nmCurrentFocus=other", "Launcher", "launcher", "Launcher"]
+        with patch.object(ui, "adb") as adb, patch.object(ui.time, "sleep") as sleep, patch("builtins.print"):
+            adb.side_effect = ["", ""] + ["mCurrentFocus=" + w for w in windows]
+            ui.wait_for_home()
+            self.assertEqual(sleep.call_count, len(windows)-1)
+            self.assertTrue(all(c.args == ("shell", "dumpsys", "window") for c in adb.call_args_list[2:]))
+
+    def test_persistent_window_or_crash_stops_before_start(self):
+        for window, reason, polls in (("other", "persistent", 15), ("Application Error: Launcher", "dialog", 1),
+                                      ("Application Not Responding", "dialog", 1), ("PermissionController", "dialog", 1)):
+            with patch.object(ui, "adb", return_value="mCurrentFocus=" + window) as adb, patch.object(ui.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    ui.wait_for_home()
+                self.assertEqual(adb.call_count, polls+2)
