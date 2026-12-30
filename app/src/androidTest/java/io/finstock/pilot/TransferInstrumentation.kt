@@ -82,6 +82,7 @@ class TransferInstrumentation : Instrumentation() {
                 }
                 if(volume) {
                     result.putString("volume",volumeProbe(ctx))
+                    result.putString("extended",volumeProbe(ctx,1800))
                     return@runBlocking
                 }
                 if(denied) {

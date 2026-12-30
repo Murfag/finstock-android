@@ -165,12 +165,14 @@ def main():
             path.unlink()
     adb("install", "-t", "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk")
     timing = adb("shell", "am", "instrument", "-w", "-e", "mode", "volume",
-                 package + ".test/" + package + ".TransferInstrumentation", timeout=175)
+                 package + ".test/" + package + ".TransferInstrumentation", timeout=250)
     series = re.search(r"volume=([0-9]+(?:,[0-9]+){4})", timing)
-    if not series or "result=PASS-TRANSFER" not in timing:
+    extended = re.search(r"extended=([0-9]+(?:,[0-9]+){4})", timing)
+    if not series or not extended or "result=PASS-TRANSFER" not in timing:
         print(adb("shell", "logcat", "-d", "-s", "FinStockTest:E")[-1400:])
         raise RuntimeError("Synthetic volume check failed")
     print("PASS API", sdk, "4200 movements ms (open, full, period, drill, XLSX)", series.group(1))
+    print("PASS API", sdk, "12600 movements ms (open, full, period, drill, XLSX)", extended.group(1))
     if sdk == 34:
         runner = package + ".test/" + package + ".TransferInstrumentation"
         proc = subprocess.Popen(["adb", "shell", "am", "instrument", "-w", "-e", "mode", "interrupt", runner],

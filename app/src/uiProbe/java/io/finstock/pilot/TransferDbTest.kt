@@ -193,6 +193,19 @@ class TransferDbTest {
             check(db.inspect(original).differences.any {"Второй → Два" in it})
         }
     }
+    @Test fun streamedWorksheetsRejectBrokenUtf8AndDeclarationsAcrossBufferBoundaries() {
+        fun read(bytes:ByteArray) {
+            val stream=object:java.io.ByteArrayInputStream(bytes) {
+                override fun read(dst:ByteArray,off:Int,len:Int)=super.read(dst,off,minOf(len,1))
+            }
+            val parser=Exchange.sheetParser(stream)
+            while(parser.next()!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT) Unit
+        }
+        read("<data>Кириллица &amp; 123</data>".toByteArray())
+        check(runCatching {read("<data><!-- x --></data>".toByteArray())}.isFailure)
+        check(runCatching {read("<data>".toByteArray()+byteArrayOf(-1)+"</data>".toByteArray())}.isFailure)
+    }
+
     @Test fun independentEditors() {
         fun fixture(name:String):Snapshot {
             val file=java.io.File("src/test/resources/editor/"+name+".xlsx")

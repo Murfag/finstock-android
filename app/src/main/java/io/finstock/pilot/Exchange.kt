@@ -7,7 +7,9 @@ import java.time.LocalDate
 import java.util.zip.*
 
 const val MAX_FILE=16*1024*1024
-const val MAX_CELLS=250000
+const val MAX_CELLS=500000
+private const val MAX_EXPANDED=64*1024*1024
+private const val MAX_METADATA=32*1024*1024
 fun InputStream.bounded(max:Int=MAX_FILE):ByteArray {
     val out=ByteArrayOutputStream()
     val b=ByteArray(8192)
@@ -40,7 +42,7 @@ object Exchange {
             fun add(path:String,xml:String) {
                 val bytes=(XML+xml).toByteArray()
                 expanded+=bytes.size
-                require(expanded<=32*1024*1024)
+                require(expanded<=MAX_EXPANDED)
                 zip.putNextEntry(ZipEntry(path))
                 zip.write(bytes)
                 zip.closeEntry()
@@ -55,7 +57,17 @@ object Exchange {
             add("xl/_rels/workbook.xml.rels","""<Relationships xmlns="$PACK">"""+
                 ids.joinToString("") {"""<Relationship Id="rId$it" Type="$REL/worksheet" Target="worksheets/sheet$it.xml"/>"""}+"</Relationships>")
             tables.forEachIndexed {i,t->
-                add("xl/worksheets/sheet"+(i+1)+".xml",buildString {
+                zip.putNextEntry(ZipEntry("xl/worksheets/sheet"+(i+1)+".xml"))
+                val buffer=StringBuilder(32768)
+                fun flushChunk() {
+                    val bytes=buffer.toString().toByteArray()
+                    expanded=Math.addExact(expanded,bytes.size)
+                    if(expanded>MAX_EXPANDED) throw ImportIssue("Слишком большой объём данных для одной книги")
+                    zip.write(bytes)
+                    buffer.setLength(0)
+                }
+                with(buffer) {
+                    append(XML)
                     append("""<worksheet xmlns="$MAIN"><cols><col min="1" max="${t.columns.size}" width="22" customWidth="1"/></cols><sheetData>""")
                     fun row(n:Int,line:List<String?>) {
                         append("""<row r="$n">""")
@@ -67,11 +79,15 @@ object Exchange {
                             else append("""<c r="$ref" t="inlineStr"><is><t xml:space="preserve">${safe(value)}</t></is></c>""")
                         }
                         append("</row>")
+                        if(length>=32768) flushChunk()
                     }
                     row(1,t.columns)
                     t.rows.forEachIndexed {j,line->row(j+2,line)}
                     append("</sheetData></worksheet>")
-                })
+                }
+                flushChunk()
+                zip.closeEntry()
+                require(out.size()<MAX_FILE)
             }
         }
         return out.toByteArray().also {require(it.size<=MAX_FILE-64)}
@@ -128,8 +144,7 @@ object Exchange {
         require(i==expected.size && links.isEmpty())
     }
 
-    private fun rows(bytes:ByteArray,sheet:String,limit:Int,shared:List<String>):List<List<String?>> {
-        val parser=parser(bytes)
+    private fun rows(parser:XmlPullParser,sheet:String,limit:Int,shared:List<String>):List<List<String?>> {
         val result=mutableListOf<List<String?>>()
         var cells=0
         var line=mutableListOf<String?>()
@@ -194,24 +209,64 @@ object Exchange {
         }
         return result
     }
+    // Read one worksheet at a time without retaining its uncompressed XML.
+    // Reject declarations even when the marker straddles two input chunks.
+    internal fun sheetParser(input:InputStream):XmlPullParser {
+        val decoded=InputStreamReader(input,Charsets.UTF_8.newDecoder())
+        val checked=object:Reader() {
+            private var pending=false
+            override fun close()=Unit
+            override fun read(dst:CharArray,offset:Int,length:Int):Int {
+                val n=decoded.read(dst,offset,length)
+                for(i in 0 until n) {
+                    val c=dst[offset+i]
+                    if(pending && c=='!') throw ImportIssue("Недопустимая декларация в листе")
+                    pending=c=='<'
+                }
+                return n
+            }
+        }
+        return Xml.newPullParser().apply {setInput(checked)}
+    }
+
     fun read(bytes:ByteArray):Snapshot {
         require(bytes.size<=MAX_FILE)
         val files=mutableMapOf<String,ByteArray>()
-        var remaining=32*1024*1024
+        val names=mutableSetOf<String>()
+        val sheets=mutableSetOf<String>()
+        val sheetName=Regex("xl/worksheets/sheet[1-9][0-9]?[.]xml")
+        val scratch=ByteArray(32768)
+        var remaining=MAX_EXPANDED
+        var metadata=MAX_METADATA
+        // Check the entire archive's bounds before mapping rows. Editors can
+        // place shared strings, relationships and the description after data.
         ZipInputStream(bytes.inputStream()).use {zip->
             while(true) {
-                val name=zip.nextEntry?.name ?: break
-                require(files.size<100 && name !in files && (name in listOf("docProps/app.xml","docProps/core.xml","xl/styles.xml","xl/theme/theme1.xml","xl/sharedStrings.xml","[Content_Types].xml","_rels/.rels","xl/workbook.xml","xl/_rels/workbook.xml.rels") ||
-                    name.matches(Regex("xl/worksheets/sheet[0-9]+[.]xml"))))
-                val content=zip.bounded(remaining)
-                remaining-=content.size
-                files[name]=content
+                val path=zip.nextEntry?.name ?: break
+                val sheet=sheetName.matches(path)
+                require(names.size<100 && names.add(path) && (sheet || path in listOf(
+                    "docProps/app.xml","docProps/core.xml","xl/styles.xml","xl/theme/theme1.xml","xl/sharedStrings.xml",
+                    "[Content_Types].xml","_rels/.rels","xl/workbook.xml","xl/_rels/workbook.xml.rels")))
+                if(sheet && path!="xl/worksheets/sheet1.xml") {
+                    sheets.add(path)
+                    while(true) {
+                        val n=zip.read(scratch)
+                        if(n<0) break
+                        remaining-=n
+                        require(n>0 && remaining>=0)
+                    }
+                } else {
+                    val content=zip.bounded(minOf(remaining,metadata))
+                    metadata-=content.size
+                    remaining-=content.size
+                    files[path]=content
+                }
             }
         }
-        fun sheet(i:Int)=files.remove("xl/worksheets/sheet$i.xml") ?: throw ImportIssue("Нет листа $i")
+        val description=files.remove("xl/worksheets/sheet1.xml") ?: throw ImportIssue("Нет описания")
         val strings=files.remove("xl/sharedStrings.xml")?.let(::sharedStrings).orEmpty()
         for(name in listOf("docProps/app.xml","docProps/core.xml","xl/styles.xml","xl/theme/theme1.xml")) files.remove(name)
-        val info=rows(sheet(1),"Описание",1024,strings)
+        val info=rows(parser(description),"Описание",1024,strings)
         val legacy=info.firstOrNull()?.firstOrNull()=="FinStock-12.1"
         val previous=info.firstOrNull()?.firstOrNull()=="FinStock-13.1"
         val fourteen=info.firstOrNull()?.firstOrNull()=="FinStock-14.1"
@@ -219,15 +274,24 @@ object Exchange {
         validateWorkbook(files,listOf("Описание")+info.drop(1).map {requireNotNull(it[1])})
         val day=LocalDate.parse(info.first()[1]).toString()
         var left=MAX_CELLS+4096
-        val tables=info.drop(1).mapIndexed {i,line->
+        val index=info.drop(1).mapIndexed {i,line->
             require(line.size==3 && line[0]==(i+2).toString())
-            val name=requireNotNull(line[1])
-            val entries=rows(sheet(i+2),name,left,strings)
-            if(entries.isEmpty() || entries.size-1!=line[2]?.toIntOrNull()) throw ImportIssue(name+" · неверное число строк")
-            left-=entries.sumOf {it.size}
-            TableData(name,entries.first().map {requireNotNull(it)},entries.drop(1))
+            "xl/worksheets/sheet"+(i+2)+".xml" to line
+        }.toMap()
+        require(files.size==4 && sheets==index.keys)
+        val loaded=mutableMapOf<String,TableData>()
+        ZipInputStream(bytes.inputStream()).use {zip->
+            while(true) {
+                val path=zip.nextEntry?.name ?: break
+                val line=index[path] ?: continue
+                val name=requireNotNull(line[1])
+                val entries=rows(sheetParser(zip),name,left,strings)
+                if(entries.isEmpty() || entries.size-1!=line[2]?.toIntOrNull()) throw ImportIssue(name+" · неверное число строк")
+                left-=entries.sumOf {it.size}
+                loaded[path]=TableData(name,entries.first().map {requireNotNull(it)},entries.drop(1))
+            }
         }
-        require(files.size==4 && files.keys.none {it.startsWith("xl/worksheets/")})
+        val tables=index.keys.map {loaded.getValue(it)}
         if(legacy || previous || fourteen) {
             val upgraded=tables.toMutableList()
             if(legacy) {

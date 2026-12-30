@@ -25,6 +25,12 @@ class ReportDbTest {
         check(chartTotals(rows,"Как в отчёте").map {it.name}==rows.map {it.first})
     }
 
+    @Test fun extendedJournalExceedsPreviousExchangeLimit()=runBlocking {
+        val timing=volumeProbe(RuntimeEnvironment.getApplication(),1800)
+        check(timing.split(",").size==5)
+        println("12600 movements · "+timing)
+    }
+
     @Test fun journalAcrossSixHundredDays()=kotlinx.coroutines.runBlocking {
         val timing=volumeProbe(org.robolectric.RuntimeEnvironment.getApplication())
         check(timing.split(",").size==5)
