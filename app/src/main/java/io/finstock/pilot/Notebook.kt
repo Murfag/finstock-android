@@ -35,6 +35,46 @@ private val scrap=Regex("""(?iu)остаток|ост\.""")
 private val reference=Regex("""(?iu)отрез|припой|скорость|намотка|м/кг|°""")
 private val separators=Regex("""[+;(),.\s]""")
 
+internal data class PastSize(val pieces:Int,val cm:java.math.BigDecimal)
+internal data class PastRun(val kg:java.math.BigDecimal,val sizes:List<PastSize>) {
+    val pieces=sizes.sumOf {it.pieces.toLong()}
+    val metres=sizes.fold(java.math.BigDecimal.ZERO) {sum,size->sum+size.cm*size.pieces.toBigDecimal()}.movePointLeft(2)
+}
+private fun pastRun(value:String):PastRun {
+    val body=dimensions.replaceFirst(value,"").trim()
+    val m=mass.findAll(body).single()
+    val kg=number(m.groupValues[1],4)
+    val products=made.findAll(body).toList()
+    require(kg.signum()>0 && products.isNotEmpty() && m.range.first<products.first().range.first)
+    require(separators.replace(mass.replace(made.replace(body,""),""),"").isEmpty())
+    val sizes=products.map {part->
+        val count=part.groupValues[1].toInt()
+        val cm=number(part.groupValues[2])
+        require(count>0 && cm.signum()>0)
+        PastSize(count,cm)
+    }
+    return PastRun(kg,sizes)
+}
+
+// Rebuild the summary from the archived text, including explicit corrections.
+// Each run contributes its mass exactly once, even when it yielded several sizes.
+internal fun historyTotals(rows:List<SourceRow>):List<String> {
+    val archive=rows.filter {it.type==ARCHIVE && it.source.startsWith("note-")}
+    if(archive.isEmpty()) return emptyList()
+    val months=archive.groupBy {it.day.take(7)}.toSortedMap()
+    return months.map { (month,entries)->
+        val runs=entries.mapNotNull {row->runCatching {
+            LocalDate.parse(row.day)
+            pastRun(cleanNote(row.note.substringAfter(" · Исправлено на ",row.raw)))
+        }.getOrNull()}
+        val kg=runs.fold(java.math.BigDecimal.ZERO) {sum,x->sum+x.kg}
+        val m=runs.fold(java.math.BigDecimal.ZERO) {sum,x->sum+x.metres}
+        val lost=entries.size-runs.size
+        month+" · записей "+runs.size+" · "+kg.label()+" кг · "+runs.sumOf {it.pieces}+
+            " шт · "+m.label()+" м без припусков"+if(lost==0) "" else " · не разобрано "+lost
+    }
+}
+
 private fun outputHistory(line:Int,source:String,t:String,day:String,product:String):NoteRow {
     val body=dimensions.replaceFirst(t,"").trim()
     if(body.isBlank()) return NoteRow(line,source,GUIDE,day,product,issue="Параметры выпуска")
@@ -42,6 +82,13 @@ private fun outputHistory(line:Int,source:String,t:String,day:String,product:Str
     val masses=mass.findAll(body).toList()
     val tail=scrap.containsMatchIn(body)
     val leftover=separators.replace(scrap.replace(mass.replace(made.replace(body,""),""),""),"")
+    if(masses.size>1 && !tail && parts.isEmpty() && body.contains('+') &&
+        body.split('+').all {mass.matches(it.trim())}) {
+        val weights=runCatching {masses.map {number(it.groupValues[1],4).also {v->require(v.signum()>0)}}}.getOrNull()
+        if(weights!=null) return NoteRow(line,source,REVIEW,day,product,issue=
+            "Отдельные рулоны · "+weights.size+" экз. · "+weights.joinToString(" + ") {it.label()}+" кг · "+
+            "всего "+weights.reduce {a,b->a+b}.label()+" кг. Уточните выпуск, без движений")
+    }
     val why=when {
         day.isBlank()->"Нужна дата выпуска"
         product.isBlank()->"Нет подтверждённых размеров материала"
@@ -54,20 +101,10 @@ private fun outputHistory(line:Int,source:String,t:String,day:String,product:Str
     fun review(message:String)=NoteRow(line,source,REVIEW,day,product,issue=message+" · без движений")
     if(why!=null) return review(why)
     return runCatching {
-        val kg=number(masses.single().groupValues[1],4)
-        require(kg.signum()>0 && masses.single().range.first<parts.first().range.first)
-        var qty=0L
-        var span=java.math.BigDecimal.ZERO
-        val sizes=parts.map {part->
-            val count=part.groupValues[1].toInt()
-            val cm=number(part.groupValues[2])
-            require(count>0 && cm.signum()>0)
-            qty+=count
-            span+=cm*count.toBigDecimal()
-            "$count шт × "+cm.label()+" см"
-        }
-        val text=listOf(product,kg.label()+" кг",sizes.joinToString(" + "),"Всего $qty шт",
-            span.movePointLeft(2).label()+" м без припусков","Без движений").joinToString(" · ")
+        val run=pastRun(t)
+        val sizes=run.sizes.joinToString(" + ") {it.pieces.toString()+" шт × "+it.cm.label()+" см"}
+        val text=listOf(product,run.kg.label()+" кг",sizes,"Всего "+run.pieces+" шт",
+            run.metres.label()+" м без припусков","Без движений").joinToString(" · ")
         NoteRow(line,source,ARCHIVE,day,product,issue=text)
     }.getOrElse {review("Некорректная масса, длина или количество")}
 }
@@ -95,6 +132,7 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         val pos=i+1
         if(date!=null) {
             history=true
+            product=""
             val y=date.groupValues[3].toIntOrNull() ?: year
             day=runCatching {LocalDate.of(requireNotNull(y),date.groupValues[2].toInt(),date.groupValues[1].toInt()).toString()}.getOrDefault("")
             result.add(NoteRow(pos,source,if(day.isEmpty()) REVIEW else GUIDE,day,issue=if(day.isEmpty()) "Проверьте год и дату" else "Дата"))

@@ -23,6 +23,19 @@ class NotebookTest {
         check(notes[8].type==GUIDE && notes[9].type==REVIEW)
     }
 
+    @Test fun separateReelsAndDoNotCarryDimensionsAcrossDates() {
+        val data=notebook("""19.09
+32см75мк 5кг+5кг+4,7кг
+5кг (80шт.50см)
+20.09
+5кг (70шт.50см)
+32см75мк 6кг (30шт.40см) ост.1кг
+32см75мк 7кг (30шт.40см)""",2026)
+        check(data[1].type==REVIEW && "3 экз." in data[1].issue && "14,7 кг" in data[1].issue)
+        check(data[2].type==ARCHIVE && data[4].type==REVIEW && data[5].type==REVIEW)
+        check(data[6].type==ARCHIVE && data.all {it.rolls.isEmpty()})
+    }
+
     @Test fun neverGuessPricesDatesOrWeights() {
         val rows=notebook("""ПВД Белая
 21см 80мк 265р/кг 4.1кг(340м)4,2кг(330м)

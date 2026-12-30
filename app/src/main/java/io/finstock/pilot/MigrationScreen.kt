@@ -50,6 +50,8 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     var filter by remember(rows) {mutableStateOf(if(REVIEW in groups) REVIEW else "Все")}
     var page by remember(rows) {mutableIntStateOf(0)}
     val filtered=remember(rows,filter) {rows.filter {filter=="Все" || it.type==filter}}
+    val summaries=remember(rows) {historyTotals(rows)}
+    var showSummary by remember(rows) {mutableStateOf(false)}
     val edit=migration!=null && !form.pm && !migration.trial.same
     Text("Контрольная ведомость",style=MaterialTheme.typography.titleLarge)
     migration?.totals?.forEach {Text(it)}
@@ -57,6 +59,13 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     if(migration!=null && !migration.trial.same) {
         Text("Строки на сверку останутся в архиве. Их суммы и количества не включены в остатки.")
         ToggleLabel("Сверены все счета, остатки и пропуски",form.approved) {form.approved=it}
+    }
+    if(summaries.isNotEmpty()) {
+        OutlinedButton({showSummary=!showSummary}) {Text(if(showSummary) "Свернуть итоги" else "История выпуска по месяцам")}
+        if(showSummary) {
+            Text("По разобранным записям. Спорные строки и остатки исключены. На склад и прибыль не влияет.")
+            summaries.forEach {Text(it)}
+        }
     }
     Choice("Показать",filter,listOf("Все")+groups.keys,{it}) {filter=it;page=0}
     Text("Страница "+(page+1)+" из "+((filtered.size+9)/10))

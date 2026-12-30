@@ -26,6 +26,32 @@ class MigrationDbTest {
         {"id":"d","available":1,"source":1,"type":1,"sum":"100.0","date":"1704067200000","accountId":12},
         {"id":"e","available":1,"source":3,"type":1,"sum":"10.0","date":"1704067200000","accountId":12}],
         "transfers":[{"id":"p","available":1,"transactionIdFrom":"c","transactionIdTo":"d"}]}"""
+    @Test fun monthlyHistorySurvivesTransferWithoutStockOrCash()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="""02.09
+32см75мк 4кг (100шт.35см; 50шт.20см)
+2кг (-20шт.40см)
+2кг+3кг
+01.10
+12см70мк 5кг (40шт.25см)"""
+            val moved=db.migrate(context,raw,false,opts.copy(edits=mapOf(3 to "2кг (20шт.40см)")))
+            val totals=historyTotals(moved.archive)
+            check(totals.size==2 && totals[0]=="2026-09 · записей 2 · 6 кг · 170 шт · 53 м без припусков")
+            check("5 кг · 40 шт · 10 м" in totals[1])
+            db.replace(moved.trial)
+            check(db.stockDao().items().isEmpty() && db.journal().ledger().live.isEmpty())
+            check(db.journal().ledger().balances.getValue("card")==1000000L)
+            val another=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+            try {
+                another.replace(another.inspect(Exchange.read(Exchange.write(db.exportAll()))))
+                check(historyTotals(another.sourceDao().rows())==totals)
+                check(another.migrate(context,raw,false,opts).trial.same)
+            } finally {another.close()}
+        } finally {db.close()}
+    }
+
     @Test fun stageAndRestore()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {
