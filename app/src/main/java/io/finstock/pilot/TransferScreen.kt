@@ -24,6 +24,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
     var operation by remember {mutableStateOf("")}
     var file by remember {mutableStateOf<Uri?>(null)}
     var status by remember {mutableStateOf("")}
+    var comparison by remember {mutableStateOf<PmComparison?>(null)}
     var controls by remember {mutableStateOf<List<String>?>(null)}
     var busy by remember {mutableStateOf(false)}
     var key by remember {mutableStateOf("")}
@@ -41,6 +42,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         if(busy) return
         busy=true
         controls=null
+        comparison=null
         status=""
         scope.launch {
             try {app.writer.flush();status=block()}
@@ -79,6 +81,13 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         file=null
         task {
             when(operation) {
+                "compare-finance"->{
+                    comparison=withContext(Dispatchers.IO) {
+                        val inputText=read(uri).decodeToString(throwOnInvalidSequence=true)
+                        compareFinanceSource(db.sourceDao().rows(),inputText)
+                    }
+                    ""
+                }
                 "source"->{
                     form.raw=withContext(Dispatchers.IO) {read(uri).decodeToString(throwOnInvalidSequence=true)}
                     rehearse()
@@ -138,8 +147,14 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         return
     }
     if(!visible) return
-    BackHandler {if(controls!=null) controls=null else if(!busy) close()}
+    BackHandler {if(comparison!=null) comparison=null else if(controls!=null) controls=null else if(!busy) close()}
     Sheet {
+        val differences=comparison
+        if(differences!=null) {
+            TextButton({comparison=null}) {Text("К обмену файлами")}
+            FinanceSourceReview(differences)
+            return@Sheet
+        }
         val current=controls
         if(current!=null) {
             TextButton({controls=null}) {Text("К обмену файлами")}
@@ -211,6 +226,11 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         OutlinedTextField(typed,{if(it.length<=60) typed=it},label={Text("Ключ восстановления")},visualTransformation=PasswordVisualTransformation())
         OutlinedButton({operation="restore";input.launch(arrayOf("*/*"))},enabled=typed.trim().length==43) {Text("Проверить копию")}
         HorizontalDivider()
+        if(trial==null && form.archive.isEmpty()) {
+            OutlinedButton({operation="compare-finance";input.launch(arrayOf("*/*"))}) {
+                Text("Сравнить с исходным FinancePM")
+            }
+        }
         if(trial==null && form.archive.isEmpty()) ImportOptions(form,{finance->
             form.reset()
             form.pm=finance

@@ -7,7 +7,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Currency
 
-private data class PmRow(val section:String,val line:Int,val fields:Map<String,String>) {
+internal data class PmRow(val section:String,val line:Int,val fields:Map<String,String>) {
     operator fun get(field:String)=fields[field].orEmpty()
     val id get()=this["id"].also {require(it.isNotBlank() && it.length<=128)}
     val active get()=this["available"]=="1"
@@ -22,7 +22,7 @@ private data class PmRow(val section:String,val line:Int,val fields:Map<String,S
     fun time()=Instant.ofEpochMilli(this["date"].toLong())
     fun kind()=when(this["type"]) {"1"->1;"2"->0;else->throw ImportIssue("Неизвестный тип · "+line)}
 }
-private fun readPm(raw:String):List<PmRow> {
+internal fun readPm(raw:String):List<PmRow> {
     val result=mutableListOf<PmRow>()
     val sections=mutableSetOf<String>()
     JsonReader(raw.reader()).use {j->

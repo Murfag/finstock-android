@@ -11,8 +11,8 @@ android {
         applicationId 'io.finstock.pilot'
         minSdk 34
         targetSdk 35
-        versionCode 84
-        versionName '0.15.64-m15'
+        versionCode 85
+        versionName '0.15.65-m15'
         testInstrumentationRunner 'io.finstock.pilot.TransferInstrumentation'
     }
     compileOptions {
@@ -60,6 +60,7 @@ if (providers.gradleProperty("uiProbe").isPresent()) {
         if (System.getenv("GITHUB_ACTIONS") == "true") {
             testLogging {
                 events "started", "failed", "skipped"
+                exceptionFormat "full"
                 showStandardStreams = false
             }
         }

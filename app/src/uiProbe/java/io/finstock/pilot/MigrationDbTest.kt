@@ -550,4 +550,54 @@ class MigrationDbTest {
             check(form.massLines.isEmpty() && !form.retry)
         } finally {db.close()}
     }
+
+    @Test fun sourceComparisonIsIndependentOfLaterFinStockOperations()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val moved=db.migrate(context,sample,true,opts)
+            db.replace(moved.trial)
+            val added=Draft(kind=0,wallet="pm-11",amount="10",categoryId="pm-2",day=opts.day)
+            db.journal().commit(added)
+            val current=db.exportAll()
+            val archive=db.sourceDao().rows()
+            val identical=compareFinanceSource(archive,sample)
+            check(identical.matched==12 && identical.added.isEmpty() && identical.missing.isEmpty())
+            check(identical.changed.isEmpty() && identical.orderChanged.isEmpty())
+            val updated=sample.replaceFirst("125.5","150.00").replace("\"id\":\"b\"","\"id\":\"bb\"")
+                .replace("8300.0","8400.0").replace("100.0\"","110.0\"")
+            val diff=compareFinanceSource(archive,updated)
+            check(diff.added.single().contains("ID bb ·") && diff.missing.single().contains("ID b ·"))
+            check(diff.changed.size==3 && diff.changed.any {"125.5 → 150.00" in it})
+            check(diff.wallets.first().endsWith("движений -124,50 руб."))
+            check(diff.wallets.last().endsWith("движений 10,00 USD"))
+            val inactive=compareFinanceSource(archive,sample.replaceFirst("\"available\":1","\"available\":0"))
+            check(inactive.wallets.first().endsWith("движений 125,50 руб."))
+            check(inactive.changed.single().contains("available · 1 → 0"))
+            val other=compareFinanceSource(archive,sample.replaceFirst("\"accountId\":11","\"accountId\":12"))
+            check(other.wallets.first().endsWith("движений 125,50 руб."))
+            check(other.wallets.last().endsWith("движений -125,50 USD"))
+            check(db.exportAll().sheets==current.sheets)
+        } finally {db.close()}
+    }
+
+    @Test fun compareOnlyKnownIdentitiesAndKeepAmbiguousAmountsUnknown()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val raw=sample.dropLast(1)+""","tags":[{"name":"повтор"},{"name":"повтор"}]}"""
+            val archive=db.migrate(context,raw,true,opts).archive
+            val diff=compareFinanceSource(archive,sample.dropLast(1)+""","tags":[{"name":"повтор"}]}""")
+            check(diff.matched==13 && "без ID" in diff.missing.single())
+            val switched=raw.replace("\"id\":\"a\"","\"id\":\"swap\"")
+                .replace("\"id\":\"b\"","\"id\":\"a\"").replace("\"id\":\"swap\"","\"id\":\"b\"")
+            val order=compareFinanceSource(archive,switched)
+            check(order.matched==14 && order.changed.isEmpty() && order.orderChanged==setOf("transactions"))
+            val currency=compareFinanceSource(archive,raw.replace("USD","EUR"))
+            check("проверьте валюту" in currency.wallets.last())
+            val precise=compareFinanceSource(archive,raw.replaceFirst("125.5","125.501"))
+            check(precise.wallets.first().endsWith("движений нужно сверить"))
+            check(runCatching {compareFinanceSource(emptyList(),raw)}.exceptionOrNull() is ImportIssue)
+            check(runCatching {compareFinanceSource(archive,raw.replace("\"id\":\"a\"","\"id\":\"b\""))}.isFailure)
+            check(db.journal().wallets().isEmpty())
+        } finally {db.close()}
+    }
 }

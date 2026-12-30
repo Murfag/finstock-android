@@ -89,7 +89,7 @@ class AsyncStateTest {
             PmStatement("11","Счёт","RUB",false,10000L,emptyMap(),emptyList(),"Счёт"),
             PmStatement("12","Резерв","USD",true,200L,emptyMap(),emptyList(),"Резерв")
         )
-        ui.setContent {Sheet {WalletCheck(form,rows)}}
+        ui.setContent {androidx.compose.foundation.layout.Column {WalletCheck(form,rows)}}
         fun tap(label:String) {
             ui.waitUntil(5000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
             ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
@@ -97,7 +97,10 @@ class AsyncStateTest {
         fun write(value:String) {
             ui.mainClock.advanceTimeBy(100)
             ui.waitUntil(5000) {ui.onAllNodesWithTag("pm-comparison").fetchSemanticsNodes().size==1}
-            ui.onNodeWithTag("pm-comparison").performTextReplacement(value)
+            ui.onNodeWithTag("pm-comparison")
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {set->
+                    check(set(androidx.compose.ui.text.AnnotatedString(value)))
+                }
             ui.mainClock.advanceTimeBy(100)
         }
         tap("Сверить счета · совпало 0 из 2")
