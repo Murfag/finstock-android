@@ -30,3 +30,14 @@ dependencies {
     ksp 'androidx.room:room-compiler:2.6.1'
     testImplementation 'junit:junit:4.13.2'
 }
+
+// Opt-in Android packaging probe, kept out of the default APK.
+if (providers.gradleProperty("excelProbe").isPresent()) {
+    android.sourceSets.debug.java.srcDir("src/probe/java")
+    android.sourceSets.debug.manifest.srcFile("src/probe/AndroidManifest.xml")
+    android.sourceSets.test.java.srcDir("src/probeTest/java")
+    dependencies {
+        debugImplementation "org.dhatim:fastexcel:0.20.4"
+        debugImplementation "org.dhatim:fastexcel-reader:0.20.4"
+    }
+}
