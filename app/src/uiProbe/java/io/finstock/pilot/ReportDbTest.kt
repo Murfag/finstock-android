@@ -502,4 +502,11 @@ class ReportDbTest {
             check(Exchange.write(sheet,report=true).size>500)
         }
     }
+
+    @Test fun closingExampleKeepsCustomerAndSupplierBalancesSeparate()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val snapshot=closingExample(db)
+            check(Exchange.write(snapshot,report=true).size>500)
+        }
+    }
 }

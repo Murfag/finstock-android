@@ -102,6 +102,13 @@ suspend fun acceptance(context:Context,device:Boolean) {
         check(report.table("Состав чистой прибыли").rows.map {it[2]}==listOf("4000.00","-800.00","-200.00"))
         if(device) {
             verifyPrintedReport(context,report)
+            val audit=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+            try {
+                val closing=closingExample(audit)
+                verifyPrintedReport(context,closing,balances=true)
+                if(android.os.Build.VERSION.SDK_INT==34)
+                    java.io.File(context.cacheDir,"balances.xlsx").writeBytes(Exchange.write(closing,true))
+            } finally {audit.close()}
             val stages=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
             try {
                 stageExports(stages) {index,example->
@@ -158,18 +165,63 @@ suspend fun <T> PilotDb.withDatabase(block:suspend (PilotDb)->T):T {
     try {return block(this)} finally {close()}
 }
 
+// The month-end statement is built after April settlement. Both sides have
+// debt AND advances in March. Keep this isolated from the transfer profile.
+internal suspend fun closingExample(db:PilotDb):Snapshot {
+    val feb="2026-02-10"
+    val mar="2026-03-03"
+    val end="2026-03-31"
+    val apr="2026-04-06"
+    db.journal().setup(Profile(),Wallet("card","Карта","RUB",1000000L,feb,true))
+    db.tradeDao().saveParty(Party("p","Поставщик"))
+    db.tradeDao().saveParty(Party("c","Перевозчик"))
+    db.tradeDao().saveParty(Party("u","Клиент",supplier=false,customer=true))
+    db.catalogDao().seed()
+    db.catalogDao().createVariant(Variant("t","tape",1,"Лента","100","шт"),emptyMap())
+    db.stockDao().savePlace(Place("s","Склад"))
+    val deposit=db.supplierAdvance("p",SettlementInput(SUPPLIER_CASH,feb,70540L,"card"))
+    val stock=Purchases(db)
+    val line=PurchasePart("t",listOf("5"),50000L,weightKg="1")
+    stock.receive(Purchase("stock",1,"p","c","s",mar,8475L),listOf(line))
+    stock.receive(Purchase("next",1,"p",null,"s",apr,0L),listOf(line.copy(total=20540L)))
+    db.distributeSupplierPayment(deposit,emptyList(),listOf(SupplierShare(deposit,"stock","Товар",50000L),
+        SupplierShare(deposit,"next","Товар",20540L)))
+    stock.pay("stock",SettlementInput("Доставка",apr,8475L,"card"))
+    val sales=Sales(db)
+    val advance=sales.receipt("u",SettlementInput("",feb,31350L,"card"),emptyMap())
+    val deal=Deal("visit","u",mar,service="Выезд")
+    sales.create(deal,listOf(Sold("visit","work","1","901.25","услуга")))
+    sales.deliver(Handover("service","visit",mar),emptyMap())
+    sales.create(Deal("later","u",apr,service="Монтаж"),listOf(Sold("later","work","1","113.50","услуга")))
+    sales.assign(advance,mapOf("visit" to 20000L,"later" to 11350L))
+    sales.receipt("u",SettlementInput("",apr,70125L,"card"),mapOf("visit" to 70125L))
+    val a=db.analytics()
+    val report=statementRows(a,end,end,methods.first())
+    check(report.table("Покупатели на дату").rows.map {it[2]}==listOf("701.25","113.50"))
+    check(report.table("Закупки на дату").rows.map {it[2]}==listOf("84.75","205.40"))
+    check(report.table("Долги покупателей на дату").rows.single()[3]=="visit")
+    check(report.table("Авансы покупателей на дату").rows.single()[3]==advance)
+    check(report.table("Долги по закупкам на дату").rows.single()[3]=="stock")
+    check(report.table("Предоплаты по закупкам на дату").rows.single()[3]==deposit)
+    val settled=statementRows(a,apr,apr,methods.first())
+    for(name in listOf("Покупатели на дату","Закупки на дату"))
+        check(settled.table(name).rows.map {it[2]}==listOf("0.00","0.00"))
+    return report
+}
+
 // Only this generated test report may leave the hosted CI sandbox for visual review.
-private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null) {
+private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,balances:Boolean=false) {
+    val layout=stage==null && !balances
     val extra=TableData("Проверка переноса",report.table("Итоги").columns,
         listOf(listOf(report.day,"Проверка суммы","-92233720368547758.08","Пример"),
             listOf(report.day,"Без оценки","Нет полной оценки","Пример"),
             listOf(report.day,"Расход 5,73 кг · ".repeat(310)+"КОНЕЦ","125.50","Пример")))
     val file=java.io.File.createTempFile("statement-",".pdf",context.cacheDir)
     try {
-        file.writeBytes(printReport(if(stage==null) report.copy(sheets=report.sheets+extra) else report))
+        file.writeBytes(printReport(if(layout) report.copy(sheets=report.sheets+extra) else report))
         val fd=android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY)
         android.graphics.pdf.PdfRenderer(fd).use {pdf->
-            check(pdf.pageCount in (if(stage==null) 2..6 else 1..6))
+            check(pdf.pageCount in (if(layout) 2..6 else 1..6))
             val bitmap=android.graphics.Bitmap.createBitmap(595,842,android.graphics.Bitmap.Config.ARGB_8888)
             val row=IntArray(bitmap.width)
             val text=StringBuilder()
@@ -195,7 +247,11 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null)
             } finally {bitmap.recycle()}
             if(android.os.Build.VERSION.SDK_INT>=35) {
                 val compact=text.filterNot {it.isWhitespace()}.toString()
-                val expected=if(stage==null)
+                val expected=if(balances)
+                    listOf("Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
+                        "Закупкинадату","Долгипозакупкамнадату","Предоплатыпозакупкамнадату",
+                        "701.25","113.50","84.75","205.40","visit","stock")
+                else if(stage==null)
                     listOf("Чистаяприбыль","750.00","3000.00","6000.00","5,73","КОНЕЦ","нетзаписей","продолжение")
                 else listOf("Этапыпроизводства","Составзатратэтапа","30мин","Выпуск","mix",
                     listOf("63.50","43.50","23.50")[stage],listOf("31.00","21.00","11.00")[stage],
@@ -207,7 +263,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null)
             }
         }
         if(android.os.Build.VERSION.SDK_INT==34) {
-            val name=if(stage==null) "qa-layout.pdf" else "stage-"+stage+".pdf"
+            val name=if(balances) "balances.pdf" else if(stage==null) "qa-layout.pdf" else "stage-"+stage+".pdf"
             file.copyTo(java.io.File(context.cacheDir,name),overwrite=true)
         }
     } finally {file.delete()}

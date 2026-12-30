@@ -513,12 +513,12 @@ def main():
         (area / "qa-layout.pdf").write_bytes(report)
         examples = area / "stage-reports"
         examples.mkdir(mode=0o700)
-        for i in range(3):
+        for stem in ("stage-0", "stage-1", "stage-2", "balances"):
             for suffix, signature in (("pdf", b"%PDF-"), ("xlsx", b"PK")):
-                name = f"stage-{i}.{suffix}"
+                name = f"{stem}.{suffix}"
                 data = adb("exec-out", "run-as", package, "cat", "cache/" + name, binary=True)
                 if not data.startswith(signature) or len(data)>3_000_000:
-                    raise RuntimeError("Missing or invalid production sample")
+                    raise RuntimeError("Missing or invalid synthetic report: " + name)
                 (examples / name).write_bytes(data)
         for name in files:
             blob = adb("exec-out", "run-as", package, "cat", "files/" + name, binary=True)

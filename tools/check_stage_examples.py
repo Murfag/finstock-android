@@ -1,4 +1,4 @@
-"""Independently verify the three fixed, synthetic reports pulled from API 34."""
+"""Independently verify the fixed synthetic reports pulled from API 34."""
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import subprocess
@@ -62,17 +62,60 @@ def verify(path, price):
         book.close()
 
 
+def verify_balances(path):
+    # Independently derive open amounts from the fixture's original payments.
+    buyer_due = Decimal("901.25") - Decimal("200")
+    buyer_advance = Decimal("313.50") - Decimal("200")
+    freight_due = Decimal("84.75")
+    supplier_advance = Decimal("705.40") - Decimal("500")
+    book = openpyxl.load_workbook(path)
+    try:
+        checked = {}
+        def section(name, expected):
+            ws = book[name]
+            cells = list(ws.rows)
+            require(tuple(c.value for c in cells[0]) == ("Дата", "Статья", "Сумма, ₽", "Документ"), name)
+            require(len(cells) == len(expected) + 1, "Wrong row count " + name)
+            checked[name] = []
+            for (day, title, amount, key), (date, value, ref) in zip(cells[1:], expected):
+                require(day.value == date and title.data_type == "s" and title.value, name + " date or title")
+                require(amount.data_type == "n" and Decimal(str(amount.value)) == value, name + " amount")
+                if ref is not None:
+                    require(key.data_type == "s" and key.value, name + " missing document")
+                    if ref:
+                        require(key.value == ref, name + " document")
+                checked[name].append((date, title.value, value, key.value or ""))
+        end = "2026-03-31"
+        section("Покупатели на дату", [(end, buyer_due, None), (end, buyer_advance, None)])
+        section("Закупки на дату", [(end, freight_due, None), (end, supplier_advance, None)])
+        section("Долги покупателей на дату", [("2026-03-03", buyer_due, "visit")])
+        section("Авансы покупателей на дату", [("2026-02-10", buyer_advance, "")])
+        section("Долги по закупкам на дату", [("2026-03-03", freight_due, "stock")])
+        section("Предоплаты по закупкам на дату", [("2026-02-10", supplier_advance, "")])
+        require("Доставка" in checked["Долги по закупкам на дату"][0][1], "Wrong payable role")
+        require(checked["Авансы покупателей на дату"][0][3] != checked["Предоплаты по закупкам на дату"][0][3],
+                "Two different advance documents required")
+        require(not any(c.data_type == "f" for ws in book for row in ws for c in row), "Unexpected formula")
+        return checked
+    finally:
+        book.close()
+
+
 def main(folder):
     books = [folder / f"stage-{i}.xlsx" for i in range(3)]
     prices = [Decimal(60), Decimal(40), Decimal(20)]
     original = [verify(path, price) for path, price in zip(books, prices)]
+    cutoff = folder / "balances.xlsx"
+    verified = verify_balances(cutoff)
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         result = root / "calc"
         result.mkdir()
         subprocess.run(["soffice", "-env:UserInstallation=" + (root / "profile").as_uri(),
                         "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
-                        "--outdir", result, *books], timeout=120, check=True)
+                        "--outdir", result, *books, cutoff], timeout=120, check=True)
+        require(verify_balances(result / cutoff.name) == verified, "Calc changed balances or document links")
+        print("PASS Android XLSX and Calc balances.xlsx 6 sections, 8 rows, dates, amounts and references")
         for i, path in enumerate(books):
             require(verify(result / path.name, prices[i]) == original[i], "Calc changed export")
             print("PASS Android XLSX and Calc", path.name, prices[i] + Decimal("3.50"),
