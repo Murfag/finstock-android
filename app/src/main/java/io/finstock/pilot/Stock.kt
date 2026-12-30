@@ -169,6 +169,15 @@ abstract class StockDao {
         }
     }
 
+    @Transaction
+    open suspend fun supplyCost(id:String,value:Long,reason:String) {
+        val row=item(id)
+        require(row.source==START_STOCK && row.cost==null && value>0 && reason.isNotBlank())
+        val audit=LocalDate.now().toString()+" · начальная стоимость уточнена до "+display(value)+" ₽ · "+reason.trim()
+        updateItem(row.copy(note=listOf(row.note,audit).filter {it.isNotBlank()}.joinToString("\n")))
+        revalue(id,value)
+    }
+
     // Standalone issues only. The caller must reverse the full originating document.
     @Transaction
     open suspend fun reverseIssue(action:String,expectedCount:Int) {
@@ -216,4 +225,9 @@ abstract class StockDao {
             addMove(StockMove(uid(),action,id,place,day,reason,last.after,rest.label(),cost,reference))
         }
     }
+}
+
+suspend fun PilotDb.completeOpeningCost(id:String,total:Long,reason:String)=withTransaction {
+    stockDao().supplyCost(id,total,reason)
+    Workshop(this@completeOpeningCost).reprice()
 }

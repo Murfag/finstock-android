@@ -119,6 +119,19 @@ class TransferInstrumentation : Instrumentation() {
                     file.writeBytes(JournalBackup.seal(rows, code))
                     check(JournalBackup.open(file.readBytes(), code) == example)
                     keyFile.writeText(code)
+                    val plan=MailPlan(ctx.applicationContext as PilotApplication)
+                    check(!plan.active && plan.files().isEmpty())
+                    val scheduleKey=JournalBackup.recoveryCode()
+                    val original=db.exportAll()
+                    plan.enable(scheduleKey,"","")
+                    try {
+                        plan.create()
+                        val weekly=plan.files().single().readBytes()
+                        check(FullBackup.open(weekly,scheduleKey).sheets==original.sheets)
+                        plan.create()
+                        check(plan.files().single().readBytes().contentEquals(weekly))
+                    } finally {plan.disable()}
+                    check(!plan.active && !plan.deliver() && db.exportAll().sheets==original.sheets)
                 } else {
                     check(Build.VERSION.SDK_INT == 36)
                     val code = keyFile.readText()

@@ -54,4 +54,21 @@ class TransferDbTest {
             check(runCatching {target.replace(twice)}.isFailure)
         } finally {db.close();target.close()}
     }
+    @Test fun brokenTransferAndCrossSheetConflicts()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val journal=db.journal()
+            journal.setup(Profile(),Wallet("one","Один","RUB",100000L,"2026-01-01"),Wallet("two","Два","RUB",0,"2026-01-01"))
+            journal.commit(Draft(wallet="one",target="two",amount="100",day="2026-03-01",kind=2))
+            val original=db.exportAll()
+            val invalid=original.copy(sheets=original.sheets.map {sheet->
+                if(sheet.name!="Movement") sheet else sheet.copy(rows=sheet.rows.map {row->
+                    if(row[sheet.columns.indexOf("leg")]!="1") row else row.toMutableList().apply {set(sheet.columns.indexOf("amount"),"9900")}
+                })
+            })
+            check(runCatching {db.inspect(invalid)}.exceptionOrNull() is ImportIssue)
+            check(original==db.exportAll())
+            journal.changeWallet("two","Второй",false)
+            check(db.inspect(original).differences.any {"Второй → Два" in it})
+        }
+    }
 }

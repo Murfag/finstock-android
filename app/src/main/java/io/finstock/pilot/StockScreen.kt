@@ -105,6 +105,19 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                 Text("Партия · "+row.batch.ifBlank {"не указана"})
                 Text("Начальное количество · "+row.original)
                 Text("Стоимость · "+(row.cost?.let {display(it)+" ₽"} ?: "неизвестна"))
+                if(row.source==START_STOCK && row.cost==null) {
+                    var value by remember {mutableStateOf("")}
+                    var reason by remember {mutableStateOf("")}
+                    var confirmed by remember {mutableStateOf(false)}
+                    Text("Укажите фактическую стоимость за всё исходное количество. Зависимые выпуски и прибыль будут пересчитаны, деньги на счетах не изменятся.")
+                    Field(value,"Начальная стоимость целиком, ₽") {value=it;confirmed=false}
+                    Field(reason,"Источник или основание") {reason=it;confirmed=false}
+                    ToggleLabel("Проверил сумму и основание",confirmed) {confirmed=it}
+                    Button({write {db.completeOpeningCost(row.id,minor(value),reason)}},
+                        enabled=!busy && confirmed && reason.isNotBlank() && runCatching {minor(value)>0}.getOrDefault(false)) {
+                        Text("Внести стоимость")
+                    }
+                }
                 if(row.measured.isNotEmpty()) Text("Измерено · "+row.measured+" м")
                 if(row.estimated.isNotEmpty()) Text(row.method+" · "+row.estimated+" м")
                 if(row.parameters.isNotEmpty()) Text(row.parameters)

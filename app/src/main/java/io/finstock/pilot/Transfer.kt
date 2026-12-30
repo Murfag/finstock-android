@@ -134,6 +134,32 @@ private suspend fun PilotDb.verifyState() {
     val current=book.rows.associateBy {it.revision.document}
     val sql=openHelper.writableDatabase
     sql.query("SELECT COUNT(*) FROM Document").use {it.moveToFirst();require(it.getInt(0)==current.size)}
+    val wallets=book.wallets.associateBy {it.id}
+    for(w in book.wallets) {
+        checkImport(w.name.isNotBlank() && w.type in walletTypes && runCatching {
+            java.util.Currency.getInstance(w.currency).defaultFractionDigits==2 && LocalDate.parse(w.since).toString()==w.since
+        }.getOrDefault(false),"Wallet · проверьте название, тип, валюту и дату")
+    }
+    sql.query("""SELECT r.rowid, r.kind, r.version, m.amount, m.wallet, n.amount, n.wallet, fee.amount, fee.wallet,
+        EXISTS(SELECT 1 FROM Movement x WHERE x.action=r.action AND x.leg NOT IN (0,1,2))
+        FROM Revision r
+        LEFT JOIN Movement m ON m.action=r.action AND m.leg=0
+        LEFT JOIN Movement n ON n.action=r.action AND n.leg=1
+        LEFT JOIN Movement fee ON fee.action=r.action AND fee.leg=2 ORDER BY r.rowid""").use {c->
+        while(c.moveToNext()) {
+            val at="Revision · строка "+(c.getLong(0)+1)+" · Movement"
+            val kind=c.getInt(1)
+            val amount=c.getLong(3)
+            checkImport(kind in 0..2 && c.getLong(2)>0 && amount!=0L && (amount>0)==(kind==1) && c.getInt(9)==0,at+" · тип или сумма")
+            checkImport((kind==2)==!c.isNull(5),at+" · вторая сторона перевода")
+            if(kind==2) {
+                val a=wallets.getValue(c.getString(4))
+                val b=wallets.getValue(c.getString(6))
+                checkImport(a.id!=b.id && c.getLong(5)>0 && (a.currency!=b.currency || -amount==c.getLong(5)),at+" · не сходятся суммы перевода")
+            }
+            checkImport(c.isNull(7) || (kind==2 && c.getLong(7)<0 && c.getString(8)==c.getString(4)),at+" · комиссия")
+        }
+    }
     for(r in book.rows) {
         require(r.amount!=0L && r.revision.kind in 0..2 && (r.revision.kind==1)==(r.amount>0))
         require((r.revision.kind==2)==(r.target!=null) && r.fee>=0)
@@ -147,6 +173,14 @@ private suspend fun PilotDb.verifyState() {
         last[m.item]=m.after
     }
     require(s.items.keys==last.keys)
+    for(item in s.stock.items) {
+        checkImport(number(item.initial).signum()>0 && (item.cost==null || item.cost>=0),"StockItem · количество или стоимость")
+    }
+    val start=s.stock.moves.groupBy {it.item}.mapValues {it.value.first()}
+    for((id,m) in start) {
+        val item=s.items.getValue(id)
+        checkImport(m.after==item.initial && m.amount==item.cost && m.reason==item.source,"StockMove · приход не совпадает с экземпляром")
+    }
     s.stock.active()
     for(d in s.data.deals) {
         require(s.sold(d.id).isNotEmpty() && s.trade.data.directory.any {it.id==d.customer})
@@ -176,6 +210,18 @@ suspend fun PilotDb.inspect(next:Snapshot):TransferPreview {
                 val previous=old.rows.associateBy(::key)
                 val conflicts=incoming.rows.count {r->key(r) in previous && previous[key(r)]!=r}
                 if(old.rows!=incoming.rows) delta.add(old.name+" · "+old.rows.size+" → "+incoming.rows.size+" · конфликтов "+conflicts)
+                if(conflicts>0) {
+                    var shown=0
+                    for((i,row) in incoming.rows.withIndex()) {
+                        val before=previous[key(row)] ?: continue
+                        if(row==before) continue
+                        if(++shown>5) {delta.add("Ещё различий · "+(conflicts-5));break}
+                        val changed=shape.columns.indices.filter {before[it]!=row.getOrNull(it)}
+                        delta.add("Строка "+(i+2)+" · "+changed.joinToString {col->
+                            shape.columns[col]+" "+(before[col]?.take(35) ?: "∅")+" → "+(row.getOrNull(col)?.take(35) ?: "∅")
+                        })
+                    }
+                }
             }
             applyState(sql,next)
             verifyState()

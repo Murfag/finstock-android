@@ -10,7 +10,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     val sheets=mutableListOf<TableData>()
     fun table(name:String,rows:List<Figure>) {
         sheets.add(TableData(name,listOf("Дата","Статья","Сумма, ₽","Документ"),
-            rows.map {listOf(it.day,it.title,it.value?.let {v->display(v).replace(',','.')} ?: "Нет полной оценки",it.document)}))
+            rows.map {listOf(it.day,it.title,if(it.title==context && name=="Итоги") "" else it.value?.let {v->display(v).replace(',','.')} ?: "Нет полной оценки",it.document)}))
     }
     val lines=mutableListOf(Figure(last,context,null),Figure(last,"Выручка",r.revenue.sumKnown()),Figure(last,"Результат сделок",r.gross))
     if(client=="") lines.addAll(listOf(Figure(last,"Общие расходы",r.common.sumKnown()),Figure(last,"До налогов",r.before),
@@ -28,11 +28,25 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             val v=a.book.valuation.costs.getValue(it.revision.document).rub
             Figure(it.revision.day,label+" · "+it.revision.title,if(it.amount<0) v?.let {n-> -n} else v,it.revision.document)
         })
+        val values=a.sales.replay(method,last,a.usage).movements
         table("Выпуск",a.sales.stock.moves.filter {it.day in first..last && it.reason=="Выпуск"}.map {m->
             val v=a.sales.trade.item(a.sales.items.getValue(m.item).variant)
-            Figure(m.day,v.name+" · "+m.after+" "+a.sales.stock.catalog.typeOf(v).unit,m.amount,m.reference)
+            Figure(m.day,v.name+" · "+m.after+" "+a.sales.stock.catalog.typeOf(v).unit,values[m.id],m.reference)
         })
         table("Долги покупателей сейчас",a.sales.data.deals.map {d->Figure(d.day,a.sales.trade.name(d.customer),a.results.getValue(d.id).due,d.id)})
+        val trade=a.sales.trade.data
+        table("Долги поставщикам сейчас",trade.latest.flatMap {bill->
+            listOf("Товар","Доставка").mapNotNull {role->
+                val due=trade.invoice(bill).amount(role)-trade.paid(bill.id,role,a.book)
+                val id=if(role=="Товар") bill.supplier else bill.carrier ?: bill.supplier
+                if(due==0L) null else Figure(bill.day,a.sales.trade.name(id)+" · "+role,due,bill.id)
+            }
+        })
+        table("Авансы покупателей сейчас",a.sales.receipts.values.mapNotNull {receipt->
+            val value=a.sales.advance(receipt.document)
+            if(value==0L) null else Figure(a.sales.cash.getValue(receipt.document).revision.day,
+                a.sales.trade.name(receipt.party),value,receipt.document)
+        })
     }
     return Snapshot(sheets)
 }
@@ -40,6 +54,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
 fun printReport(s:Snapshot):ByteArray {
     val out=ByteArrayOutputStream()
     val pdf=PdfDocument()
+    val filters=s.table("Итоги").rows.first()[1].orEmpty().replace('\n',' ')
     try {
         val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply {textSize=10f}
         var index=0
@@ -52,10 +67,21 @@ fun printReport(s:Snapshot):ByteArray {
                 val canvas=requireNotNull(page).canvas
                 paint.isFakeBoldText=true
                 canvas.drawText("FinStock   /   "+table.name+"   /   "+s.day+"   /   "+index,30f,38f,paint)
-                canvas.drawText("Дата                   Статья и документ",30f,65f,paint)
-                canvas.drawText("Сумма, ₽",480f,65f,paint)
                 paint.isFakeBoldText=false
-                y=85f
+                y=55f
+                var start=0
+                while(start<filters.length) {
+                    val end=start+paint.breakText(filters,start,filters.length,true,530f,null).coerceAtLeast(1)
+                    canvas.drawText(filters,start,end,30f,y,paint)
+                    start=end
+                    y+=13f
+                }
+                paint.isFakeBoldText=true
+                canvas.drawText("Дата",30f,y+4,paint)
+                canvas.drawText("Статья и документ",112f,y+4,paint)
+                canvas.drawText("Сумма, ₽",480f,y+4,paint)
+                paint.isFakeBoldText=false
+                y+=24f
             }
             start()
             for(line in table.rows) {
@@ -69,7 +95,7 @@ fun printReport(s:Snapshot):ByteArray {
                         val value=line[2].orEmpty()
                         canvas.drawText(value,565f-paint.measureText(value),y,paint)
                     }
-                    val end=(i+paint.breakText(label,i,label.length,true,340f,null).coerceAtLeast(1)).coerceAtMost(label.length)
+                    val end=(i+paint.breakText(label,i,label.length,true,317f,null).coerceAtLeast(1)).coerceAtMost(label.length)
                     canvas.drawText(label,i,end,112f,y,paint)
                     i=end
                     y+=15f

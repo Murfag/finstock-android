@@ -16,3 +16,9 @@ def compare(baseline, resolved):
 
 if __name__ == "__main__":
     print(compare(Path("docs/M00/Runtime.csv"), Path("app/build/inventory/runtime.tsv")), "runtime artifacts verified")
+    with Path("docs/M00/Runtime.csv").open(encoding="utf-8") as file:
+        notices = [r for r in csv.DictReader(file) if r["Scope"] in {"both", "base"}]
+    expected = sorted(r["Module"] + ":" + r["Version"] for r in notices)
+    declared = Path("app/src/main/assets/ThirdParty.txt").read_text(encoding="utf-8").splitlines()
+    if declared[-len(expected):] != expected or any("Apache" not in r["License in POM"] for r in notices):
+        raise ValueError("Update third-party notices and verify license terms")
