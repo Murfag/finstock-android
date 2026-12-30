@@ -105,6 +105,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     val accountRows=remember(model,mode,applied) {ReportLoad<List<WalletPeriod>>()}
     val cashRows=remember(model,mode,applied) {ReportLoad<CashGroups>()}
     val clientRows=remember(model,mode,applied) {ReportLoad<List<ClientFigures>>()}
+    val customerRows=remember(model,mode,applied) {ReportLoad<CustomerClosing>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
     val rows=details
     holder.SaveableStateProvider(when {doc!=null->"entry";rows!=null->"list";else->"report-"+mode}) {
@@ -143,7 +144,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
             Field(first,"С") {first=it}
             Field(last,"По") {last=it}
             Choice("Оценка",method,methods,{it}) {method=it}
-            Choice("Клиент для прибыли",client,listOf("")+s.clients.map {it.id},{if(it=="") "Все" else s.trade.name(it)}) {client=it}
+            Choice(if(mode=="Долги") "Покупатель на дату" else "Клиент для прибыли",client,listOf("")+s.clients.map {it.id},{if(it=="") "Все" else s.trade.name(it)}) {client=it}
             Button({focus.clearFocus();refresh()},enabled=!busy) {Text("Рассчитать")}
             val compare=comparison ?: return@Sheet
             val r=compare.chosen
@@ -396,6 +397,18 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         }
                         HorizontalDivider()
                     }
+                    Text("Покупатели на "+last,style=MaterialTheme.typography.titleMedium)
+                    val closing by customerRows.read(range.endInclusive,client) {
+                        withContext(Dispatchers.Default) {a.customerClosing(range.endInclusive,client)}
+                    }
+                    val snapshot=closing
+                    if(snapshot==null) LinearProgressIndicator()
+                    else {
+                        metric("Осталось по сделкам на дату",snapshot.due)
+                        metric("Свободные авансы на дату",snapshot.advances)
+                    }
+                    Text("Включены сделки с даты оформления, даже до отгрузки. Зачёт учитывает даты сделки и поступления по действующим связям. Авансы показаны отдельно.")
+                    HorizontalDivider()
                     Text("Текущие долги вне фильтра дат")
                     Text("Долги и авансы всех контрагентов показаны отдельно. Возмещение от клиента не уменьшает долг перевозчику.")
                     val balances=remember(a) {listOf(

@@ -142,9 +142,11 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         }
     }
     val buyerAdvances by lazy {
+        val applied=sales.data.credits.groupingBy {it.document}.fold(0L) {sum,part->Math.addExact(sum,part.amount)}
         sales.receipts.values.mapNotNull {receipt->
-            val value=sales.advance(receipt.document)
-            if(value==0L) null else Figure(sales.cash.getValue(receipt.document).revision.day,
+            val payment=sales.cash.getValue(receipt.document)
+            val value=Math.subtractExact(payment.amount,applied[receipt.document] ?: 0L)
+            if(value==0L) null else Figure(payment.revision.day,
                 sales.trade.name(receipt.party),value,receipt.document)
         }
     }
@@ -487,4 +489,40 @@ internal fun groupCash(wallets:List<WalletPeriod>,group:String):CashGroups {
         for(key in line.groupByName(group).distinct()) section.getOrPut(key) {mutableListOf()}.add(line.figure)
     }
     return result.mapValues {it.value.toList()}
+}
+
+internal data class CustomerClosing(val due:List<Figure>,val advances:List<Figure>,val hasSources:Boolean)
+
+// The allocation table records amounts but has no posting date of its own.
+// Apply today's links only when both their receipt and deal exist at the cutoff.
+// Earlier receipts for later deals remain advances. Never net across documents.
+internal fun Analytics.customerClosing(end:String,client:String=""):CustomerClosing {
+    val names=sales.trade.data.directory.associate {it.id to it.name}
+    val deals=sales.data.deals.filter {it.day<=end && (client.isBlank() || it.customer==client)}.associateBy {it.id}
+    val receipts=sales.receipts.filter { (id,link)->
+        (client.isBlank() || link.party==client) && sales.cash.getValue(id).revision.day<=end
+    }
+    val paid=mutableMapOf<String,Long>()
+    val applied=mutableMapOf<String,Long>()
+    for(part in sales.data.credits) {
+        val d=deals[part.deal] ?: continue
+        val receipt=receipts[part.document] ?: continue
+        check(receipt.party==d.customer)
+        paid[d.id]=Math.addExact(paid[d.id] ?: 0L,part.amount)
+        applied[part.document]=Math.addExact(applied[part.document] ?: 0L,part.amount)
+    }
+    val due=deals.values.mapNotNull {d->
+        val total=results.getValue(d.id).total
+        val amount=Math.subtractExact(total,paid[d.id] ?: 0L)
+        if(amount==0L) null else Figure(d.day,names.getValue(d.customer)+" · "+d.service.ifBlank {"Продажа"}+
+            " · "+d.id.take(6),amount,d.id,origin=ReportOrigin.SALE)
+    }
+    val advances=receipts.mapNotNull { (id,link)->
+        val receipt=sales.cash.getValue(id)
+        val used=applied[id] ?: 0L
+        val remaining=Math.subtractExact(receipt.amount,used)
+        if(remaining==0L) null else Figure(receipt.revision.day,names.getValue(link.party)+" · получено "+
+            rubles(receipt.amount)+" · зачтено "+rubles(used),remaining,id)
+    }
+    return CustomerClosing(due,advances,deals.isNotEmpty() || receipts.isNotEmpty())
 }

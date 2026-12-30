@@ -58,6 +58,14 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     table("Ожидается",r.expected)
     if(r.earned.isNotEmpty()) table("Расчёт сделок",a.marginEntries(r.earned,last,method))
     if(r.expected.isNotEmpty()) table("Расчёт ожидаемых",a.marginEntries(r.expected,last,method))
+    val closing=a.customerClosing(last,client)
+    if(closing.hasSources) {
+        table("Покупатели на дату",listOf(
+            Figure(last,"Осталось по сделкам на дату",closing.due.sumKnown()),
+            Figure(last,"Свободные авансы на дату",closing.advances.sumKnown())))
+        if(closing.due.isNotEmpty()) table("Долги покупателей на дату",closing.due)
+        if(closing.advances.isNotEmpty()) table("Авансы покупателей на дату",closing.advances)
+    }
     for(group in if(client.isBlank()) listOf("Клиент","Город","Канал") else listOf("Клиент")) {
         val byGroup=a.clientsFor(first..last,client,group,r.revenue)
         val rows=byGroup.flatMap {g->

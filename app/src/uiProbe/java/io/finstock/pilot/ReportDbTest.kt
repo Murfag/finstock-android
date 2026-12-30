@@ -449,4 +449,57 @@ class ReportDbTest {
         check(!changed.orderedDays && changed.inPeriod(days.last()..days.first()).isEmpty())
         checkBoundaries(changed,days)
     }
+
+    @Test fun customerClosingSeparatesFutureAllocationsAndLatePaymentAcrossClients()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val jan="2026-01-10"
+            val feb="2026-02-02"
+            val mar="2026-03-01"
+            val apr="2026-04-25"
+            db.journal().setup(Profile(),legacyWallets[0])
+            val sales=Sales(db)
+            for(id in listOf("A","B")) db.tradeDao().saveParty(Party(id,"Клиент "+id,customer=true))
+            val advance=sales.receipt("A",SettlementInput("",jan,100000L,"card"),emptyMap())
+            val first=Deal("first","A",feb,service="Выезд",compensation=10000L,freight=15000L)
+            val later=Deal("later","A",mar,service="Монтаж")
+            val other=Deal("other","B",feb,service="Настройка")
+            sales.create(first,listOf(Sold(first.id,"work","1","900","услуга")))
+            sales.create(later,listOf(Sold(later.id,"work","1","400","услуга")))
+            sales.create(other,listOf(Sold(other.id,"work","1","75","услуга")))
+            sales.deliver(Handover("visit",first.id,feb),emptyMap())
+            sales.assign(advance,mapOf(first.id to 60000L,later.id to 40000L))
+            sales.receipt("A",SettlementInput("",apr,40000L,"card"),mapOf(first.id to 40000L))
+            val a=db.analytics()
+            check(!a.customerClosing("2026-01-09").hasSources)
+            val pre=a.customerClosing(jan)
+            check(pre.due.isEmpty() && pre.advances.single().value==100000L)
+            val cut=a.customerClosing(feb)
+            check(cut.due.sumKnown()==47500L && cut.advances.sumKnown()==40000L)
+            val only=a.customerClosing(feb,"A")
+            val row=only.due.single()
+            check(row.document==first.id && row.value==40000L && row.origin==ReportOrigin.SALE)
+            check(only.advances.single().document==advance && only.advances.single().value==40000L)
+            check(a.dealDetail(first.id,feb,methods.first()).result.due==row.value)
+            check(a.customerClosing(feb,"B").advances.isEmpty())
+            check(a.customerClosing(mar,"A").advances.isEmpty())
+            check(a.customerClosing(mar,"A").due.single().value==40000L)
+            check(a.customerClosing(apr,"A").due.isEmpty() && a.buyerAdvances.isEmpty())
+            check(a.customerClosing(apr).due.single().document==other.id)
+            check(a.report(feb,feb,methods.first()).earned.isEmpty())
+            check(a.report(apr,apr,methods.first()).earned.single().value==85000L)
+            // The start date cannot erase an older balance. A filtered report
+            // must not leak another customer's amounts or the later payment.
+            val end="2026-02-28"
+            val sheet=statementRows(a,end,end,methods.first(),"A")
+            check(sheet.table("Покупатели на дату").rows.map {it[2]}==listOf("400.00","400.00"))
+            val debt=sheet.table("Долги покупателей на дату").rows.single()
+            val unused=sheet.table("Авансы покупателей на дату").rows.single()
+            check(debt[0]==feb && debt[2]=="400.00" && debt[3]==first.id)
+            check(unused[0]==jan && unused[2]=="400.00" && unused[3]==advance)
+            val closed=statementRows(a,apr,apr,methods.first(),"A")
+            check(closed.table("Покупатели на дату").rows.map {it[2]}==listOf("0.00","0.00"))
+            check(closed.sheets.none {it.name=="Долги покупателей на дату" || it.name=="Авансы покупателей на дату"})
+            check(Exchange.write(sheet,report=true).size>500)
+        }
+    }
 }

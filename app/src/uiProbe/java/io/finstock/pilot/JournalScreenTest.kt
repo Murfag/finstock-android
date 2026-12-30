@@ -869,4 +869,51 @@ class JournalScreenTest {
         find("Настройки")
         ui.waitForIdle()
     }
+
+    @Test fun closingCustomerDebtOpensOnlyReceiptsThroughTheSelectedDay() {
+        val db=(ui.activity.application as PilotApplication).db
+        val first="2024-01-10"
+        val end="2024-01-31"
+        val next="2024-02-04"
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("person","Покупатель",customer=true))
+            val sales=Sales(db)
+            val deal=Deal("visit","person",first,service="Консультация")
+            sales.create(deal,listOf(Sold(deal.id,"service","1","900","услуга")))
+            sales.deliver(Handover("completed",deal.id,first),emptyMap())
+            sales.receipt("person",SettlementInput("",first,20000L,"card"),mapOf(deal.id to 20000L))
+            sales.receipt("person",SettlementInput("",next,70000L,"card"),mapOf(deal.id to 70000L))
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Долги")
+        find("Осталось по сделкам на дату · 0,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement(dateLabel(end))
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(end))
+        tap("Рассчитать")
+        tap("Осталось по сделкам на дату · 700,00 ₽")
+        tap(dateLabel(first)+" · Покупатель · Консультация · visit · 700,00 ₽")
+        find("Зачтено · 200,00 ₽ · остаток · 700,00 ₽")
+        find("На "+dateLabel(end))
+        ui.onNodeWithText(dateLabel(next),substring=true).assertDoesNotExist()
+        tap("Назад")
+        find("Расшифровка · 700,00 ₽")
+        tap("Назад")
+        find("Покупатели на "+dateLabel(end))
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(next))
+        tap("Рассчитать")
+        find("Покупатели на "+dateLabel(next))
+        find("Осталось по сделкам на дату · 0,00 ₽")
+        tap("Назад")
+        find("Настройки")
+        ui.waitForIdle()
+    }
 }
