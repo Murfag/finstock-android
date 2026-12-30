@@ -65,3 +65,17 @@ if (providers.gradleProperty("uiProbe").isPresent()) {
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 android.sourceSets.androidTest.java.srcDir("src/scenarios/java")
+
+// Standalone device comparison. Only the instrumentation APK gets this AAR.
+if (providers.gradleProperty('chartProbe').isPresent()) {
+    def trial = file(providers.gradleProperty('chartProbe').get())
+    def digest = java.security.MessageDigest.getInstance('SHA-256').digest(trial.bytes).encodeHex().toString()
+    if (digest != '2359f6d147b465f3c3bd0c94308bb3be5a873558c0d8193cdcd860a9c0db353b') {
+        throw new GradleException('Unexpected Vico trial binary')
+    }
+    android.defaultConfig.testInstrumentationRunner 'io.finstock.pilot.ChartInstrumentation'
+    android.sourceSets.androidTest.java.srcDir("src/chartProbe/java")
+    dependencies {
+        androidTestImplementation files(trial)
+    }
+}

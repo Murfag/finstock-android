@@ -52,6 +52,7 @@ for i in {1..120}; do
         python3 tools/transfer-device.py
         if [[ "$api" == 34 ]]; then bash docs/M07/trial/run.sh device; fi
         if [[ "$api" == 36 ]]; then
+            bash tools/chart-check.sh
             ./gradlew --no-daemon -PexcelProbe :app:testDebugUnitTest :app:assembleDebug
             tools/android-smoke.sh excel
             tools/legacy-smoke.sh
