@@ -100,8 +100,23 @@ def finance(nodes):
                         nodes = ui.action(nodes, "OK", "empty-mmb")
                         time.sleep(4)
                         nodes = ui.snapshot("after-empty-mmb")
-                        if ui.find(nodes, "Create account|Add Account"):
-                            select(nodes, "Create account|Add Account", "new-account")
+                        new = ui.find(nodes, "Create new account|Create account|Add Account")
+                        if new:
+                            nodes = ui.tap(new, "new-account")
+                            name = next((n for n in nodes if n["id"] == "editTextAccountName"), None)
+                            if name:
+                                ui.fill(name, "Pilot")
+                                nodes = ui.snapshot("account-preview")
+                                if ui.find(nodes, "Pilot") and ui.find(nodes, "Save"):
+                                    nodes = ui.action(nodes, "Save", "first-account")
+                                    time.sleep(3)
+                                    nodes = ui.snapshot("account-ready")
+                                    if ui.find(nodes, "Pilot"):
+                                        nodes = ui.action(nodes, "Pilot", "first-account-ledger")
+                                        add = ui.find(nodes, "Add transaction|New transaction|Add")
+                                        if add:
+                                            ui.tap(add, "first-transaction")
+                            return
                 break
         button = ui.find(nodes, "Skip|Get started|Start fresh|Start from scratch|Next|Continue|"
                                "Create new database|New database|Create a new database|Done|Finish|"
