@@ -21,6 +21,17 @@ def snapshot(label):
         raw = subprocess.check_output(['adb', 'exec-out', 'uiautomator', 'dump', '/dev/tty'], timeout=35).decode()
         if '</hierarchy>' in raw:
             root = ET.fromstring(raw[raw.index('<hierarchy'):raw.index('</hierarchy>') + 12])
+            denial = next((e for e in root.iter('node') if e.get('package') in
+                       {'com.android.permissioncontroller','com.google.android.permissioncontroller'}
+                       and e.get('resource-id','').endswith(':id/permission_deny_button')), None)
+            if denial is not None:
+                title = next((e.get('text') for e in root.iter('node') if
+                              e.get('resource-id','').endswith(':id/permission_message')), '')
+                print('Declining system permission', title[:110], flush=True)
+                x,y,u,v = map(int,re.findall(r'-?\d+',denial.get('bounds')))
+                shell('input','tap',(x+u)//2,(y+v)//2)
+                time.sleep(1)
+                continue
             nodes = []
             for n in root.iter('node'):
                 a = n.attrib
@@ -134,12 +145,17 @@ def wallet(nodes, name='Pilot', amount='10000'):
         fill(fields[0],name)
         if len(fields)>1:
             fill(fields[1],amount)
+        if name=='Pilot':
+            nodes = action(nodes,'Выбрать по умолчанию','default')
+        elif name=='Cash':
+            nodes = action(nodes, 'Российский рубль','currencies')
+            nodes = action(nodes,'Доллар США.*','choose-usd')
         nodes = snapshot('wallet-values')
         nodes = action(nodes, 'Сохранить|Добавить|Готово', 'wallet-submit')
     return nodes
 
 
-def record(nodes,title,amount,category):
+def record(nodes,title,amount,category,empty=False):
     if not home(nodes):
         nodes = restart()
     nodes = action(nodes,title,'new-'+title,True)
@@ -147,7 +163,7 @@ def record(nodes,title,amount,category):
     nodes = snapshot('ready-'+title)
     if not find(nodes,'Создание расхода|Создание дохода'):
         return nodes
-    if title=='Расходы':
+    if empty:
         nodes = action(nodes,'Сохранить','empty')
         nodes = action(nodes,'ОК|OK|Понятно','dismiss')
         keyboard()
@@ -156,27 +172,64 @@ def record(nodes,title,amount,category):
         nodes = action(nodes,'Кошелек','select-account')
         nodes = action(nodes,'Pilot.*','pick-account')
     fields = [n for n in nodes if n['widget']=='EditText']
-    if len(fields)<2:
+    amount_field = next((n for n in fields if 640<n['point'][1]<910),None)
+    if not amount_field:
         return nodes
-    fill(fields[1],amount)
+    fill(amount_field,amount)
     nodes = snapshot('sum')
-    nodes = action(nodes,'Категория','select-category')
-    nodes = action(nodes,category,'choose-category')
+    if find(nodes,'Категория'):
+        nodes = action(nodes,'Категория','select-category')
+        nodes = action(nodes,category,'choose-category')
     return action(nodes, 'Сохранить', 'save-'+title)
+
+
+def exchange(nodes):
+    wallet(nodes)
+    wallet(restart(),'Cash','0')
+    nodes = action(restart(),'Перевод','new-transfer',True)
+    keyboard()
+    nodes = snapshot('transfer-ready')
+    if not find(nodes,'Создание перевода'):
+        return
+    for side, wallet_name in enumerate(['Pilot','Cash']):
+        account = next((p for p in nodes if p['label'] in ['Кошелек','Pilot','Cash'] and
+                        (p['point'][0]>540)==bool(side) and 490<p['point'][1]<720),None)
+        if account and account['label']!=wallet_name:
+            nodes = tap(account,'select-'+wallet_name)
+            nodes = action(nodes,wallet_name+'.*','pick-'+wallet_name)
+    nodes = snapshot('transfer-selected')
+    fields = [n for n in nodes if n['widget']=='EditText' and 650<n['point'][1]<890]
+    if len(fields)==2 and find(nodes,'Cash.*') and find(nodes,'Pilot.*'):
+        fill(fields[0],'8300')
+        nodes = snapshot('transfer-from')
+        fill(fields[1],'100')
+        nodes = snapshot('transfer-to')
+        nodes = action(nodes,'Сохранить','transfer-submit')
+    else:
+        action(nodes,'Сохранить','empty-transfer')
+    action(restart(),'Кошельки','balance-after-transfer')
+    action(restart(),'Денежные перемещения','journal')
 
 
 def forms(nodes):
     wallet(nodes)
-    nodes = record(restart(),'Расходы','125.50','Другое')
-    nodes = record(nodes,'Доходы','800','Зарплата|Другое|Подарки')
-    nodes = action(restart(),'Перевод','new-transfer',True)
-    keyboard()
-    nodes = snapshot('transfer-ready')
-    nodes = action(nodes,'Сохранить','empty-transfer')
-    action(restart(),'Денежные перемещения','journal')
+    nodes = record(restart(),'Расходы','125.50','Другое',True)
+    nodes = record(nodes,'Доходы','800','Зарплата')
+    action(restart(),'Кошельки','after-restart')
+    nodes = action(restart(),'Денежные перемещения','journal')
+    nodes = action(nodes,'Расход','detail-expense')
+    nodes = action(nodes,'Изменить|Редактировать','edit-expense')
+    nodes = action(restart(),'Расходы','history-expense')
+    nodes = action(nodes,'Расход','one-expense')
+    nodes = action(restart(),'Доходы','history-income')
+    nodes = action(nodes,'Доход','one-income')
 
 
 def reports(nodes):
+    wallet(nodes)
+    nodes = record(restart(),'Расходы','125.50','Другое')
+    nodes = record(nodes,'Доходы','800','Зарплата')
+    nodes = restart()
     nodes = action(nodes,'Отчеты|Отчёты','list')
     names = [n['label'] for n in nodes if n['tap'] and n['label']]
     assert len(names)==11, names
@@ -184,30 +237,51 @@ def reports(nodes):
         if not find(nodes, 'Настраиваемый отчет'):
             nodes = action(restart(), 'Отчеты|Отчёты', 'list-retry')
         nodes = action(nodes, re.escape(name), 'report-'+str(i))
-        if i==0:
-            updated = action(nodes, 'Фильтр|Настройки|Дополнительные фильтры:?', 'filter')
-            if updated is not nodes:
+        if i in (0,3,7,9,10):
+            button = next((p for p in nodes if p['id']=='btn_filter'),None)
+            if button:
+                tap(button,'filter-'+str(i))
                 nodes = back('return-filter')
+        if i in (1,2,5,6):
+            row = find(nodes,'Зарплата|Другое')
+            if row:
+                tap(row,'details-'+str(i))
+                nodes = back('close-detail')
+            button = next((p for p in nodes if p['tap'] and p['point']==[857,213]),None)
+            if button:
+                tap(button,'category-tools-'+str(i))
+                nodes = back('return-tools')
+        if i in (7,8,9):
+            nodes = action(nodes,'Месяц','month-'+str(i))
+            prev = next((p for p in nodes if p['id']=='btn_prev_by_period2'),None)
+            if prev:
+                nodes = tap(prev,'previous-'+str(i))
         nodes = back('return-'+str(i))
 
 
 def settings(nodes):
-    shell('input','swipe',550,1500,550,200,380)
-    nodes = snapshot('menu-end')
-    for title in ['Настройки','Валюты','Категории','Бюджеты','Управление долгами','Денежные перемещения',
-                  'Планирование','Шаблоны','Ближайшие операции','Расходы','Доходы','Перевод']:
-        if not find(nodes, title):
-            nodes = restart()
-        if not find(nodes,title):
-            continue
-        nodes = action(nodes, title, 'open-'+title)
-        if title=='Настройки':
-            shell('input','swipe',550,1650,550,300,380)
-            nodes = snapshot('settings-end')
-            nodes = action(nodes,'Экспорт.*[Ии]мпорт','exchange')
-        if title in ['Бюджеты','Управление долгами','Планирование','Шаблоны','Категории']:
-            nodes = action(nodes, 'Добавить.*|Создать.*','form-'+title)
-        nodes = back('back-'+title)
+    exchange(nodes)
+    nodes = restart()
+    for title in ['Валюты','Настройки']:
+        shell('input','swipe',550,1500,550,200,380)
+        nodes = action(snapshot('menu-end'),title,'open-'+title)
+        if title=='Валюты':
+            nodes = back('return-currency')
+    for item in ['Внешний вид','Компоненты главного меню','Язык','Настройки пользователя',
+                 'Установить пароль','Напоминание','Экспорт & Импорт']:
+        if not find(nodes,'Настройки пользователя'):
+            break
+        nodes = action(nodes,item,'settings-'+item)
+        keyboard()
+        nodes = back('close-'+item)
+    for title in ['Бюджеты','Управление долгами','Категории','Планирование','Шаблоны']:
+        nodes = action(restart(),title,'open-'+title)
+        if find(nodes,title) and not home(nodes):
+            add = next((p for p in nodes if p['tap'] and p['point']==[838,2158]),None)
+            if add:
+                nodes = tap(add,'plus-'+title)
+                keyboard()
+                snapshot('form-'+title)
 
 
 if __name__ == '__main__':
