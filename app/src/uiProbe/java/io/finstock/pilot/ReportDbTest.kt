@@ -13,6 +13,35 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class ReportDbTest {
+    @Test fun movementsKeepBothCurrenciesAndChargeOnlyTheFee()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val j=db.journal()
+            val first="2026-03-01"
+            val day="2026-03-02"
+            j.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            j.addWallet(Wallet("eur","Евро","EUR",0,first))
+            j.commit(Draft(kind=2,wallet="card",target="cash",amount="8300",received="100",day=first))
+            val d=Draft(kind=2,wallet="cash",target="eur",amount="50",received="40",fee="1",business=true,day=day)
+            j.commit(d)
+            val a=db.analytics()
+            val cash=a.book.cashLines(day..day)
+            check(cash.map {it.kind}==listOf(2,3,0))
+            check(cash.map {it.groupByName("Кошелёк").single()}==listOf("Наличные","Евро","Наличные"))
+            check(cash.map {it.signed().value}==listOf(-415000L,415000L,-8300L))
+            val out=statementRows(a,day,day,methods.first()).table("Движения").rows
+            check(out.map {it[2]}==listOf("-4150.00","4150.00","-83.00"))
+            check(out.all {it[3]==d.document} && out[0][1]!!.contains("50,00 USD") && out[1][1]!!.contains("40,00 EUR"))
+            check(a.report(first,day,methods.first()).net == -8300L)
+            check(j.commit(a.book.live.single {it.revision.document==d.document}.edit(),cancel=true))
+            check(j.ledger().cashLines(day..day).isEmpty())
+            j.addWallet(Wallet("unpriced","Без оценки","USD",10000,first))
+            j.commit(Draft(kind=2,wallet="unpriced",target="card",amount="10",received="850",fee="1",day=day))
+            val sale=statementRows(db.analytics(),day,day,methods.first()).table("Движения").rows
+            check(sale.map {it[2]}==listOf("Нет полной оценки","850.00","Нет полной оценки"))
+        } finally {db.close()}
+    }
+
     @Test fun allTimeInPeriodIncludesTravelOnlyOnceAndSeparatesUnpaidWork()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {

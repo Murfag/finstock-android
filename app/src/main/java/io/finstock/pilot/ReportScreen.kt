@@ -183,20 +183,12 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 }
                 "Деньги"-> {
                     Choice("Группировка",group,listOf("Категория","Кошелёк","Месяц","День","Метка"),{it}) {group=it}
-                    val lines=a.book.live.filter {it.revision.day in range}
-                    val wallets=a.book.wallets.associateBy {it.id}
-                    for(kind in 0..2) {
-                        Text(listOf("Расходы","Поступления","Свои переводы")[kind],style=MaterialTheme.typography.titleMedium)
-                        val mapped=lines.filter {it.revision.kind==kind}.flatMap {p->
-                            val v=p.revision
-                            val names=when(group) {
-                                "Метка"->splitTags(v.tags).ifEmpty {listOf("Без меток")}
-                                "День"->listOf(v.day)
-                                "Месяц"->listOf(v.day.take(7))
-                                "Кошелёк"->listOf(wallets.getValue(p.wallet).name)
-                                else->listOf(v.label)
-                            }
-                            names.map {it to Figure(v.day,v.label+" · "+v.title,a.book.valuation.costs[v.document]?.rub,v.document)}
+                    val lines=remember(a,range) {a.book.cashLines(range)}
+                    val sections=listOf("Расходы","Поступления","Свои переводы · отправлено","Свои переводы · получено")
+                    for((kind,section) in sections.withIndex()) {
+                        Text(section,style=MaterialTheme.typography.titleMedium)
+                        val mapped=lines.filter {it.kind==kind}.flatMap {p->
+                            p.groupByName(group).map {it to p.figure}
                         }
                         for((k,g) in mapped.groupBy {it.first}) metric(k,g.map {it.second})
                     }

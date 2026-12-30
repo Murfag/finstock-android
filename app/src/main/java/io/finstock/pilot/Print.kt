@@ -44,11 +44,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         table("Расходы ИП",r.common)
         table("Налоги",r.taxes)
         table("Остатки",r.inventory)
-        table("Движения",a.book.live.filter {it.revision.day in first..last}.map {
-            val label=if(it.revision.kind==2) "Свой перевод" else it.revision.label
-            val v=a.book.valuation.costs.getValue(it.revision.document).rub
-            Figure(it.revision.day,label+" · "+it.revision.title,if(it.amount<0) v?.let {n-> -n} else v,it.revision.document)
-        })
+        table("Движения",a.book.cashLines(first..last).map {it.signed()})
         val values=a.sales.replay(method,last,a.usage).movements
         table("Выпуск",a.sales.stock.moves.filter {it.day in first..last && it.reason=="Выпуск"}.map {m->
             val v=a.sales.trade.item(a.sales.items.getValue(m.item).variant)

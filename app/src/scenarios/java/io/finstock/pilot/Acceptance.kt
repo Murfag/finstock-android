@@ -14,6 +14,8 @@ suspend fun acceptance(context:Context,device:Boolean) {
         check(a.book.balances==mapOf("business" to 4950000L,"personal" to 1150000L))
         check(a.book.balances.values.sum()-6000000L==100000L)
         check(a.sales.stock.active().single().remainingCost==200000L)
+        val movementRows=statementRows(a,first,last,methods.first()).table("Движения").rows
+        check(movementRows.sumOf {requireNotNull(it[2]).toBigDecimal().movePointRight(2).longValueExact()}==100000L)
         val dao=db.stockDao()
         val rolls=dao.items().filter {it.variant=="v"}
         val bags=dao.items().filter {it.variant!="v"}
@@ -140,7 +142,9 @@ suspend fun <T> PilotDb.withDatabase(block:suspend (PilotDb)->T):T {
 // Only this generated test report may leave the hosted CI sandbox for visual review.
 private fun verifyPrintedReport(context:Context,report:Snapshot) {
     val extra=TableData("Проверка переноса",report.table("Итоги").columns,
-        listOf(listOf(report.day,"Расход 5,73 кг · ".repeat(310)+"КОНЕЦ","125.50","Пример")))
+        listOf(listOf(report.day,"Проверка суммы","-92233720368547758.08","Пример"),
+            listOf(report.day,"Без оценки","Нет полной оценки","Пример"),
+            listOf(report.day,"Расход 5,73 кг · ".repeat(310)+"КОНЕЦ","125.50","Пример")))
     val file=java.io.File.createTempFile("statement-",".pdf",context.cacheDir)
     try {
         file.writeBytes(printReport(report.copy(sheets=report.sheets+extra)))
@@ -155,14 +159,17 @@ private fun verifyPrintedReport(context:Context,report:Snapshot) {
                     check(page.width==595 && page.height==842)
                     bitmap.eraseColor(android.graphics.Color.WHITE)
                     page.render(bitmap,null,null,android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    fun ink(first:Int,last:Int):Boolean {
+                    fun ink(first:Int,last:Int,left:Int=0,right:Int=row.lastIndex):Boolean {
                         for(y in first..last) {
                             bitmap.getPixels(row,0,row.size,0,y,row.size,1)
-                            if(row.any {android.graphics.Color.red(it)<160}) return true
+                            if((left..right).any {android.graphics.Color.red(row[it])<160}) return true
                         }
                         return false
                     }
                     check(ink(25,41) && ink(45,82) && !ink(818,840)) {"PDF margins or headings on page "+i}
+                    check(!ink(20,817,0,20) && !ink(20,817,575,594)) {"PDF side margins on page "+i}
+                    check(!ink(86,815,93,105) && !ink(86,815,435,442)) {"PDF columns overlap on page "+i}
+                    if(i==report.sheets.size) check(ink(86,105,450,560))
                     if(i==0 || i>=report.sheets.size) check(ink(86,815))
                     if(android.os.Build.VERSION.SDK_INT>=35) page.textContents.forEach {text.append(it.text)}
                 }

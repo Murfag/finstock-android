@@ -317,3 +317,40 @@ data class CostComparison(val actual:PeriodResult,val chosen:PeriodResult) {
 }
 fun Analytics.comparison(first:String,last:String,method:String,client:String="",selected:PeriodResult=report(first,last,method,client))=
     CostComparison(if(method==methods.first()) selected else report(first,last,methods.first(),client),selected)
+
+// A transfer is one document with two independent cash movements. Fees are
+// expenses, including when a second card is used to pay the first one.
+internal data class CashLine(val kind:Int,val wallet:Wallet,val category:String,val tags:String,val figure:Figure) {
+    fun groupByName(by:String):List<String> = when(by) {
+        "Метка"->splitTags(tags).ifEmpty {listOf("Без меток")}
+        "День"->listOf(figure.day)
+        "Месяц"->listOf(figure.day.take(7))
+        "Кошелёк"->listOf(wallet.name)
+        else->listOf(category)
+    }
+    fun signed()=if(kind==0 || kind==2) figure.copy(value=figure.value?.let {Math.negateExact(it)}) else figure
+}
+
+internal fun Ledger.cashLines(range:ClosedRange<String>):List<CashLine> {
+    val accounts=wallets.associateBy {it.id}
+    return buildList {
+        for(p in live) {
+            val r=p.revision
+            if(r.day !in range) continue
+            val cost=valuation.costs.getValue(r.document)
+            val source=accounts.getValue(p.wallet)
+            fun leg(kind:Int,w:Wallet,label:String,amount:Long,rub:Long?,peer:String="") {
+                val description=listOf(label,r.title,w.name,display(amount)+" "+w.currency,peer)
+                    .filter {it.isNotBlank()}.joinToString(" · ")
+                add(CashLine(kind,w,label,r.tags,Figure(r.day,description,rub,r.document)))
+            }
+            if(r.kind==2) {
+                val other=accounts.getValue(requireNotNull(p.target))
+                val received=requireNotNull(p.received)
+                leg(2,source,"Перевод со счёта",-p.amount,cost.rub,"на "+other.name)
+                leg(3,other,"Зачисление перевода",received,if(other.currency=="RUB") received else cost.rub,"из "+source.name)
+            } else leg(r.kind,source,r.label,kotlin.math.abs(p.amount),cost.rub)
+            if(p.fee>0) leg(0,source,"Комиссия",p.fee,cost.fee)
+        }
+    }
+}
