@@ -16,8 +16,9 @@ internal fun Trading.assigned(id:String,role:String):Long =
     shares.filter {it.bill==id && it.role==role}.fold(0L) {a,p->Math.addExact(a,p.amount)}
 
 internal fun TradeState.remaining(doc:String):Long {
-    require(data.links.single {it.document==doc}.role==SUPPLIER_CASH)
-    val amount=Math.negateExact(book.live.single {it.revision.document==doc}.amount)
+    val link=data.links.single {it.document==doc}
+    require(link.role==SUPPLIER_CASH)
+    val amount=link.creditRub(book.live.single {it.revision.document==doc})
     return data.shares.filter {it.document==doc}.fold(amount) {a,p->Math.subtractExact(a,p.amount)}
 }
 
@@ -41,21 +42,22 @@ internal fun TradeState.checkSupplierShares() {
 internal suspend fun PilotDb.supplierAdvance(party:String,p:SettlementInput):String=withTransaction {
     val s=tradingState()
     val j=journal()
-    require(p.amount>0 && s.accounts.any {it.id==p.wallet} && LocalDate.parse(p.day).toString()==p.day)
+    val debit=p.debit(s.book.wallets.single {it.id==p.wallet && !it.archived})
+    require(LocalDate.parse(p.day).toString()==p.day)
     val supplier=s.suppliers.single {it.id==party}
     val doc=if(p.existing!=null) {
         val prior=s.book.live.single {it.revision.document==p.existing}
-        require(prior.wallet==p.wallet && prior.amount== -p.amount && prior.revision.day==p.day &&
+        require(prior.wallet==p.wallet && prior.amount== -debit && prior.revision.day==p.day &&
             prior.revision.business && prior.revision.kind==0 && !j.isTax(p.existing) &&
             j.links(p.existing).isEmpty() && s.book.settlements.none {it.document==p.existing})
         p.existing
     } else {
-        val row=Draft(kind=0,wallet=p.wallet,amount=display(p.amount),day=p.day,business=true,
+        val row=Draft(kind=0,wallet=p.wallet,amount=display(debit),day=p.day,business=true,
             label=SUPPLIER_CASH,title=supplier.name,note="Платёж до распределения")
         check(j.commit(row,source="Закупка"))
         row.document
     }
-    tradeDao().attach(TradeLink(doc,doc,party,SUPPLIER_CASH))
+    tradeDao().attach(TradeLink(doc,doc,party,SUPPLIER_CASH,p.settledRub()))
     doc
 }
 

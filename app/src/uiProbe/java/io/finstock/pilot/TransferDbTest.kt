@@ -227,7 +227,7 @@ class TransferDbTest {
         }
     }
 
-    @Test fun migrateEncryptedVersions12To14()=runBlocking {
+    @Test fun migrateEncryptedVersions12To15()=runBlocking {
         fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         val snapshot=fresh().withDatabase { db->
             val j=db.journal()
@@ -236,8 +236,12 @@ class TransferDbTest {
             db.tradeDao().saveParty(Party("client","Проверка",note="Длинная запись ".repeat(120)))
             db.exportAll()
         }
-        for(version in listOf(12,13,14)) {
-        val workbook=Exchange.write(snapshot.copy(sheets=snapshot.sheets.filterNot {it.name in listOf("TaxScope","TaxBinding") || (version<=13 && it.name=="SupplierShare") || (version==12 && it.name=="SourceRow")}))
+        for(version in listOf(12,13,14,15)) {
+        val prior=snapshot.sheets.filterNot {
+            (version<15 && it.name in listOf("TaxScope","TaxBinding")) ||
+                (version<=13 && it.name=="SupplierShare") || (version==12 && it.name=="SourceRow")
+        }.map {t->if(t.name=="TradeLink") t.copy(columns=t.columns.dropLast(1),rows=t.rows.map {it.dropLast(1)}) else t}
+        val workbook=Exchange.write(snapshot.copy(sheets=prior))
         val old=java.io.ByteArrayOutputStream()
         java.util.zip.ZipOutputStream(old).use {zip->
             java.util.zip.ZipInputStream(workbook.inputStream()).use {source->
@@ -245,7 +249,7 @@ class TransferDbTest {
                     val entry=source.nextEntry ?: break
                     zip.putNextEntry(java.util.zip.ZipEntry(entry.name))
                     if(entry.name=="xl/worksheets/sheet1.xml")
-                        zip.write(source.readBytes().decodeToString().replace("FinStock-15.1","FinStock-$version.1").toByteArray())
+                        zip.write(source.readBytes().decodeToString().replace("FinStock-16.1","FinStock-$version.1").toByteArray())
                     else source.copyTo(zip)
                     zip.closeEntry()
                 }

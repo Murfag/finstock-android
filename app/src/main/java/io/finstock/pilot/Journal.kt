@@ -452,8 +452,8 @@ val legacyWallets = listOf(Wallet("card","Карта","RUB",1000000,"0001-01-01"
     Place::class,StockItem::class,StockMove::class,
     Party::class,Purchase::class,PurchaseLine::class,TradeLink::class,Recipe::class,Rule::class,
     Production::class,Target::class,Completion::class,Usage::class,YieldRow::class,WorkLog::class,HourGoal::class,
-    CustomerOrder::class,Ordered::class,Deal::class,Sold::class,Handover::class,Delivered::class,Credit::class,DueNotice::class,TaxBill::class,TaxBasis::class,TaxPayment::class,SourceRow::class,SupplierShare::class,TaxScope::class,TaxBinding::class], version = 15,
-    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class),AutoMigration(from=2,to=3),AutoMigration(from=3,to=4),AutoMigration(from=4,to=5),AutoMigration(from=5,to=6),AutoMigration(from=6,to=7),AutoMigration(from=7,to=8),AutoMigration(from=8,to=9),AutoMigration(from=9,to=10),AutoMigration(from=10,to=11),AutoMigration(from=11,to=12),AutoMigration(from=12,to=13),AutoMigration(from=13,to=14),AutoMigration(from=14,to=15)])
+    CustomerOrder::class,Ordered::class,Deal::class,Sold::class,Handover::class,Delivered::class,Credit::class,DueNotice::class,TaxBill::class,TaxBasis::class,TaxPayment::class,SourceRow::class,SupplierShare::class,TaxScope::class,TaxBinding::class], version = 16,
+    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class),AutoMigration(from=2,to=3),AutoMigration(from=3,to=4),AutoMigration(from=4,to=5),AutoMigration(from=5,to=6),AutoMigration(from=6,to=7),AutoMigration(from=7,to=8),AutoMigration(from=8,to=9),AutoMigration(from=9,to=10),AutoMigration(from=10,to=11),AutoMigration(from=11,to=12),AutoMigration(from=12,to=13),AutoMigration(from=13,to=14),AutoMigration(from=14,to=15),AutoMigration(from=15,to=16)])
 abstract class PilotDb : RoomDatabase() {
     abstract fun journal(): Journal
     abstract fun catalogDao(): CatalogDao

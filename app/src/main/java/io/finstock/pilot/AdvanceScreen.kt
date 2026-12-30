@@ -13,7 +13,7 @@ internal fun SupplierPayments(s:TradeState,create:()->Unit,choose:(String)->Unit
         val p=cash.getValue(link.document)
         HorizontalDivider()
         Text(s.name(link.party)+" · "+dateLabel(p.revision.day)+" · "+link.document.take(8))
-        Text("Перечислено "+rubles(-p.amount)+" · свободно "+rubles(s.remaining(link.document)))
+        Text("Перечислено "+link.describePayment(p,s.book)+" · свободно "+rubles(s.remaining(link.document)))
         TextButton({choose(link.document)}) {Text("Распределить по закупкам")}
     }
 }
@@ -34,7 +34,7 @@ internal fun AllocatePayment(s:TradeState,doc:String,busy:Boolean,
     val link=s.data.links.single {it.document==doc}
     val cash=s.book.live.single {it.revision.document==doc}
     val old=s.data.shares.filter {it.document==doc}
-    val amount=Math.negateExact(cash.amount)
+    val amount=link.creditRub(cash)
     val limits=remember(s,doc) {
         buildMap {
             for(h in s.data.latest.sortedBy {it.day}) {
@@ -58,7 +58,7 @@ internal fun AllocatePayment(s:TradeState,doc:String,busy:Boolean,
     }.getOrNull()
     val left=runCatching {requireNotNull(rows).fold(amount) {n,p->Math.subtractExact(n,p.amount)}}.getOrNull()
     Text(s.name(link.party),style=MaterialTheme.typography.titleLarge)
-    Text(dateLabel(cash.revision.day)+" · "+rubles(amount)+" · "+doc.take(8))
+    Text(dateLabel(cash.revision.day)+" · "+link.describePayment(cash,s.book)+" · "+doc.take(8))
     if(limits.isEmpty()) Text("Нет неоплаченных начислений у этого получателя. Аванс сохранён.")
     val dates=s.data.latest.associate {it.id to dateLabel(it.day)}
     for((k,max) in limits) {

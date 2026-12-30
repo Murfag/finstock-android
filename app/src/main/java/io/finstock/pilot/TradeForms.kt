@@ -7,7 +7,8 @@ import androidx.compose.ui.Modifier
 import java.time.LocalDate
 import java.math.RoundingMode
 
-data class TradeState(val data:Trading,val stock:Stock,val book:Ledger) {
+data class TradeState(val data:Trading,val stock:Stock,val book:Ledger,val taxDocs:Set<String> = emptySet()) {
+    val tender=book.wallets.filterNot {it.archived}.sortedBy {it.currency!="RUB"}
     val accounts=book.wallets.filter { it.currency=="RUB" && !it.archived }
     val suppliers=data.directory.filter { it.supplier }
     val places=stock.places.filterNot { it.archived }
@@ -43,7 +44,7 @@ fun moneyOrZero(value:String)=if(value.isBlank() || value.matches(Regex("0([.,]0
 internal fun TradeState.availablePayments(maximum:Long)=book.live.filter { row->
     row.revision.kind==0 && row.revision.business &&
         accounts.any {it.id==row.wallet} && -row.amount<=maximum &&
-        data.links.none {it.document==row.revision.document} &&
+        row.revision.document !in taxDocs && data.links.none {it.document==row.revision.document} &&
         book.settlements.none {it.document==row.revision.document}
 }
 
@@ -70,7 +71,9 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
     var freight by remember {mutableStateOf("")}
     var note by remember {mutableStateOf("")}
     var order by remember {mutableStateOf(request?.order.orEmpty())}
-    var account by remember {mutableStateOf(state.accounts.firstOrNull())}
+    var account by remember {mutableStateOf(state.tender.firstOrNull())}
+    var debitGoods by remember {mutableStateOf("")}
+    var debitShipping by remember {mutableStateOf("")}
     var goodsPaid by remember {mutableStateOf("")}
     var shippingPaid by remember {mutableStateOf("")}
     var ownTrip by remember {mutableStateOf(false)}
@@ -118,6 +121,7 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
         freight=""
         carrier=null
         shippingPaid=""
+        debitShipping=""
     }
     if(ownTrip) {
         Text("Выберите один полный расход ИП, например оплату топлива. Сумма распределится по массе и уйдёт из общих расходов. Нового списания не будет.")
@@ -143,9 +147,24 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
             ". Доставка останется нераспределённой.")
     }
     account?.let { current->
-        Choice("Оплата сейчас",current,state.accounts,{it.name}) {account=it}
+        Choice("Оплата сейчас",current,state.tender,{it.name+" · "+it.currency}) {
+            if(it.id!=current.id) {debitGoods="";debitShipping=""}
+            account=it
+        }
         Field(goodsPaid,"Поставщику, ₽ · пусто для оплаты позже") {goodsPaid=it}
         if(!ownTrip) Field(shippingPaid,"Перевозчику, ₽") {shippingPaid=it}
+        if(current.currency!="RUB") {
+            val unit=current.currency
+            Text("В рублях укажите зачёт по накладной. С кошелька спишется фактическая сумма в "+unit+".")
+            if(goodsPaid.isNotBlank()) {
+                Field(debitGoods,"Списать за товар, "+unit) {debitGoods=it}
+                supplierRate(goodsPaid,debitGoods,unit)?.let {Text(it)}
+            }
+            if(!ownTrip && shippingPaid.isNotBlank()) {
+                Field(debitShipping,"Списать за доставку, "+unit) {debitShipping=it}
+                supplierRate(shippingPaid,debitShipping,unit)?.let {Text(it)}
+            }
+        }
     }
     if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
     if(quantities.isNotBlank() || price.isNotBlank()) Text("Добавьте незавершённую строку перед сохранением.")
@@ -154,7 +173,11 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
             val date=parseDate(day)
             val payments=listOf("Товар" to goodsPaid,"Доставка" to shippingPaid).mapNotNull { (role,input)->
                 val paid=moneyOrZero(input)
-                if(paid==0L) null else SettlementInput(role,date,paid,requireNotNull(account).id)
+                if(paid==0L) null else {
+                    val payer=requireNotNull(account)
+                    val debit=if(payer.currency=="RUB") null else minor(if(role=="Товар") debitGoods else debitShipping)
+                    SettlementInput(role,date,paid,payer.id,foreign=debit)
+                }
             }
             val due=moneyOrZero(freight)
             require(due==0L || carrier!=null)
@@ -170,24 +193,48 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
 @Composable
 fun PaymentEditor(state:TradeState,role:String,due:Long,save:(SettlementInput)->Unit) {
     if(role==SUPPLIER_CASH) Text("Общий платёж или аванс") else Text(role+" · остаток "+display(due)+" ₽")
-    val valid=state.availablePayments(due)
-    val options=state.accounts
-    if(options.isEmpty()) {Text("Нужен рублёвый кошелёк");return}
+    val options=state.tender
+    if(options.isEmpty()) {Text("Нужен действующий кошелёк");return}
     var day by remember {mutableStateOf(dateLabel(LocalDate.now().toString()))}
     var value by remember {mutableStateOf(if(role==SUPPLIER_CASH) "" else display(due))}
     var account by remember {mutableStateOf(options.first())}
+    var debit by remember {mutableStateOf("")}
     var error by remember {mutableStateOf(false)}
-    Choice("Кошелёк",account,options,{it.name}) {account=it}
+    val fx=account.currency!="RUB"
+    Choice("Кошелёк",account,options,{it.name+" · "+it.currency}) {account=it;debit="";error=false}
     Field(day,"Дата платежа или аванса") {day=it}
-    Field(value,"Сумма, ₽") {value=it}
-    if(error) Text("Проверьте сумму и дату.")
+    Field(value,if(fx) "Зачесть по договорённости, ₽" else "Сумма, ₽") {value=it}
+    if(fx) {
+        Field(debit,"Списать с кошелька, "+account.currency) {debit=it}
+        supplierRate(value,debit,account.currency)?.let {Text(it)}
+        Text("Для старого расхода возьмём дату и сумму из журнала. Укажите рублёвый зачёт выше.")
+    }
+    if(error) Text("Проверьте сумму зачёта, списание и дату.")
     Button({
-        try { save(SettlementInput(role,parseDate(day),minor(value),account.id)) }
-        catch (_:Exception) {error=true}
+        try {
+            val rub=minor(value).also {require(it<=due)}
+            save(SettlementInput(role,parseDate(day),rub,account.id,foreign=if(fx) minor(debit) else null))
+        } catch (_:Exception) {error=true}
     }) {Text("Записать новый расход")}
     Text("Или выбрать существующий расход ИП",style=MaterialTheme.typography.titleMedium)
+    val valid=remember(state,account,due) {
+        if(!fx) state.availablePayments(due).filter {it.wallet==account.id}
+        else state.book.live.filter {row->
+            row.wallet==account.id && row.revision.kind==0 && row.revision.business &&
+                row.revision.document !in state.taxDocs &&
+                state.data.links.none {it.document==row.revision.document} &&
+                state.book.settlements.none {it.document==row.revision.document}
+        }
+    }
     if(valid.isEmpty()) Text("Нет свободных платежей на подходящую сумму")
-    for(row in valid) TextButton({
-        save(SettlementInput(role,row.revision.day,-row.amount,row.wallet,row.revision.document))
-    }) {Text(dateLabel(row.revision.day)+" · "+row.revision.label+" · "+display(-row.amount)+" ₽")}
+    else ReportPage(valid) {row->
+        val amount=Math.negateExact(row.amount)
+        TextButton({
+            try {
+                val rub=if(fx) minor(value).also {require(it<=due)} else amount
+                save(SettlementInput(role,row.revision.day,rub,row.wallet,row.revision.document,if(fx) amount else null))
+            } catch(_:Exception) {error=true}
+        }) {Text(dateLabel(row.revision.day)+" · "+row.revision.label+" · "+display(amount)+" "+account.currency+
+            if(fx) " · "+(supplierRate(value,display(amount),account.currency) ?: "укажите зачёт") else "")}
+    }
 }

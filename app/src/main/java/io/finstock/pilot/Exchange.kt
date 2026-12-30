@@ -26,7 +26,7 @@ object Exchange {
     private const val MAIN="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     private const val REL="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     private const val PACK="http://schemas.openxmlformats.org/package/2006/relationships"
-    private const val FORMAT="FinStock-15.1"
+    private const val FORMAT="FinStock-16.1"
     private fun column(i:Int):String=if(i<26) ('A'+i).toString() else column(i/26-1)+column(i%26)
     private fun safe(s:String):String {
         require(s.length<=32767 && s.none {it<' ' && it !in "\r\n\t"})
@@ -270,7 +270,8 @@ object Exchange {
         val legacy=info.firstOrNull()?.firstOrNull()=="FinStock-12.1"
         val previous=info.firstOrNull()?.firstOrNull()=="FinStock-13.1"
         val fourteen=info.firstOrNull()?.firstOrNull()=="FinStock-14.1"
-        if(!legacy && !previous && !fourteen && info.firstOrNull()?.firstOrNull()!=FORMAT) throw ImportIssue("Нужна полная книга FinStock "+FORMAT)
+        val fifteen=info.firstOrNull()?.firstOrNull()=="FinStock-15.1"
+        if(!legacy && !previous && !fourteen && !fifteen && info.firstOrNull()?.firstOrNull()!=FORMAT) throw ImportIssue("Нужна полная книга FinStock "+FORMAT)
         validateWorkbook(files,listOf("Описание")+info.drop(1).map {requireNotNull(it[1])})
         val day=LocalDate.parse(info.first()[1]).toString()
         var left=MAX_CELLS+4096
@@ -291,7 +292,13 @@ object Exchange {
                 loaded[path]=TableData(name,entries.first().map {requireNotNull(it)},entries.drop(1))
             }
         }
-        val tables=index.keys.map {loaded.getValue(it)}
+        val tables=index.keys.map {key->
+            val t=loaded.getValue(key)
+            if((legacy || previous || fourteen || fifteen) && t.name=="TradeLink") {
+                require(t.columns==listOf("document","bill","party","role"))
+                t.copy(columns=t.columns+"settledRub",rows=t.rows.map {it+listOf<String?>(null)})
+            } else t
+        }
         if(legacy || previous || fourteen) {
             val upgraded=tables.toMutableList()
             if(legacy) {

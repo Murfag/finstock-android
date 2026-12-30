@@ -9,7 +9,7 @@ import java.time.LocalDate
 import kotlinx.coroutines.launch
 
 suspend fun PilotDb.tradingState()=withTransaction {
-    TradeState(tradeDao().trading(),stockDao().snapshot(catalogDao().catalog()),journal().ledger())
+    TradeState(tradeDao().trading(),stockDao().snapshot(catalogDao().catalog()),journal().ledger(),taxDao().payments().map {it.document}.toSet())
 }
 
 @Composable
@@ -162,7 +162,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                         }
                         for(link in data.links.filter { it.bill==bill && it.role==kind }) {
                             val row=s.book.live.firstOrNull {it.revision.document==link.document} ?: continue
-                            Text(dateLabel(row.revision.day)+" · "+s.book.wallets.first { it.id==row.wallet }.name+" · "+display(-row.amount))
+                            Text(dateLabel(row.revision.day)+" · "+link.describePayment(row,s.book))
                             TextButton({write("invoice") {db.tradeDao().detach(link.document)}}) {Text("Отвязать без возврата денег")}
                         }
                     }

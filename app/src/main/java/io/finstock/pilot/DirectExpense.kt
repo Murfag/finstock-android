@@ -38,9 +38,11 @@ fun SalesState.checkTradeLinks(taxDocs:Set<String>) {
         val (id,role)=pair
         val paid=links.fold(0L) {sum,l->
             val row=cash.getValue(l.document)
-            require(l.document !in taxDocs && l.document !in contracts && row.wallet in rub && row.revision.business)
+            require(l.document !in taxDocs && l.document !in contracts && row.revision.business)
+            if(row.wallet in rub) require(l.settledRub==null)
+            else require(role in listOf("Товар","Доставка",SUPPLIER_CASH) && (l.settledRub ?: 0L)>0L)
             require(row.revision.kind==if(role==CLIENT_PAYMENT) 1 else 0)
-            Math.addExact(sum,if(role==CLIENT_PAYMENT) row.amount else Math.negateExact(row.amount))
+            Math.addExact(sum,if(role==CLIENT_PAYMENT) row.amount else l.creditRub(row))
         }
         when(role) {
             SUPPLIER_CASH->require(links.single().document==id && paid>0)

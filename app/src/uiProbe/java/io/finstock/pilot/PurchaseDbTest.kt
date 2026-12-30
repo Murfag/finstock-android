@@ -13,6 +13,51 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class PurchaseDbTest {
+    @Test fun creditInvoiceAndAdvanceInRublesWithActualForeignDebits()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        fresh().withDatabase { db->
+            val day="2026-03-01"
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0],Wallet("usd","Личная","USD",10000L,day,openingRub=830000L))
+            db.tradeDao().saveParty(Party("p","Поставщик"))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Лента","200","шт"),emptyMap())
+            db.stockDao().savePlace(Place("s","Ангар"))
+            val h=Purchase("b",1,"p","p","s",day,8000L)
+            val lines=listOf(PurchasePart("v",listOf("10"),160000L,weightKg="1"))
+            val paid=SettlementInput("Товар",day,80000,"usd",foreign=1000L)
+            val p=Purchases(db)
+            check(runCatching {p.receive(h,lines,listOf(paid.copy(foreign=null)))}.isFailure)
+            check(db.stockDao().items().isEmpty())
+            p.receive(h,lines,listOf(paid))
+            check(db.analytics().supplierDues.sumKnown()==88000L)
+            check(j.ledger().balances.getValue("usd")==9000L)
+            val trip=Draft(kind=0,wallet="usd",day=day,amount="1",business=true,label="Доставка")
+            j.commit(trip)
+            val link=SettlementInput("Доставка",day,8000L,"usd",trip.document,100L)
+            check(runCatching {p.pay("b",link.copy(foreign=200L))}.isFailure)
+            p.pay("b",link)
+            check(runCatching {p.pay("b",link)}.isFailure)
+            val doc=db.supplierAdvance("p",paid.copy(role=SUPPLIER_CASH,amount=88000,foreign=1100))
+            db.distributeSupplierPayment(doc,emptyList(),listOf(SupplierShare(doc,"b","Товар",80000)))
+            val report=db.analytics()
+            check(report.supplierDues.isEmpty() && report.supplierAdvances.sumKnown()==8000L)
+            check(report.book.live.size==3 && report.book.balances.getValue("usd")==7800L)
+            check(report.book.valuation.state.getValue("usd").rub==647400L)
+            check(report.report(day,day,methods.first()).common.isEmpty())
+            val source=db.exportAll()
+            fresh().withDatabase {dest->
+                dest.replace(dest.inspect(Exchange.read(Exchange.write(source))))
+                check(dest.analytics().supplierDues.isEmpty())
+                check(dest.tradingState().remaining(doc)==8000L)
+                val broken=source.copy(sheets=source.sheets.map {t->if(t.name!="TradeLink") t else
+                    t.copy(rows=t.rows.map {row->row.toMutableList().apply {set(t.columns.indexOf("settledRub"),null)}})})
+                check(runCatching {dest.inspect(broken)}.exceptionOrNull() is ImportIssue)
+                check(dest.exportAll()==source)
+            }
+        }
+    }
+
     @Test fun splitSupplierPaymentBeforeGoodsWithoutDoubleCounting()=runBlocking {
         fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         fresh().withDatabase { db->

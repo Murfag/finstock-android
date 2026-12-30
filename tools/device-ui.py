@@ -72,21 +72,31 @@ def credentials(first):
 def start():
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     adb("shell", "wm", "dismiss-keyguard")
-    for attempt in range(2):
+    for attempt in range(4):
         result = adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
         if "Error:" in result or "Status: timeout" in result:
             raise RuntimeError("Activity did not start")
-        # A freshly booted launcher can steal focus after the first frame.
-        time.sleep(2)
-        focus = [line for line in adb("shell", "dumpsys", "window").splitlines()
-                 if "mCurrentFocus" in line]
-        if any(PACKAGE in line for line in focus):
-            return
-        if PACKAGE in adb("shell", "logcat", "-d", "-b", "crash"):
-            raise RuntimeError("Application crash at launch")
-        if attempt or not any("launcher" in line.lower() for line in focus):
-            return  # Keep the normal PIN assertion and deadline.
-        print("System launcher retained focus. Bringing the same task to the front.")
+        # A launcher may return after the first frame during a cold emulator boot.
+        # Only retry a confirmed launcher. Never dismiss a dialog or retry a crash.
+        time.sleep(2 + attempt)
+        for poll in range(5):
+            focus = [line for line in adb("shell", "dumpsys", "window").splitlines()
+                     if "mCurrentFocus" in line]
+            if PACKAGE in adb("shell", "logcat", "-d", "-b", "crash"):
+                raise RuntimeError("Application crash at launch")
+            if any(PACKAGE in line for line in focus):
+                return
+            if any("launcher" in line.lower() for line in focus):
+                break
+            if any("null" not in line for line in focus):
+                raise RuntimeError("System dialog or unexpected window during startup")
+            time.sleep(1)
+        else:
+            raise RuntimeError("No focused application window")
+        if attempt < 3:
+            print("System launcher retained focus. Bringing the same task to the front.")
+            time.sleep(2 * (attempt + 1))
+    raise RuntimeError("Launcher retained focus after four starts")
 
 
 def reveal(label):

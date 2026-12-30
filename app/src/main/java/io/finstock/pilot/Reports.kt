@@ -158,8 +158,7 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
             val invoice=trade.invoice(h)
             listOf("Товар","Доставка").mapNotNull {k->
                 val total=paid[h.id to k].orEmpty().fold(trade.assigned(h.id,k)) {n,l->
-                    val amount=sales.cash[l.document]?.amount ?: 0L
-                    Math.addExact(n,if(amount<0) Math.negateExact(amount) else amount)
+                    Math.addExact(n,l.creditRub(sales.cash.getValue(l.document)))
                 }
                 val due=Math.subtractExact(invoice.amount(k),total)
                 if(due==0L) null else Figure(h.day,sales.trade.name(if(k=="Товар") h.supplier else h.carrier)+" · "+k,

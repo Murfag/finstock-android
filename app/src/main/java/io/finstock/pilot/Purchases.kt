@@ -24,7 +24,7 @@ data class PurchaseLine(val bill:String,val version:Int,val position:Int,val var
 
 @Entity(foreignKeys=[ForeignKey(Document::class,["id"],["document"]),ForeignKey(Party::class,["id"],["party"])],
     indices=[Index("bill"),Index("party")])
-data class TradeLink(@PrimaryKey val document:String,val bill:String,val party:String,val role:String)
+data class TradeLink(@PrimaryKey val document:String,val bill:String,val party:String,val role:String,val settledRub:Long?=null)
 
 data class Invoice(val header:Purchase,val lines:List<PurchaseLine>) {
     fun amount(role:String)=if(role=="Товар") lines.fold(0L) { total,row->Math.addExact(total,row.total) } else header.freight
@@ -35,8 +35,10 @@ data class Trading(val directory:List<Party>,val purchases:List<Purchase>,val li
     private val details by lazy {lines.groupBy {it.bill to it.version}}
     fun invoice(bill:Purchase)=Invoice(bill,details[bill.id to bill.version].orEmpty())
     fun paid(id:String,role:String,book:Ledger):Long {
-        val selected=links.filter { it.bill==id && it.role==role }.map { it.document }.toSet()
-        return book.live.filter { it.revision.document in selected }.fold(assigned(id,role)) { a,r -> Math.addExact(a,Math.negateExact(r.amount)) }
+        val selected=links.filter { it.bill==id && it.role==role }.associateBy {it.document}
+        return book.live.filter { it.revision.document in selected }.fold(assigned(id,role)) { a,r ->
+            Math.addExact(a,selected.getValue(r.revision.document).creditRub(r))
+        }
     }
 }
 
@@ -61,7 +63,7 @@ abstract class TradeDao {
     @Query("DELETE FROM TradeLink WHERE document=:id") abstract suspend fun detach(id:String)
 }
 
-data class SettlementInput(val role:String,val day:String,val amount:Long,val wallet:String,val existing:String?=null)
+data class SettlementInput(val role:String,val day:String,val amount:Long,val wallet:String,val existing:String?=null,val foreign:Long?=null)
 class Purchases(private val db:PilotDb) {
     private val dao=db.tradeDao()
     private val stock=db.stockDao()
@@ -101,22 +103,23 @@ class Purchases(private val db:PilotDb) {
         }
         val journal=db.journal()
         val book=journal.ledger()
-        val account=book.wallets.first { it.id==input.wallet && it.currency=="RUB" }
+        val account=book.wallets.first { it.id==input.wallet && !it.archived }
+        val debit=input.debit(account)
         require(input.amount>0 && input.amount<=invoice.amount(input.role)-data.paid(bill,input.role,book))
         LocalDate.parse(input.day)
         val document=if(input.existing==null) {
-            val row=Draft(kind=0,wallet=account.id,amount=display(input.amount),day=input.day,business=true,
+            val row=Draft(kind=0,wallet=account.id,amount=display(debit),day=input.day,business=true,
                 label=if(input.role=="Товар") "Закупка" else "Доставка",note="Закупка "+bill,title=data.directory.first { it.id==party }.name)
             check(journal.commit(row,source="Закупка"))
             row.document
         } else {
             val row=book.live.first { it.revision.document==input.existing }
             require(!journal.isTax(input.existing) && row.wallet==input.wallet && row.revision.day==input.day && row.revision.kind==0 &&
-                row.revision.business && -row.amount==input.amount && journal.links(input.existing).isEmpty())
+                row.revision.business && -row.amount==debit && journal.links(input.existing).isEmpty())
             require(book.settlements.none { it.document==input.existing })
             row.revision.document
         }
-        dao.attach(TradeLink(document,bill,party,input.role))
+        dao.attach(TradeLink(document,bill,party,input.role,input.settledRub()))
     }
 
     suspend fun revise(bill:String,expectedVersion:Int,prices:List<Long>,weights:List<String>,freight:Long,

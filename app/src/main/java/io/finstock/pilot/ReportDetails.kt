@@ -73,7 +73,7 @@ fun PurchaseDetails(a:Analytics,row:Figure) {
         val p=a.sales.cash.getValue(part.document)
         Text(dateLabel(p.revision.day)+" · зачтено из аванса "+part.document.take(8)+" · "+rubles(part.amount))
     }
-    ReportPage(payments) {p->Text(dateLabel(p.revision.day)+" · "+t.book.wallets.first {it.id==p.wallet}.name+" · "+rubles(p.amount))}
+    ReportPage(payments) {p->Text(dateLabel(p.revision.day)+" · "+t.data.links.single {it.document==p.revision.document}.describePayment(p,t.book))}
 }
 
 @Composable
