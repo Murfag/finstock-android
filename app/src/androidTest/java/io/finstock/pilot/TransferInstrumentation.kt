@@ -74,6 +74,21 @@ class TransferInstrumentation : Instrumentation() {
                         journal.contribute("entry",goal.id,"",0,fx.document)
                         val saved=journal.ledger()
                         check(saved.plans.progress(goal,saved).single().second==10000L && saved.live.size==4)
+                        val full=isolated.exportAll()
+                        val workbook=Exchange.write(full)
+                        check(Exchange.read(workbook)==full)
+                        val key=JournalBackup.recoveryCode()
+                        val copy=FullBackup.seal(full,key)
+                        val clean=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
+                        try {
+                            val preview=clean.inspect(FullBackup.open(copy,key))
+                            check(clean.journal().profile()==null)
+                            clean.replace(preview)
+                            check(clean.exportAll().sheets==full.sheets)
+                            val export=statementRows(clean.analytics(),fx.day,fx.day,methods.first())
+                            check(printReport(export).take(4).toByteArray().decodeToString()=="%PDF")
+                            check(Exchange.write(export,true).size>500)
+                        } finally {clean.close()}
                     } finally { isolated.close() }
                 }
                 if (dao.profile()==null) dao.setup(Profile(),legacyWallets.first(),legacyWallets.last())

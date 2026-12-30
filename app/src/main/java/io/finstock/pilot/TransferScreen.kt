@@ -1,0 +1,148 @@
+package io.finstock.pilot
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import kotlinx.coroutines.*
+import java.time.LocalDate
+
+@Composable
+fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
+    val context=LocalContext.current
+    val resolver=context.contentResolver
+    val scope=journalScope()
+    val db=app.db
+    var operation by remember {mutableStateOf("")}
+    var file by remember {mutableStateOf<Uri?>(null)}
+    var status by remember {mutableStateOf("")}
+    var busy by remember {mutableStateOf(false)}
+    var key by remember {mutableStateOf("")}
+    var typed by remember {mutableStateOf("")}
+    var saved by remember {mutableStateOf(false)}
+    var preview by remember {mutableStateOf<TransferPreview?>(null)}
+    var previous by remember {mutableStateOf<Snapshot?>(null)}
+    var consent by remember {mutableStateOf(false)}
+    var replace by remember {mutableStateOf(false)}
+    var from by remember {mutableStateOf(dateLabel(LocalDate.now().withDayOfYear(1).toString()))}
+    var to by remember {mutableStateOf(todayLabel())}
+    var method by remember {mutableStateOf(methods.first())}
+    fun task(block:suspend ()->String) {
+        if(busy) return
+        busy=true
+        status=""
+        scope.launch {
+            try {app.writer.flush();status=block()}
+            catch(e:CancellationException){throw e}
+            catch(e:ImportIssue){status=e.detail}
+            catch(_:java.io.IOException){status="Проверьте доступ к файлу и свободное место"}
+            catch(_:Exception){status="Ошибка проверки. Проверьте формат, размер, период и ключ."}
+            finally {busy=false}
+        }
+    }
+    fun chosen(uri:Uri?) {
+        file=uri
+        if(uri==null) status="Выбор отменён"
+    }
+    val output=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"),::chosen)
+    val excel=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),::chosen)
+    val pdf=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf"),::chosen)
+    val input=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(),::chosen)
+    fun read(uri:Uri)=requireNotNull(resolver.openInputStream(uri)).use {it.bounded()}
+    LaunchedEffect(file,visible) {
+        val uri=file
+        if(!visible || uri==null) return@LaunchedEffect
+        file=null
+        task {
+            when(operation) {
+                "open","restore"->{
+                    val next=withContext(Dispatchers.IO) {
+                        val bytes=read(uri)
+                        if(operation=="restore") FullBackup.open(bytes,typed.trim()) else Exchange.read(bytes)
+                    }
+                    val test=db.inspect(next)
+                    preview=test
+                    typed=""
+                    replace=false
+                    if(test.same) "Полное совпадение, загрузка не требуется" else "Пробная загрузка прошла. Текущие записи сохранены."
+                }
+                "backup","export","report","pdf"->{
+                    val snap=if(operation=="report" || operation=="pdf") withContext(Dispatchers.Default) {
+                        statementRows(db.analytics(),parseDate(from),parseDate(to),method)
+                    } else db.exportAll()
+                    val count=withContext(Dispatchers.IO) {
+                        val bytes=when(operation) {
+                            "backup"->FullBackup.seal(snap,key)
+                            "pdf"->printReport(snap)
+                            else->Exchange.write(snap,operation=="report")
+                        }
+                        require(bytes.size<=MAX_FILE)
+                        requireNotNull(resolver.openOutputStream(uri,"wt")).use {it.write(bytes)}
+                        check(read(uri).contentEquals(bytes))
+                        if(operation=="backup") check(FullBackup.open(bytes,key)==snap)
+                        if(operation=="export") check(Exchange.read(bytes)==snap)
+                        bytes.size
+                    }
+                    if(operation=="backup") previous=snap
+                    "Сохранено и прочитано обратно · "+snap.day+" · "+count+" байт"
+                }
+                else->"Выберите файл заново"
+            }
+        }
+    }
+    if(!visible) return
+    BackHandler {if(!busy) close()}
+    Sheet {
+        TextButton(close,enabled=!busy) {Text("Назад")}
+        Text("Обмен файлами",style=MaterialTheme.typography.headlineSmall)
+        if(status.isNotBlank()) Text(status)
+        if(busy) {LinearProgressIndicator();return@Sheet}
+        val trial=preview
+        if(trial!=null) {
+            Text("Срез "+trial.next.day+" · записей "+trial.next.size())
+            Text("Кошельки "+trial.next.table("Wallet").rows.size+" · экземпляры "+trial.next.table("StockItem").rows.size)
+            if(!trial.same) {
+                val safe=trial.original.table("Wallet").rows.isEmpty() || previous?.sheets==trial.original.sheets
+                if(!safe) Text("Сначала сохраните полную защищённую копию ниже. Повторно проверять выбранный файл не нужно.")
+                ToggleLabel("Заменить текущий профиль целиком. Записи не объединяются",replace) {replace=it}
+                Button({
+                    task {
+                        db.replace(trial)
+                        preview=null;previous=null
+                        db.salesDao().notices().filterNot {it.closed}.forEach {schedule(context,it)}
+                        "Загружено записей · "+trial.next.size()
+                    }
+                },enabled=replace && safe) {Text("Подтвердить замену")}
+            }
+            TextButton({preview=null;replace=false;status=""}) {Text("Закрыть сверку")}
+            trial.differences.forEach {Text(it)}
+        }
+        HorizontalDivider()
+        Text("Защищённая копия",style=MaterialTheme.typography.titleLarge)
+        Text("Сохраните отдельный ключ вне устройства. PIN и доступ к почте не переносятся.")
+        OutlinedButton({key=JournalBackup.recoveryCode();saved=false}) {Text("Создать новый ключ")}
+        if(key.isNotBlank()) {
+            SelectionContainer {Text(key)}
+            ToggleLabel("Ключ сохранён отдельно",saved) {saved=it}
+            Button({operation="backup";output.launch("FinStock-"+LocalDate.now()+".fsb")},enabled=saved) {Text("Сохранить полную копию")}
+        }
+        OutlinedTextField(typed,{if(it.length<=60) typed=it},label={Text("Ключ восстановления")},visualTransformation=PasswordVisualTransformation())
+        OutlinedButton({operation="restore";input.launch(arrayOf("*/*"))},enabled=typed.trim().length==43) {Text("Проверить копию")}
+        HorizontalDivider()
+        Text("Excel и PDF",style=MaterialTheme.typography.titleLarge)
+        Text("Только полная книга FinStock загружается обратно. Отчёт предназначен для просмотра.")
+        ToggleLabel("Файлы Excel и PDF будут доступны без пароля",consent) {consent=it}
+        Button({operation="export";excel.launch("FinStock-"+LocalDate.now()+".xlsx")},enabled=consent) {Text("Выгрузить полную книгу")}
+        OutlinedButton({operation="open";input.launch(arrayOf("*/*"))}) {Text("Проверить полную книгу")}
+        Field(from,"Отчёт с") {from=it}
+        Field(to,"По") {to=it}
+        Choice("Оценка",method,methods,{it}) {method=it}
+        Button({operation="report";excel.launch("Report-"+LocalDate.now()+".xlsx")},enabled=consent) {Text("Отчёт Excel")}
+        Button({operation="pdf";pdf.launch("Report-"+LocalDate.now()+".pdf")},enabled=consent) {Text("Отчёт PDF")}
+    }
+}

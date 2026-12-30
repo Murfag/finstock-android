@@ -206,6 +206,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
             Button({open("Продажи")}) { Text("Продажи и услуги") }
             Button({open("Налоги")}) { Text("Налоги") }
             Button({open("Отчёты")}) { Text("Отчёты") }
+            Button({open("Обмен файлами")}) {Text("Excel, PDF и полная копия")}
             Button(changePin) { Text("Сменить PIN") }
             OutlinedButton(lock) { Text("Заблокировать") }
             OutlinedButton(addWallet) { Text("Добавить кошелёк") }
@@ -306,7 +307,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
                 }
             }
             if(!legacy) Row(Modifier.horizontalScroll(rememberScrollState())) {
-                for(title in listOf("Склад","Закупки","Производство","Продажи","Налоги","Отчёты")) TextButton({open(title)}) { Text(title) }
+                for(title in listOf("Склад","Закупки","Производство","Продажи","Налоги","Отчёты","Обмен файлами")) TextButton({open(title)}) { Text(title) }
                 TextButton({planning=true}) { Text("Цели") }
             }
             if (available.size<2) Text("Для перевода добавьте второй кошелёк.",style=MaterialTheme.typography.bodySmall)

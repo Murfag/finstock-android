@@ -69,6 +69,8 @@ class MainActivity : ComponentActivity() {
                 background = Color(0xfff6f8f6), surface = Color(0xfff6f8f6))) {
                 Surface(Modifier.fillMaxSize()) {
                     var backup by remember { mutableStateOf(false) }
+                    var exchange by remember { mutableStateOf(false) }
+                    if(exchange) TransferScreen(app,unlocked) {exchange=false}
                     if (backup) BackupScreen(app.db.journal(), unlocked) { backup=false }
                     if (!unlocked) key(session) {
                         val generation = session
@@ -76,10 +78,10 @@ class MainActivity : ComponentActivity() {
                             if (generation == session && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
                                 unlocked = true
                         }
-                    } else if (!backup) {
+                    } else if (!backup && !exchange) {
                         var change by remember { mutableStateOf(false) }
                         if (change) Gate(app.access,true,{change=false},{change=false})
-                        else Home(app, initialDeal, lifecycleScope, { change=true }, { backup=true }, { unlocked=false })
+                        else Home(app, initialDeal, lifecycleScope, { change=true }, { backup=true }, { unlocked=false }, {exchange=true})
                     }
                 }
             }
@@ -170,7 +172,7 @@ fun WalletForm(first: Boolean, dao: Journal, close: () -> Unit) {
 }
 
 @Composable
-private fun Home(app: PilotApplication, initialDeal:String, owner: CoroutineScope, changePin: () -> Unit, backup: () -> Unit, lock: () -> Unit) {
+private fun Home(app: PilotApplication, initialDeal:String, owner: CoroutineScope, changePin: () -> Unit, backup: () -> Unit, lock: () -> Unit, exchange: () -> Unit) {
     val dao = app.db.journal()
     var state by remember { mutableStateOf<Ledger?>(null) }
     var error by remember { mutableStateOf("") }
@@ -228,7 +230,8 @@ private fun Home(app: PilotApplication, initialDeal:String, owner: CoroutineScop
             }
             OutlinedButton({legacy(true)},enabled=!running) { Text("Восстановить копию M00") }
             TextButton({legacy(false)},enabled=!running) { Text("Пример M00") }
+            OutlinedButton(exchange,enabled=!running) {Text("Загрузить полную копию или Excel")}
         }
-        else -> BookScreen(dao, app.writer, ledger, { adding=true }, changePin, backup, lock) {module=it}
+        else -> BookScreen(dao, app.writer, ledger, { adding=true }, changePin, backup, lock) { if(it=="Обмен файлами") exchange() else module=it }
     }
 }
