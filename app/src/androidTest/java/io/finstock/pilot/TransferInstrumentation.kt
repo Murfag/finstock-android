@@ -25,12 +25,14 @@ class TransferInstrumentation : Instrumentation() {
         Instrumentation.newApplication(QueueProbeApplication::class.java,context)
 
     private var route=""
+    private var dayToken=""
     private var volume=false
     private var stageCrash = false
     private var noticeTest = false
     private var denied = false
     override fun onCreate(arguments: Bundle?) {
         route=arguments?.getString("mode").orEmpty()
+        dayToken=arguments?.getString("dayToken").orEmpty()
         volume=route=="volume"
         denied = arguments?.getString("mode") == "denied"
         noticeTest = arguments?.getString("mode") == "notice"
@@ -55,6 +57,14 @@ class TransferInstrumentation : Instrumentation() {
                 Entry("exchange", "2026-12-30", "Карта → Наличные", -83000, 1000, 2)
             )
             runBlocking {
+                if(route in listOf("dayStart","dayClose","dayCorrect","dayCheck")) {
+                    val network=ctx.getSystemService(android.net.ConnectivityManager::class.java)
+                    check(network.activeNetwork==null)
+                    offlineSession(ctx,dayToken,route)
+                    check(network.activeNetwork==null)
+                    result.putString("offline",route)
+                    return@runBlocking
+                }
                 if(route=="prepareOrder" || route=="verifyOrder") {
                     check(Build.VERSION.SDK_INT==34 && dao.snapshot()==example)
                     val day=java.time.LocalDate.now().toString()

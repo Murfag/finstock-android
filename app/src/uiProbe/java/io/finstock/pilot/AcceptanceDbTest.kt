@@ -145,4 +145,10 @@ class AcceptanceDbTest {
     @Test fun sqliteFullRollsBackAndKeepsDraftAcrossReopen()=runBlocking {
         quotaRecovery(RuntimeEnvironment.getApplication())
     }
+
+    @Test fun offlineMonthBoundarySurvivesReopensAndRetroactiveCorrection()=runBlocking {
+        val token=java.util.UUID.randomUUID().toString().replace("-","")
+        for(step in listOf("dayStart","dayClose","dayCorrect","dayCheck"))
+            offlineSession(RuntimeEnvironment.getApplication(),token,step)
+    }
 }

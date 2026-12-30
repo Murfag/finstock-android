@@ -126,7 +126,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     else if(current.purchaseRole.isNotBlank()) PurchaseDetails(a,current)
                     else when(current.origin) {
                         ReportOrigin.SALE,ReportOrigin.CURRENT_SALE -> SaleDetails(a,current,parseDate(applied[1]),applied[2])
-                        ReportOrigin.MONEY -> s.cash[doc]?.let {r->Text(r.revision.note+" · "+r.revision.tags+" · "+a.book.wallets.first {it.id==r.wallet}.name)}
+                        ReportOrigin.MONEY -> s.cash[doc]?.let {r->CashDocumentDetails(a.book,r)}
                         ReportOrigin.LOSS -> s.shop.stages.find {it.id==doc && it.totalLoss}?.let {c->
                             StageDetails(a,c,applied[2],parseDate(applied[1]))
                         }

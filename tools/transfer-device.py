@@ -5,6 +5,7 @@ from datetime import date
 from mail_probe import Outbox, receive
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
 
@@ -221,6 +222,16 @@ def main():
                            input=path.read_bytes(), check=True, timeout=30)
             path.unlink()
     adb("install", "-t", "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk")
+    day_token = uuid.uuid4().hex
+    for step in ("dayStart", "dayClose", "dayCorrect", "dayCheck"):
+        trial = adb("shell", "am", "instrument", "-w", "-e", "mode", step,
+                    "-e", "dayToken", day_token, package + ".test/" + package + ".TransferInstrumentation",
+                    timeout=65)
+        if "result=PASS-TRANSFER" not in trial or "offline=" + step not in trial:
+            print(adb("shell", "logcat", "-d", "-s", "FinStockTest:E")[-1400:])
+            raise RuntimeError("Offline accounting failed at " + step)
+        adb("shell", "am", "force-stop", package)
+    print("PASS API", sdk, "offline accounting, four processes, month boundary, correction, draft and Excel")
     timing = adb("shell", "am", "instrument", "-w", "-e", "mode", "volume",
                  package + ".test/" + package + ".TransferInstrumentation", timeout=250)
     series = re.search(r"volume=([0-9]+(?:,[0-9]+){4})", timing)
