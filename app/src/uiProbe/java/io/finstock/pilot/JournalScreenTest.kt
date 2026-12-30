@@ -725,7 +725,16 @@ class JournalScreenTest {
         fun reveal(label:String) {
             ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
             val node=ui.onNodeWithText(label)
-            if(!node.isDisplayed()) node.performScrollTo()
+            // Advance the Compose test clock between bounded scroll gestures.
+            // A synchronous scroll-to loop can stall on StandardTestDispatcher.
+            for(step in 0 until 16) {
+                if(node.isDisplayed()) break
+                ui.onNode(hasScrollAction() and hasAnyDescendant(hasText(label)))
+                    .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) {
+                        it(0f,320f)
+                    }
+                ui.mainClock.advanceTimeBy(200)
+            }
             node.assertIsDisplayed()
         }
         fun tap(label:String) {

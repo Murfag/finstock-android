@@ -69,6 +69,10 @@ def credentials(first):
     tap(text("Сохранить PIN" if first else "Войти"))
 
 
+class ColdLauncherAnr(RuntimeError):
+    """The test package was absent when the disposable launcher stopped responding."""
+
+
 def reject_dialog(focus, phase):
     """Log only fixed categories. Never print raw titles or other package names."""
     for line in focus:
@@ -85,7 +89,10 @@ def reject_dialog(focus, phase):
             (PACKAGE.lower(), "FinStock"), ("launcher", "launcher"),
             ("systemui", "System UI"), ("permissioncontroller", "permissions")
         ) if token in title), "unknown")
-        raise RuntimeError(f"Unexpected window {phase} (dialog, {kind}, {owner})")
+        message = f"Unexpected window {phase} (dialog, {kind}, {owner})"
+        if phase == "before installation" and kind == "ANR" and owner == "launcher" and len(focus) == 1:
+            raise ColdLauncherAnr(message)
+        raise RuntimeError(message)
 
 
 def wait_for_home(phase="before baseline launch"):
@@ -279,7 +286,18 @@ def main():
     apk = os.path.join(trial or os.environ["RUNNER_TEMP"], "finstock-room12.apk") if upgrade else latest
     flags = [] if trial else ["-t"]
     if os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
-        wait_for_home("before installation")
+        try:
+            wait_for_home("before installation")
+        except ColdLauncherAnr as error:
+            # Reserved for the outer CI supervisor. No installation or UI test
+            # has started yet. Never use this code after adb install.
+            print(error, flush=True)
+            marker = os.environ.get("FINSTOCK_COLD_LAUNCHER_MARKER")
+            if not marker:
+                raise
+            with open(marker, "x", encoding="ascii") as out:
+                out.write("before-install")
+            raise SystemExit(75) from None
     adb("install", "--no-streaming", *flags, apk, timeout=90)
     try:
         if os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":

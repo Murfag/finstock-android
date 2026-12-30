@@ -109,3 +109,18 @@ class LaunchTest(unittest.TestCase):
                 ui.wait_for_home("before installation")
             self.assertEqual(str(error.exception),
                              "Unexpected window before installation (dialog, crash, unknown)")
+
+    def test_only_an_isolated_launcher_anr_before_install_can_request_a_new_avd(self):
+        launcher = "mCurrentFocus=Application Not Responding: com.android.launcher3"
+        with self.assertRaises(ui.ColdLauncherAnr):
+            ui.reject_dialog([launcher], "before installation")
+        for focus, phase in (
+            ([launcher], "before baseline launch"),
+            ([launcher], "during startup"),
+            ([launcher, "mCurrentFocus=permissioncontroller"], "before installation"),
+            (["Application Error: Launcher"], "before installation"),
+            (["Application Not Responding: " + ui.PACKAGE], "before installation"),
+        ):
+            with self.assertRaises(RuntimeError) as error:
+                ui.reject_dialog(focus, phase)
+            self.assertNotIsInstance(error.exception, ui.ColdLauncherAnr)

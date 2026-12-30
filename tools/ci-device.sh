@@ -5,7 +5,18 @@ set -euo pipefail
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 api=${1:-34}
 [[ "$api" == 34 || "$api" == 36 ]]
-export ANDROID_USER_HOME="$RUNNER_TEMP/finstock-android-$api"
+# Exit 75 is reserved by device-ui.py for an ANR of the pre-install
+# launcher on an empty profile. Run in a child so EXIT tears down that VM
+# before provisioning another. All application failures are terminal.
+if [[ "$api" == 34 && -z "${2:-}" ]]; then
+    result=0
+    marker=$(mktemp -d "$RUNNER_TEMP/launcher-XXXXXXXX")/anr
+    FINSTOCK_COLD_LAUNCHER_MARKER="$marker" bash "$0" 34 initial || result=$?
+    if [[ "$result" != 75 || ! -f "$marker" ]]; then exit "$result"; fi
+    echo "::warning::Launcher ANR before APK installation. Replacing the disposable AVD once."
+    exec bash "$0" 34 replacement
+fi
+export ANDROID_USER_HOME="$RUNNER_TEMP/finstock-android-$api-${2:-initial}"
 export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
 export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
 mkdir -p "$ANDROID_AVD_HOME"
@@ -76,7 +87,6 @@ for i in {1..120}; do
         ready_since=-1
     elif (( ready_since < 0 )); then
         adb shell settings put system screen_off_timeout 1800000
-        adb shell input keyevent 82
         ready_since=$SECONDS
         echo "API $api: waiting for first-boot services"
     elif (( SECONDS - ready_since >= 20 )); then
@@ -90,6 +100,7 @@ for i in {1..120}; do
             python3 tools/device-ui.py
             tools/android-smoke.sh accounting
         fi
+        if [[ "$api" == 36 ]]; then adb shell input keyevent 82; fi
         python3 tools/transfer-device.py
         if [[ "$api" == 34 ]]; then bash docs/M07/trial/run.sh device; fi
         if [[ "$api" == 36 ]]; then
