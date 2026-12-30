@@ -126,8 +126,17 @@ class Purchases(private val db:PilotDb) {
         val next=old.header.copy(version=expectedVersion+1,freight=freight,carrier=carrier,reason=reason)
         val book=db.journal().ledger()
         require(prices.fold(0L,Math::addExact)>=data.paid(bill,"Товар",book) && freight>=data.paid(bill,"Доставка",book))
+        val catalog=db.catalogDao().catalog()
+        val byId=catalog.variants.associateBy {it.id}
         val lines=old.lines.mapIndexed { i,line->
-            val weight=if(line.kg.isBlank()) weights[i] else line.kg
+            val type=catalog.typeOf(byId.getValue(line.variant))
+            val unit=catalog.units.first {it.symbol==type.unit}
+            val supplied=weights[i].trim()
+            val weight=if(unit.dimension=="Масса") {
+                val expected=line.part().quantities.fold(java.math.BigDecimal.ZERO) {sum,q->sum+unit.read(q)}*number(unit.factor,12)
+                require(supplied.isEmpty() || number(supplied).compareTo(expected)==0)
+                expected.label()
+            } else supplied.ifBlank {line.kg}
             if(weight.isNotBlank()) require(number(weight).signum()>0)
             line.copy(version=next.version,total=prices[i],kg=weight)
         }

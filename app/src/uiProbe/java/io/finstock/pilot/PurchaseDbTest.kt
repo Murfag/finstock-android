@@ -13,6 +13,48 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class PurchaseDbTest {
+    @Test fun unknownWeightsThenCorrectedFreightConservesCentsAndJournal()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val catalog=db.catalogDao()
+            catalog.seed()
+            catalog.createVariant(Variant("t","tape",1,"Скотч","20","шт"),emptyMap())
+            catalog.createVariant(Variant("v","film",1,"Рукав","295","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Склад"))
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val trade=db.tradeDao()
+            trade.saveParty(Party("p","Поставщик"))
+            trade.saveParty(Party("c","Заправка"))
+            val day="2026-03-01"
+            val fuel=Draft(kind=0,wallet="card",amount="100,01",day=day,business=true,label="Поездка за сырьём")
+            j.commit(fuel)
+            check(db.analytics().report(day,day,methods.first()).common.sumKnown()==10001L)
+            val h=Purchase("b",1,"p","c","s",day,10001L)
+            val p=Purchases(db)
+            val lines=listOf(PurchasePart("t",listOf("100"),10000),PurchasePart("v",listOf("2","3"),50000))
+            val trip=SettlementInput("Доставка",day,10001L,"card",fuel.document)
+            p.receive(h,lines,listOf(trip))
+            check(dao.items().all {it.cost==null})
+            check(db.analytics().report(day,day,methods.first()).common.isEmpty())
+            check(runCatching {p.receive(h.copy(id="again"),lines,listOf(trip))}.isFailure)
+            val prices=lines.map {it.total}
+            p.revise("b",1,prices,listOf("5","5"),10001L,"c","Взвесили")
+            val original=trade.trading().invoice(h.copy(version=2))
+            check(original.lines.sumOf {requireNotNull(it.shipping)}==10001L)
+            check(kotlin.math.abs(original.lines[0].shipping!!-5000L)<=1)
+            p.revise("b",2,prices,listOf("15","5"),10001L,"c","Уточнили массу упаковки")
+            val corrected=trade.trading().invoice(h.copy(version=3))
+            check(corrected.lines.map {it.shipping}==listOf(7501L,2500L))
+            check(dao.items().sumOf {requireNotNull(it.cost)}==70001L)
+            check(j.ledger().live.size==1 && j.ledger().balances.getValue("card")==989999L)
+            check(runCatching {p.revise("b",3,prices,listOf("15","6"),10001L,"c","Несовпадение")}.isFailure)
+            check(trade.trading().latest.single().version==3 && dao.items().size==3)
+            check(trade.trading().invoice(h.copy(version=2))==original)
+        } finally {db.close()}
+    }
+
     @Test fun purchasesDeliveryPaymentsAndValuation()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {

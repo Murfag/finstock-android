@@ -40,6 +40,13 @@ fun PartyEditor(start:Party,contacts:List<Party> = emptyList(),save:(Party)->Uni
 
 fun moneyOrZero(value:String)=if(value.isBlank() || value.matches(Regex("0([.,]0{1,2})?"))) 0L else minor(value)
 
+private fun TradeState.availablePayments(maximum:Long)=book.live.filter { row->
+    row.revision.kind==0 && row.revision.business &&
+        accounts.any {it.id==row.wallet} && -row.amount<=maximum &&
+        data.links.none {it.document==row.revision.document} &&
+        book.settlements.none {it.document==row.revision.document}
+}
+
 @Composable
 fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<PurchasePart>,List<SettlementInput>)->Unit) {
     val catalog=state.catalog
@@ -66,6 +73,9 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
     var account by remember {mutableStateOf(state.accounts.firstOrNull())}
     var goodsPaid by remember {mutableStateOf("")}
     var shippingPaid by remember {mutableStateOf("")}
+    var ownTrip by remember {mutableStateOf(false)}
+    var trip by remember {mutableStateOf<Posted?>(null)}
+    var search by remember {mutableStateOf("")}
     var error by remember {mutableStateOf("")}
     Text("Приёмка",style=MaterialTheme.typography.titleLarge)
     if(request!=null) Text("По плану нужно докупить "+request.row.purchase.label()+" "+request.row.baseUnit+". Для поэкземплярного учёта укажите фактические веса раздельно.")
@@ -102,8 +112,32 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
         } catch (_:Exception) {error="Проверьте количество, массу и цену строки."}
     }) {Text("Добавить строку")}
     Text("Товар · "+display(lines.sumOf { it.total })+" ₽")
-    Field(freight,"Входящая доставка, ₽") {freight=it}
-    Choice("Перевозчик",carrier,listOf(null)+state.suppliers.map {it.id},state::name) {carrier=it}
+    ToggleLabel("Включить ранее оплаченную поездку в стоимость закупки",ownTrip) {
+        ownTrip=it
+        trip=null
+        freight=""
+        carrier=null
+        shippingPaid=""
+    }
+    if(ownTrip) {
+        Text("Выберите один полный расход ИП, например оплату топлива. Сумма распределится по массе и уйдёт из общих расходов. Нового списания не будет.")
+        Field(search,"Поиск расхода по названию или категории") {search=it}
+        val options=remember(state,search) {state.availablePayments(Long.MAX_VALUE).filter {
+            (it.revision.title+" "+it.revision.label).contains(search.trim(),true)
+        }}
+        fun caption(row:Posted)=dateLabel(row.revision.day)+" · "+row.revision.label+" "+row.revision.title+" · "+display(-row.amount)+" ₽ · "+
+            state.accounts.first {it.id==row.wallet}.name+" · "+row.revision.document.take(6)
+        if(options.isEmpty()) Text("Нет доступных расходов. Сначала внесите поездку в журнале.")
+        else Choice("Поездка",trip,listOf(null)+options,{it?.let(::caption) ?: "Не выбрана"}) {
+            trip=it
+            freight=it?.let {r->display(-r.amount)}.orEmpty()
+        }
+        trip?.let {Text("В себестоимость · "+caption(it))}
+    } else {
+        Text("Если поездка остаётся общим расходом ИП, не включайте её повторно в доставку.")
+        Field(freight,"Входящая доставка, ₽") {freight=it}
+    }
+    Choice(if(ownTrip) "Кому заплачено за поездку" else "Перевозчик",carrier,listOf(null)+state.suppliers.map {it.id},state::name) {carrier=it}
     if(lines.any { it.weightKg.isBlank() } && freight.isNotBlank()) {
         Text("Нет веса у строк "+lines.indices.filter { lines[it].weightKg.isBlank() }.joinToString { (it+1).toString() }+
             ". Доставка останется нераспределённой.")
@@ -111,7 +145,7 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
     account?.let { current->
         Choice("Оплата сейчас",current,state.accounts,{it.name}) {account=it}
         Field(goodsPaid,"Поставщику, ₽ · пусто для оплаты позже") {goodsPaid=it}
-        Field(shippingPaid,"Перевозчику, ₽") {shippingPaid=it}
+        if(!ownTrip) Field(shippingPaid,"Перевозчику, ₽") {shippingPaid=it}
     }
     if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
     if(quantities.isNotBlank() || price.isNotBlank()) Text("Добавьте незавершённую строку перед сохранением.")
@@ -124,18 +158,19 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
             }
             val due=moneyOrZero(freight)
             require(due==0L || carrier!=null)
-            save(Purchase(id,1,supplier.id,carrier,place.id,date,due,note,orderRef=order),lines,payments)
+            val chosen=if(ownTrip) requireNotNull(trip) else null
+            val linked=if(chosen==null) payments else payments+SettlementInput("Доставка",
+                chosen.revision.day,-chosen.amount,chosen.wallet,chosen.revision.document)
+            val description=if(ownTrip) "Своя поездка · "+note else note
+            save(Purchase(id,1,supplier.id,carrier,place.id,date,due,description,orderRef=order),lines,linked)
         } catch (_:Exception) {error="Проверьте дату, суммы и получателя доставки."}
-    },enabled=lines.isNotEmpty() && quantities.isBlank() && price.isBlank()) {Text("Принять на склад")}
+    },enabled=lines.isNotEmpty() && quantities.isBlank() && price.isBlank() && (!ownTrip || (trip!=null && carrier!=null))) {Text("Принять на склад")}
 }
 
 @Composable
 fun PaymentEditor(state:TradeState,role:String,due:Long,save:(SettlementInput)->Unit) {
     Text(role+" · остаток "+display(due)+" ₽")
-    val valid=state.book.live.filter { row->row.revision.kind==0 && row.revision.business &&
-        state.accounts.any {it.id==row.wallet} && -row.amount<=due &&
-        state.data.links.none {it.document==row.revision.document} &&
-        state.book.settlements.none {it.document==row.revision.document} }
+    val valid=state.availablePayments(due)
     val options=state.accounts
     if(options.isEmpty()) {Text("Нужен рублёвый кошелёк");return}
     var day by remember {mutableStateOf(dateLabel(LocalDate.now().toString()))}

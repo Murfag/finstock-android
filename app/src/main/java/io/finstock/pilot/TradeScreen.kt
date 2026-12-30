@@ -92,7 +92,10 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                         Field(amounts[index],s.item(row.variant).name+" · сумма, ₽") {value->
                             amounts=amounts.toMutableList().apply { set(index,value) }
                         }
-                        if(row.kg.isBlank()) Field(weights[index],"Масса строки, кг") {value->
+                        val unit=s.catalog.typeOf(s.item(row.variant)).unit
+                        if(s.catalog.units.first {it.symbol==unit}.dimension=="Масса")
+                            Text("Масса по количеству · "+row.kg+" кг")
+                        else Field(weights[index],"Масса строки, кг") {value->
                             weights=weights.toMutableList().apply { set(index,value) }
                         }
                     }
@@ -101,7 +104,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                     Field(why,"Причина изменения") {why=it}
                     val review=runCatching {
                         val parts=invoice.lines.mapIndexed { i,line->
-                            line.part().copy(total=moneyOrZero(amounts[i]),weightKg=weights[i])
+                            line.part().copy(total=moneyOrZero(amounts[i]),weightKg=weights[i].trim().ifBlank {line.kg})
                         }
                         splitPurchase(parts,moneyOrZero(freight))
                     }.getOrNull()
@@ -148,7 +151,8 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                         val unit=s.catalog.typeOf(variant).unit
                         Text(variant.name+" · "+line.batch,style=MaterialTheme.typography.titleMedium)
                         Text("Товар "+display(line.total)+" ₽ · доставка "+(line.shipping?.let(::display) ?: "не распределена"))
-                        if(line.shipping==null && line.kg.isBlank()) Text("Не указана масса строки")
+                        if(line.kg.isNotBlank()) Text("Масса строки · "+line.kg+" кг")
+                        else if(line.shipping==null) Text("Не указана масса строки")
                         for(m in s.stock.moves.filter {it.action==bill+"/"+line.position}) {
                             Text(m.item.take(8)+" · "+m.after+" "+unit+" · "+(m.amount?.let {display(it)+" ₽"} ?: "Стоимость неизвестна"))
                             Text("Осталось "+(stock[m.item]?.quantity?.label() ?: "0")+" "+unit)

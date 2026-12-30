@@ -97,7 +97,11 @@ data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val co
 // Time here is recorded on work dates, independently of the recognition date of each deal.
 data class PeriodWork(val minutes:Long,val untimed:Int,val before:Long?,val net:Long?,val goal:Long?) {
     val duration get()=(minutes/60).toString()+" ч "+(minutes%60)+" мин"
-    val difference=if(net==null || goal==null) null else runCatching {Math.subtractExact(net,goal)}.getOrNull()
+    val difference:Long? get() {
+        val actual=net ?: return null
+        val target=goal ?: return null
+        return runCatching {Math.subtractExact(actual,target)}.getOrNull()
+    }
 }
 
 fun Analytics.periodWork(first:String,last:String,result:PeriodResult):PeriodWork {
