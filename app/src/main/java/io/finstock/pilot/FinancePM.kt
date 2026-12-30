@@ -61,7 +61,7 @@ internal fun readPm(raw:String):List<PmRow> {
     }
     return result
 }
-private fun PmRow.currency(overrides:Map<String,String>):String {
+internal fun PmRow.currency(overrides:Map<String,String>):String {
     val code=overrides[id]?.uppercase() ?: when(val short=this["shortName"].uppercase().trim()) {
         "₽","РУБ","РУБ.","RUR","RUB"->"RUB"
         else->short
@@ -196,10 +196,11 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover,
     for(p in items("transfers")) {
         val a=moves[p["transactionIdFrom"]]
         val b=moves[p["transactionIdTo"]]
-        if(a==null || b==null || a.id in pairs || b.id in pairs || a.id==b.id ||
-            a.kind()!=0 || b.kind()!=1 || a["source"]!="1" || b["source"]!="1" ||
-            a.active!=b.active || a.active!=p.active || a.time()!=b.time() || a.id in tied || b.id in tied ||
-            a["accountId"]==b["accountId"]) throw ImportIssue("Нарушена связь перевода · "+p.line)
+        p.linkProblem(a,b,tied)?.let {throw ImportIssue("Нарушена связь перевода · "+p.line+" · "+it)}
+        requireNotNull(a)
+        requireNotNull(b)
+        if(a.id in pairs || b.id in pairs)
+            throw ImportIssue("Нарушена связь перевода · "+p.line+" · операция использована повторно")
         pairs[a.id]=p
         pairs[b.id]=p
         to.add(b.id)

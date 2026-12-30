@@ -600,4 +600,69 @@ class MigrationDbTest {
             check(db.journal().wallets().isEmpty())
         } finally {db.close()}
     }
+
+    @Test fun checkBothTransferLegsAndReusedLinksWithoutChangingTheProfile()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val moved=db.migrate(context,sample,true,opts)
+            db.replace(moved.trial)
+            val initial=db.exportAll()
+            val archive=db.sourceDao().rows()
+            fun compare(raw:String)=compareFinanceSource(archive,raw)
+            val good=compare(sample)
+            check(good.originalTransfers==good.selectedTransfers)
+            check(good.originalTransfers.active==1 && good.originalTransfers.problems.isEmpty())
+            val detail=good.originalTransfers.entries.single()
+            check("8300.0 RUB" in detail && "100.0 USD" in detail && "ID c" in detail && "ID d" in detail)
+            val noLinks=sample.substringBefore("\"transfers\"")+"\"transfers\":[]}"
+            val unlinked=compare(noLinks)
+            check(unlinked.selectedTransfers.problems.size==2 && unlinked.originalTransfers.problems.isEmpty())
+            check(unlinked.selectedTransfers.entries.isEmpty())
+            check(unlinked.wallets.all {it.endsWith("движений нужно сверить")})
+            val row=sample.substringAfter("\"transfers\":[").substringBeforeLast("]")
+            val duplicate=compare(sample.dropLast(2)+","+row.replace("\"p\"","\"pp\"")+"]}")
+            check(duplicate.selectedTransfers.problems.size==2)
+            check(duplicate.selectedTransfers.problems.all {"использована повторно" in it})
+            check(duplicate.selectedTransfers.active==0)
+            val broken=compare(sample.replace("From\":\"c","From\":\"missing"))
+            check(broken.selectedTransfers.problems.any {"Не найдено списание" in it})
+            check(broken.selectedTransfers.uncertain==setOf("11","12"))
+            val same=compare(sample.replace("\"currencyId\":2","\"currencyId\":1"))
+            check("одной валюте" in same.selectedTransfers.problems.single())
+            val missing=compare(sample.replace("100.0\"","100.001\""))
+            check("точность" in missing.selectedTransfers.problems.single())
+            val mismatch=compare(sample.replace("\"d\",\"available\":1","\"d\",\"available\":0"))
+            check("Статусы" in mismatch.selectedTransfers.problems.single())
+            val inactive=compare(sample.replace("\"available\":1","\"available\":0"))
+            check(inactive.selectedTransfers.inactive==1 && inactive.selectedTransfers.active==0)
+            check(inactive.selectedTransfers.problems.isEmpty())
+            check(db.exportAll().sheets==initial.sheets)
+        } finally {db.close()}
+    }
+
+    @Test fun distinguishTransferWarningsInEitherSnapshotFromIdenticalAmounts()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val unknown=sample.replace("\"p\",\"available\":1","\"p\"")
+                .replace("\"c\",\"available\":1","\"c\"").replace("\"d\",\"available\":1","\"d\"")
+            val archive=db.migrate(context,unknown,true,opts).archive
+            val updated=compareFinanceSource(archive,sample)
+            check("статус" in updated.originalTransfers.problems.single())
+            check(updated.selectedTransfers.problems.isEmpty() && updated.selectedTransfers.active==1)
+            check(updated.wallets.all {it.endsWith("нужно сверить")})
+            val known=db.migrate(context,sample,true,opts).archive
+            fun audit(raw:String)=compareFinanceSource(known,raw).selectedTransfers
+            val tied=sample.dropLast(1)+""","arrear_transaction_relations":[{"transactionId":"c","arrearId":"loan"}]}"""
+            check("займом" in audit(tied).problems.single())
+            val wrongDay=sample.replace("1704067200000\",\"accountId\":12","1704153600000\",\"accountId\":12")
+            check("время" in audit(wrongDay).problems.single())
+            val change=sample.replace("100.0\"","8300.0\"").replace("\"currencyId\":2","\"currencyId\":1")
+            check(audit(change).active==1)
+            val missing=sample.replaceFirst("\"accountId\":12","\"accountId\":77")
+            // Missing accounts unrelated to transfers still block reconciliation.
+            check(runCatching {audit(sample.replaceFirst("\"accountId\":11","\"accountId\":77"))}.isFailure)
+            check("Не найден счёт" in audit(missing).problems.single())
+            check(db.journal().wallets().isEmpty())
+        } finally {db.close()}
+    }
 }
