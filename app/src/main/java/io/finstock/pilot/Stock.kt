@@ -176,6 +176,15 @@ abstract class StockDao {
     protected abstract suspend fun events(item:String):List<StockMove>
 
     @Transaction
+    open suspend fun correctReceiptDate(move:StockMove,day:String) {
+        val history=events(move.item)
+        require(move.reason==RECEIPT && history.first()==move)
+        require(LocalDate.parse(day).toString()==day && day.length==10)
+        require(history.drop(1).all {it.day>=day}) {"Приёмка не может быть позже выбытия"}
+        updateMove(move.copy(day=day))
+    }
+
+    @Transaction
     open suspend fun revalue(id:String,cost:Long?) {
         val row=item(id)
         val quantity=number(row.initial)

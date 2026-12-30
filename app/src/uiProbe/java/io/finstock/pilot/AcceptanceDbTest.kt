@@ -51,7 +51,19 @@ class AcceptanceDbTest {
                     val missing=db.analytics().comparison(first,end,methods.first()).missing
                     check(missing.size==2 && missing.all {it.value==null} && missing.any {it.document=="d"})
                 }
-                if(delayed) p.revise("bill",1,listOf(180000L),listOf("10"),20000L,"client","Поздний счёт")
+                if(delayed) {
+                    val original=db.exportAll()
+                    val change=RevisionInput("bill",1,listOf(180000L),listOf("10"),20000L,"client","Поздний счёт",first)
+                    val review=db.purchaseReview(change)
+                    check(review.affected.any {it.startsWith("Выпуск") && it.contains("1800,00 ₽ → 2000,00 ₽")})
+                    check(review.affected.any {it.startsWith("Остаток") && it.contains("900,00 ₽ → 1000,00 ₽")})
+                    check(review.affected.any {it.startsWith("Продажа") && it.contains("600,00 ₽ → 500,00 ₽")})
+                    check(db.exportAll().sheets==original.sheets)
+                    check(runCatching {db.purchaseReview(change.copy(freight=30000),review)}.isFailure)
+                    check(db.exportAll().sheets==original.sheets)
+                    db.purchaseReview(change,review)
+                    check(runCatching {db.purchaseReview(change,review)}.isFailure)
+                }
                 else db.completeOpeningCost(item.id,200000,"Сверено по накладной")
                 check(runCatching {db.completeOpeningCost(item.id,250000,"Повтор")}.isFailure)
                 check(j.ledger().balances.getValue("w")==150000L)

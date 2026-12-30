@@ -83,12 +83,23 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                     write("invoice") {purchases.pay(bill,it)}
                 }
                 "update" -> if(invoice!=null) {
+                    var received by remember { mutableStateOf(dateLabel(h.day)) }
+                    val effective=runCatching {parseDate(received)}.getOrNull()
+                    val firstIssue=remember(s,bill) {
+                        val units=s.stock.moves.filter {it.reason==RECEIPT && it.reference==bill}.map {it.item}.toSet()
+                        s.stock.moves.filter {it.item in units && it.reason!=RECEIPT}.minOfOrNull {it.day}
+                    }
+                    val validDate=effective!=null && (firstIssue==null || effective<=firstIssue)
                     var amounts by remember {mutableStateOf(invoice.lines.map {display(it.total)})}
                     var weights by remember {mutableStateOf(invoice.lines.map {it.kg})}
                     var freight by remember {mutableStateOf(display(h.freight))}
                     var carrier by remember {mutableStateOf(h.carrier)}
                     var why by remember {mutableStateOf("")}
                     Text("Новая оценка · версия "+(h.version+1),style=MaterialTheme.typography.titleLarge)
+                    Field(received,"Дата приёмки · ДД.ММ.ГГГГ") {received=it}
+                    if(!validDate) Text(if(effective==null) "Проверьте дату" else
+                        "Первое выбытие "+dateLabel(requireNotNull(firstIssue))+". Укажите дату не позднее этого дня.")
+                    else if(effective!=h.day) Text("Остатки пересчитаются с новой даты. Даты платежей останутся прежними.")
                     invoice.lines.forEachIndexed { index,row->
                         Field(amounts[index],s.item(row.variant).name+" · сумма, ₽") {value->
                             amounts=amounts.toMutableList().apply { set(index,value) }
@@ -103,26 +114,27 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                     Field(freight,"Доставка, ₽") {freight=it}
                     Choice("Перевозчик",carrier,listOf(null)+s.suppliers.map {it.id},s::name) {carrier=it}
                     Field(why,"Причина изменения") {why=it}
-                    val review=runCatching {
-                        val parts=invoice.lines.mapIndexed { i,line->
-                            line.part().copy(total=moneyOrZero(amounts[i]),weightKg=weights[i].trim().ifBlank {line.kg})
-                        }
-                        splitPurchase(parts,moneyOrZero(freight))
+                    val input=runCatching {
+                        require(validDate && why.isNotBlank() && amounts.none {it.isBlank()})
+                        RevisionInput(bill,h.version,amounts.map(::moneyOrZero),weights,moneyOrZero(freight),
+                            carrier,why,requireNotNull(effective))
                     }.getOrNull()
-                    Text("Затронутые экземпляры",style=MaterialTheme.typography.titleMedium)
-                    if(review!=null) invoice.lines.forEachIndexed { i,line->
-                        s.stock.moves.filter { it.action==bill+"/"+line.position }.forEachIndexed { j,move->
-                            val item=s.stock.items.first { it.id==move.item }
-                            val next=review[i].total(j)
-                            Text(item.id.take(8)+" · "+(item.cost?.let(::display) ?: "?")+" → "+(next?.let(::display) ?: "?")+" ₽")
-                            s.stock.moves.filter { it.item==move.item && it.id!=move.id }.forEach { m->
-                                Text(m.reason+" · "+m.reference.ifBlank {m.action.take(8)})
-                            }
+                    var reviewed by remember { mutableStateOf<PurchaseReview?>(null) }
+                    val current=reviewed?.takeIf {it.input==input}
+                    OutlinedButton({
+                        if(input!=null && !busy) {
+                            reviewed=null
+                            write("update") {reviewed=db.purchaseReview(input)}
                         }
+                    },enabled=input!=null && !busy) {Text("Проверить влияние на склад и продажи")}
+                    if(current!=null) {
+                        Text("Затронутые документы",style=MaterialTheme.typography.titleMedium)
+                        for(line in current.affected) Text(line)
+                        Button({
+                            reviewed=null
+                            write("invoice") {db.purchaseReview(current.input,current)}
+                        },enabled=!busy) {Text("Подтвердить пересчёт")}
                     }
-                    Button({write("invoice") {
-                        purchases.revise(bill,h.version,amounts.map(::moneyOrZero),weights,moneyOrZero(freight),carrier,why)
-                    }},enabled=review!=null && why.isNotBlank() && amounts.none { it.isBlank() } && !busy) {Text("Подтвердить пересчёт")}
                 }
                 "invoice" -> if(h!=null && invoice!=null) {
                     Text(s.name(h.supplier),style=MaterialTheme.typography.titleLarge)
@@ -160,7 +172,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                         }
                     }
                     Text("Версии оценки",style=MaterialTheme.typography.titleMedium)
-                    for(version in data.purchases.filter { it.id==bill }) Text("№"+version.version+" · товар "+
+                    for(version in data.purchases.filter { it.id==bill }) Text("№"+version.version+" · "+dateLabel(version.day)+" · товар "+
                         display(data.invoice(version).amount("Товар"))+" · доставка "+display(version.freight)+" · "+version.reason)
                 }
                 "compare" -> Comparison(s)

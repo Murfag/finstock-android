@@ -117,13 +117,15 @@ class Purchases(private val db:PilotDb) {
     }
 
     suspend fun revise(bill:String,expectedVersion:Int,prices:List<Long>,weights:List<String>,freight:Long,
-                       carrier:String?,reason:String)=db.withTransaction {
+                       carrier:String?,reason:String,receivedOn:String?=null)=db.withTransaction {
         val data=dao.trading()
         val old=data.invoice(data.latest.first { it.id==bill })
         check(expectedVersion==old.header.version && prices.size==old.lines.size && weights.size==prices.size)
         require(reason.isNotBlank() && (freight==0L || carrier!=null))
         if(carrier!=old.header.carrier) require(data.links.none {it.bill==bill && it.role=="Доставка"})
-        val next=old.header.copy(version=expectedVersion+1,freight=freight,carrier=carrier,reason=reason)
+        val day=receivedOn ?: old.header.day
+        require(LocalDate.parse(day).toString()==day && day.length==10)
+        val next=old.header.copy(day=day,version=expectedVersion+1,freight=freight,carrier=carrier,reason=reason)
         val book=db.journal().ledger()
         require(prices.fold(0L,Math::addExact)>=data.paid(bill,"Товар",book) && freight>=data.paid(bill,"Доставка",book))
         val catalog=db.catalogDao().catalog()
@@ -146,7 +148,11 @@ class Purchases(private val db:PilotDb) {
             dao.detail(line.copy(shipping=fees[i].freight))
             val moves=stock.actionRows(bill+"/"+i)
             check(moves.size==line.part().quantities.size)
-            moves.forEachIndexed { j,move->stock.revalue(move.item,fees[i].total(j)) }
+            moves.forEachIndexed { j,move->
+                check(move.reference==bill && move.day==old.header.day && move.reason==RECEIPT)
+                if(day!=move.day) stock.correctReceiptDate(move,day)
+                stock.revalue(move.item,fees[i].total(j))
+            }
         }
         Workshop(db).reprice()
     }

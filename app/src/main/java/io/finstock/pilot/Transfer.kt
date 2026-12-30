@@ -198,7 +198,7 @@ private fun verifyImportedPurchases(s:SalesState,sql:SupportSQLiteDatabase) {
         checkImport(firstLines.isNotEmpty() && latest.version==history.size,at+" · версии или строки")
         for((i,h) in history.withIndex()) {
             checkImport(h.version==history.size-i && h.place==initial.place && h.supplier==initial.supplier &&
-                h.day==initial.day && h.freight>=0 && (h.freight==0L || h.carrier!=null) &&
+                h.day.length==10 && h.orderRef==initial.orderRef && h.freight>=0 && (h.freight==0L || h.carrier!=null) &&
                 (h.version==1 || h.reason.isNotBlank()),at+" · история закупки или доставка")
             val lines=trade.invoice(h).lines
             checkImport(lines.size==firstLines.size,at+" · изменилось число позиций")
