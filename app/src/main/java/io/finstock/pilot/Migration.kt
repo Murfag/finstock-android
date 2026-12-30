@@ -6,7 +6,9 @@ import androidx.room.withTransaction
 import java.time.LocalDate
 
 data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,val totals:List<String>,val changes:List<String> = emptyList(),
-                          val valuations:List<PmBasis> = emptyList())
+                          val valuations:List<PmBasis> = emptyList(),val workbookBytes:Int=0) {
+    val cells=trial.next.sheets.sumOf {it.columns.size*it.rows.size}
+}
 data class Cutover(val day:String,val year:Int?,val place:String,val zone:String,val currencies:Map<String,String>,
                    val ignored:Set<Int> = emptySet(),val edits:Map<Int,String> = emptyMap(),val loans:Set<Int> = emptySet(),
                    val manualRub:Map<Int,Long> = emptyMap())
@@ -121,9 +123,18 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
             sandbox.sourceDao().store(rows)
             rows
         }
-        val preview=sandbox.inspect(sandbox.exportAll(),current)
+        val next=sandbox.exportAll()
+        // Check the actual portable format before offering to accept this snapshot.
+        val workbookBytes=try {
+            Exchange.write(next).size
+        } catch(e:ImportIssue) {
+            throw e
+        } catch(e:IllegalArgumentException) {
+            throw ImportIssue("Не удалось собрать полную книгу. Проверьте длину полей и объём данных. Перенос не применён.")
+        }
+        val preview=sandbox.inspect(next,current)
         if(exportAll().sheets!=current.sheets) throw ImportIssue("Данные изменились во время сверки")
         val after=sandbox.controlTotals()
-        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations)
+        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes)
     } finally {sandbox.close()}
 }

@@ -345,4 +345,62 @@ class MigrationDbTest {
             check(db.journal().wallets().isEmpty())
         } finally {db.close()}
     }
+
+    @Test fun financeBatchMatchesManualPostingAndRollsBackOnLaterConflict()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        val regular=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            for(j in listOf(db.journal(),regular.journal())) {
+                j.setup(Profile(),legacyWallets[0],legacyWallets[1])
+                j.saveCategory(Category("c",0,"Покупки"))
+            }
+            val rows=(1..260).map {n->
+                val key="pm-t-"+n
+                if(n==3) Draft(action=key,kind=2,wallet="card",target="cash",amount="830",received="10",day=opts.day)
+                else Draft(action=key,kind=0,wallet=if(n==4) "cash" else "card",amount="1",categoryId="c",day=opts.day)
+            }
+            val dao=db.journal()
+            val empty=db.exportAll()
+            check(runCatching {dao.importFinanceRows(rows+rows.first())}.isFailure)
+            check(db.exportAll().sheets==empty.sheets)
+            check(runCatching {dao.importFinanceRows(rows+rows.last().copy(action="pm-end",document="pm-end",categoryId="absent"))}.isFailure)
+            check(db.exportAll().sheets==empty.sheets)
+            dao.importFinanceRows(rows)
+            val j=regular.journal()
+            for(r in rows) check(j.commit(r,source="FinancePM"))
+            fun Ledger.normalized()=live.map {it.copy(revision=it.revision.copy(recorded=0))}
+            val actual=dao.ledger()
+            val reference=j.ledger()
+            check(actual.normalized()==reference.normalized())
+            check(actual.valuation.costs==reference.valuation.costs && actual.balances==reference.balances)
+            check(runCatching {dao.importFinanceRows(rows)}.isFailure)
+            check(dao.ledger()==actual)
+        } finally {db.close();regular.close()}
+    }
+
+    @Test fun longSameDayHistorySurvivesPreviewAndExcel()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val count=16000
+            val payments=(1..count).joinToString(",") {n->
+                """{"id":"x$n","available":1,"source":0,"type":2,"sum":"0.25","date":"1704067200000","categoryId":2,"accountId":11,"name":"Проезд"}"""
+            }
+            val data=sample.substringBefore("\"transactions\":")+""""transactions":[$payments],"transfers":[]}"""
+            val start=System.nanoTime()
+            val trial=db.migrate(context,data,true,opts)
+            val staged=System.nanoTime()
+            check(db.journal().wallets().isEmpty())
+            check(trial.archive.count {it.type=="Операция"}==count)
+            check(trial.cells in 400000..MAX_CELLS && trial.workbookBytes in 1..MAX_FILE)
+            val next=trial.trial.next
+            val restored=Exchange.read(Exchange.write(next))
+            check(restored.sheets==next.sheets)
+            val docs=restored.table("Document").rows
+            check(docs.size==count && docs.first().first()=="pm-t-x1" && docs.last().first()=="pm-t-x16000")
+            val journal=restored.table("Movement")
+            check(journal.rows.sumOf {requireNotNull(it[journal.columns.indexOf("amount")]).toLong()}== -400000L)
+            println("Synthetic FinancePM 16000, cells="+trial.cells+", bytes="+trial.workbookBytes+
+                ", preview ms="+(staged-start)/1000000+", XLSX round trip ms="+(System.nanoTime()-staged)/1000000)
+        } finally {db.close()}
+    }
 }

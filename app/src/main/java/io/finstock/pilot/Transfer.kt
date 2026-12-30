@@ -83,7 +83,7 @@ private fun readState(sql:SupportSQLiteDatabase):Snapshot {
         sql.query("SELECT * FROM `${table.name}` ORDER BY rowid").use { c->
             while(c.moveToNext()) {
                 count+=table.columns.size
-                require(count<=MAX_CELLS)
+                if(count>MAX_CELLS) throw ImportIssue("В полной книге больше "+MAX_CELLS+" ячеек данных. Операция прервана, исходные данные сохранены.")
                 rows+=List(c.columnCount) {i->if(c.isNull(i)) null else c.getString(i)}
             }
         }

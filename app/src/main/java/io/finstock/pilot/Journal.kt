@@ -339,17 +339,15 @@ abstract class Journal {
         addDependency(Dependency(parent, child))
     }
 
-    @Transaction
-    open suspend fun commit(row: Draft, cancel: Boolean = false, source: String = "Вручную"): Boolean {
+    private suspend fun preparePosting(
+        row:Draft,cancel:Boolean,source:String,available:Map<String,Wallet>,prior:Posted?,directory:Directory?
+    ):Posted {
         require(row.kind in 0..2 && row.base >= 0 && row.document.isNotBlank() && row.action.isNotBlank())
         require(row.day.length == 10 && java.time.LocalDate.parse(row.day).toString() == row.day)
-        val available = wallets().associateBy { it.id }
         val from = available.getValue(row.wallet)
         val to = if (row.kind == 2) available.getValue(row.target) else null
         require(to == null || from.id != to.id)
         if (!cancel) require(listOfNotNull(from,to).all { !it.archived && it.since <= row.day })
-        val prior = history(row.document).firstOrNull()
-        val directory = if (row.categoryId!=null) Directory(categories()) else null
         val label = when {
             cancel -> requireNotNull(prior).revision.label
             to!=null -> from.name + " → " + to.name
@@ -380,7 +378,55 @@ abstract class Journal {
         val rev = Revision(row.action, row.document, Math.incrementExact(row.base), row.day, row.kind,
             label, row.business, cancel, source, System.currentTimeMillis(), categoryId, row.title.trim(),
             row.note.trim(), splitTags(row.tags).joinToString(","), if(to!=null && from.currency!=to.currency) row.rate.trim() else "",basis)
-        val proposed = Posted(rev, from.id, debit, to?.id, credit,fee)
+        return Posted(rev,from.id,debit,to?.id,credit,fee)
+    }
+
+    @Query("SELECT EXISTS(SELECT 1 FROM Document)")
+    protected abstract suspend fun hasDocuments():Boolean
+    @Insert protected abstract suspend fun addDocuments(rows:List<Document>)
+    @Insert protected abstract suspend fun addRevisions(rows:List<Revision>)
+    @Insert protected abstract suspend fun addMovements(rows:List<Movement>)
+
+    // One initial snapshot only. PRIMARY KEY conflicts abort the entire batch.
+    // Keep insertion order so that same-day inventory of foreign cash is stable.
+    @Transaction
+    open suspend fun importFinanceRows(rows:List<Draft>) {
+        check(!hasDocuments() && draft()==null)
+        val available=wallets().associateBy {it.id}
+        val directory=Directory(categories())
+        for(start in rows.indices step 256) {
+            val chunk=rows.subList(start,minOf(start+256,rows.size))
+            val documents=ArrayList<Document>(chunk.size)
+            val revisions=ArrayList<Revision>(chunk.size)
+            val movements=ArrayList<Movement>(chunk.size*2)
+            for(row in chunk) {
+                require(row.base==0 && row.action==row.document && row.action.startsWith("pm-"))
+                require(row.fee.isEmpty() && (row.kind==2 || row.categoryId!=null))
+                val entry=preparePosting(row,false,"FinancePM",available,null,directory)
+                documents.add(Document(row.document))
+                revisions.add(entry.revision)
+                movements.add(Movement(row.action,0,entry.wallet,entry.amount))
+                entry.target?.let {movements.add(Movement(row.action,1,it,requireNotNull(entry.received)))}
+            }
+            addDocuments(documents)
+            addRevisions(revisions)
+            addMovements(movements)
+        }
+        if(available.values.any {it.isLoanSettlement}) ledger().verifyLoans()
+    }
+
+    @Transaction
+    open suspend fun commit(row: Draft, cancel: Boolean = false, source: String = "Вручную"): Boolean {
+        val available=wallets().associateBy {it.id}
+        val prior=history(row.document).firstOrNull()
+        val directory=if(row.categoryId!=null) Directory(categories()) else null
+        val proposed=preparePosting(row,cancel,source,available,prior,directory)
+        val rev=proposed.revision
+        val from=available.getValue(proposed.wallet)
+        val to=proposed.target?.let {available.getValue(it)}
+        val debit=proposed.amount
+        val credit=proposed.received
+        val fee=proposed.fee
         action(row.action)?.let {
             check(it.copy(creation=0,revision = it.revision.copy(recorded = rev.recorded)) == proposed)
             return false

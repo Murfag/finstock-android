@@ -214,6 +214,7 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover,
         for(link in links) mark(link,LOAN_IMPORTED,"Связь · "+account.name)
     }
     if(options.loans!=selected.keys) throw ImportIssue("Проверьте выбранные займы и дату среза")
+    val postings=ArrayList<Draft>(moves.size)
     val expected=wallets.mapValues {it.value.opening}.toMutableMap()
     for(a in moves.values.sortedBy {it.time()}) {
         if(a.id in to) continue
@@ -234,7 +235,7 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover,
                 wallet=if(sent) left.id else loan.id,target=if(sent) loan.id else left.id,
                 amount=display(value),title=if(a["source"]=="2") "Открытие займа" else "Возврат займа",
                 note=listOf(a["name"],a["description"]).filter {it.isNotBlank()}.joinToString(" · ").take(256))
-            check(j.commit(draft,source="FinancePM"))
+            postings.add(draft)
             expected[a["accountId"]]=Math.addExact(expected.getValue(a["accountId"]),if(sent) -value else value)
             mark(a,LOAN_IMPORTED,draft.document+" · "+loan.name,day)
             continue
@@ -263,11 +264,13 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover,
             incomeRub=rub?.let(::display).orEmpty(),
             received=received?.let(::display).orEmpty(),categoryId=if(p==null) "pm-"+requireNotNull(category).id else null,
             title=a["name"].take(256),note=a["description"].take(256))
-        check(j.commit(draft,source="FinancePM"))
+        postings.add(draft)
         expected[a["accountId"]]=Math.addExact(expected.getValue(a["accountId"]),if(kind==1) amount else -amount)
         if(b!=null) expected[b["accountId"]]=Math.addExact(expected.getValue(b["accountId"]),requireNotNull(received))
         for(r in listOfNotNull(a,b,p)) mark(r,if(p==null) "Операция" else "Перевод",doc,day)
     }
+    j.importFinanceRows(postings)
+    postings.clear()
     val ledger=j.ledger()
     for((w,total) in selected.values) {
         check(ledger.balances.getValue(w.id)==total)
