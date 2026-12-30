@@ -94,7 +94,14 @@ def finance(nodes):
                         and not ui.find(nodes,".*replace.*")):
                     nodes = ui.action(nodes, "Save", "create-local-file")
                     time.sleep(3)
-                    ui.snapshot("database-landing")
+                    nodes = ui.snapshot("database-landing")
+                    if ui.find(nodes, r"Enter password [(]optional[)]") and ui.find(nodes, "Just for .emb file"):
+                        # Empty, synthetic .mmb on the disposable device. No encrypted file.
+                        nodes = ui.action(nodes, "OK", "empty-mmb")
+                        time.sleep(4)
+                        nodes = ui.snapshot("after-empty-mmb")
+                        if ui.find(nodes, "Create account|Add Account"):
+                            select(nodes, "Create account|Add Account", "new-account")
                 break
         button = ui.find(nodes, "Skip|Get started|Start fresh|Start from scratch|Next|Continue|"
                                "Create new database|New database|Create a new database|Done|Finish|"
@@ -105,7 +112,18 @@ def finance(nodes):
         nodes = ui.tap(button, "intro-"+str(i))
         if previous == [p["label"] for p in nodes]:
             break
-    launch("reopen")
+    nodes = launch("reopen")
+    if project == "myexpenses":
+        expense = ui.find(nodes, r"New Transaction [(]Expense[)]")
+        if expense:
+            nodes = ui.tap(expense, "expense-entry")
+            if ui.find(nodes, "Expense") and ui.find(nodes, "Income"):
+                nodes = select(nodes, "Income", "income-entry")
+                if ui.find(nodes, "Transfer"):
+                    select(nodes, "Transfer", "transfer-entry")
+            nodes = launch("return-home")
+            if ui.find(nodes, "More options"):
+                select(nodes, "More options", "transaction-types")
 
 
 if __name__ == "__main__":
