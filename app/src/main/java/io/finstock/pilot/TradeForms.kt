@@ -40,7 +40,7 @@ fun PartyEditor(start:Party,contacts:List<Party> = emptyList(),save:(Party)->Uni
 
 fun moneyOrZero(value:String)=if(value.isBlank() || value.matches(Regex("0([.,]0{1,2})?"))) 0L else minor(value)
 
-private fun TradeState.availablePayments(maximum:Long)=book.live.filter { row->
+internal fun TradeState.availablePayments(maximum:Long)=book.live.filter { row->
     row.revision.kind==0 && row.revision.business &&
         accounts.any {it.id==row.wallet} && -row.amount<=maximum &&
         data.links.none {it.document==row.revision.document} &&

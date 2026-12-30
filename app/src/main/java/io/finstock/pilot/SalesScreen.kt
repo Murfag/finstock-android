@@ -222,6 +222,19 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                         if(d.clientPays) Text("Клиент оплачивает напрямую") else {
                             val paid=s.trade.data.paid(deal,OUTBOUND_FREIGHT,s.trade.book)
                             Text("Возмещение "+display(d.compensation)+" ₽ · свои затраты "+display(d.shipping-d.compensation)+" ₽")
+                            Text("Перечислено перевозчику · "+rubles(paid))
+                            for(link in s.trade.data.links.filter {it.bill==deal && it.role==OUTBOUND_FREIGHT}) key(link.document) {
+                                val p=s.cash.getValue(link.document)
+                                val name=s.trade.book.wallets.first {it.id==p.wallet}.name
+                                Text(dateLabel(p.revision.day)+" · "+name+" · "+rubles(-p.amount))
+                                var confirm by remember {mutableStateOf(false)}
+                                TextButton({confirm=true}) {Text("Снять привязку платежа")}
+                                if(confirm) AlertDialog(onDismissRequest={confirm=false},
+                                    title={Text("Снять привязку доставки?")},
+                                    text={Text("Деньги на счёт не вернутся. Расход попадёт в общие затраты ИП. Если это тот же платёж, свяжите его заново, чтобы избежать двойного учёта.")},
+                                    confirmButton={TextButton({confirm=false;write("deal") {sales.releaseFreight(link)}},enabled=!busy) {Text("Снять привязку")}},
+                                    dismissButton={TextButton({confirm=false}) {Text("Назад")}})
+                            }
                             if(paid<d.shipping) OutlinedButton({go("freight")}) {Text("Перевозчику осталось "+display(d.shipping-paid)+" ₽")}
                         }
                     }

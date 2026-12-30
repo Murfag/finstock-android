@@ -229,10 +229,25 @@ class Sales(private val db:PilotDb) {
         val d=s.data.deals.first {it.id==id}
         val left=d.shipping-s.trade.data.paid(id,OUTBOUND_FREIGHT,s.trade.book)
         require(p.amount in 1..left && s.trade.accounts.any {it.id==p.wallet})
-        val row=Draft(kind=0,wallet=p.wallet,amount=display(p.amount),day=p.day,business=true,
-            label=OUTBOUND_FREIGHT,title=d.carrier,note="Доставка по продаже "+id)
-        check(db.journal().commit(row,source=OUTBOUND_FREIGHT))
-        db.tradeDao().attach(TradeLink(row.document,id,d.customer,OUTBOUND_FREIGHT))
+        val j=db.journal()
+        val document=if(p.existing==null) {
+            val row=Draft(kind=0,wallet=p.wallet,amount=display(p.amount),day=p.day,business=true,
+                label=OUTBOUND_FREIGHT,title=d.carrier,note="Доставка по продаже "+id)
+            check(j.commit(row,source=OUTBOUND_FREIGHT))
+            row.document
+        } else {
+            val r=s.cash.getValue(p.existing)
+            require(r.wallet==p.wallet && r.revision.day==p.day && r.amount== -p.amount &&
+                r.revision.business && r.revision.kind==0 && !j.isTax(p.existing) &&
+                j.tradeLink(p.existing)==null && j.links(p.existing).isEmpty() &&
+                s.trade.book.settlements.none {it.document==p.existing})
+            p.existing
+        }
+        db.tradeDao().attach(TradeLink(document,id,d.customer,OUTBOUND_FREIGHT))
+    }
+    suspend fun releaseFreight(link:TradeLink)=db.withTransaction {
+        require(link.role==OUTBOUND_FREIGHT && db.journal().tradeLink(link.document)==link)
+        db.tradeDao().detach(link.document)
     }
     suspend fun setNotice(n:DueNotice)=db.withTransaction {
         val s=db.salesState()

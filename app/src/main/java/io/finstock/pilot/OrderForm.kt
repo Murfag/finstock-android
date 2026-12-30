@@ -120,6 +120,11 @@ internal fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolea
     },enabled=!mustPick || picked.isNotEmpty()) {Text(if(lines.any {it.variant==v.id}) "Заменить строку" else "Добавить строку")}
     Text("Указано строк "+lines.size+" · "+display(lines.sumOf {it.total()})+" ₽")
     if(!ordering) {
+        if(orderId.isNotBlank()) {
+            val terms=s.data.orders.first {it.id==orderId}.note
+            if(terms.isNotBlank()) Text("Условия заказа · "+terms)
+            Text("Отдельная продажа получит свою дату прибыли после исполнения и полной оплаты. При нескольких отгрузках одной продажи нужно дождаться последней.")
+        }
         ToggleLabel("Клиент платит перевозчику напрямую",clientPays) {clientPays=it}
         Field(carrier,"Перевозчик") {carrier=it}
         Field(freight,"Стоимость доставки, ₽") {freight=it}
@@ -149,6 +154,8 @@ fun FreightForm(s:SalesState,d:Deal,done:(SettlementInput)->Unit) {
     var day by remember {mutableStateOf(todayLabel())}
     var amount by remember {mutableStateOf(display(left))}
     var error by remember {mutableStateOf(false)}
+    Text("Доставка · "+d.carrier+" · осталось "+rubles(left),style=MaterialTheme.typography.titleMedium)
+    Text("Если вы уже внесли расход, выберите его ниже. Нового списания не будет.")
     Choice("Счёт",wallet,s.trade.accounts,{it.name}) {wallet=it}
     Field(day,"Дата расчёта с перевозчиком") {day=it}
     Field(amount,"Оплата доставки, ₽") {amount=it}
@@ -157,4 +164,15 @@ fun FreightForm(s:SalesState,d:Deal,done:(SettlementInput)->Unit) {
         catch(_:Exception) {error=true}
     }) {Text("Оплатить перевозчику")}
     if(error) Text("Проверьте дату и сумму")
+    val options=s.trade.availablePayments(left)
+    if(options.isNotEmpty()) {
+        Text("Связать с расходом ИП",style=MaterialTheme.typography.titleMedium)
+        ReportPage(options) {p->
+            val row=p.revision
+            val name=s.trade.accounts.first {it.id==p.wallet}.name
+            TextButton({done(SettlementInput(OUTBOUND_FREIGHT,row.day,-p.amount,p.wallet,row.document))}) {
+                Text(dateLabel(row.day)+" · "+name+" · "+row.label+" · "+rubles(-p.amount)+" · "+row.document.take(8))
+            }
+        }
+    }
 }

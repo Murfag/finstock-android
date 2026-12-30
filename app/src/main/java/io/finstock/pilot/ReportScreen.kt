@@ -106,6 +106,14 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         Text(d.note)
                         s.sold(doc).forEach {l->Text(d.service.ifBlank {s.trade.item(l.variant).name}+" · "+l.quantity+" "+l.unit+" × "+l.price+" ₽")}
                         Text("Доставка "+rubles(d.shipping)+" · возмещение "+rubles(d.compensation)+" · прямые "+rubles(d.direct))
+                        if(d.freight>0) {
+                            Text(d.carrier+" · "+(if(d.clientPays) "оплачивает покупатель" else "оплачивает ИП")+
+                                " · "+rubles(d.freight)+(d.perKg()?.let {" · "+rubles(it)+"/кг"} ?: ""))
+                            for(l in s.trade.data.links.filter {it.bill==d.id && it.role==OUTBOUND_FREIGHT}) {
+                                val p=s.cash.getValue(l.document)
+                                Text(dateLabel(p.revision.day)+" · "+a.book.wallets.first {it.id==p.wallet}.name+" · "+rubles(p.amount))
+                            }
+                        }
                         for(h in s.data.transfers.filter {it.deal==doc}) Text("Исполнение "+dateLabel(h.day))
                         for(c in s.data.credits.filter {it.deal==doc}) Text(dateLabel(s.cash.getValue(c.document).revision.day)+" · "+rubles(c.amount))
                     }

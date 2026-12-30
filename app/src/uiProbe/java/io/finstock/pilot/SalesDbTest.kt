@@ -13,6 +13,45 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class SalesDbTest {
+    @Test fun directCarrierAndExistingFreightExpenseDoNotDuplicateCosts()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val day="2026-03-01"
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            db.tradeDao().saveParty(Party("client","Покупатель",customer=true))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Товар","100","шт"),emptyMap())
+            db.stockDao().savePlace(Place("s","Цех"))
+            val item=db.stockDao().receive("opening","v","s",day,"",START_STOCK,listOf(Intake("2",20000L))).single()
+            val sales=Sales(db)
+            val h=Deal("seller","client",day,carrier="Перевозчик",kg="130",freight=40000L,compensation=15000L)
+            val direct=h.copy(id="buyer",clientPays=true,compensation=0L)
+            for(d in listOf(h,direct)) {
+                sales.create(d,listOf(Sold(d.id,"v","1","1000","шт")))
+                sales.deliver(Handover("ship/"+d.id,d.id,day,"s"),mapOf(item to "1"))
+            }
+            val a=db.salesState()
+            check(a.result(h).expected==65000L && a.result(direct).expected==90000L)
+            check(h.perKg()==308L && j.ledger().live.isEmpty())
+            val expense=Draft(kind=0,day=day,wallet="card",label="Отправка",business=true,amount="400")
+            j.commit(expense)
+            val payment=SettlementInput(OUTBOUND_FREIGHT,day,40000L,"card",expense.document)
+            check(runCatching {sales.payFreight(direct.id,payment)}.isFailure)
+            check(runCatching {sales.payFreight(h.id,payment.copy(day="2026-03-02"))}.isFailure)
+            sales.payFreight(h.id,payment)
+            check(runCatching {sales.payFreight(h.id,payment)}.isFailure)
+            val report=db.analytics()
+            check(report.book.live.size==1 && report.book.balances["card"]==960000L)
+            check(report.report(day,day,methods.first()).common.isEmpty())
+            check(report.sales.result(h).paid==0L && report.sales.result(h).expected==65000L)
+            check(db.inspect(db.exportAll()).same)
+            sales.releaseFreight(report.sales.trade.data.links.single())
+            check(db.analytics().report(day,day,methods.first()).common.sumKnown()==40000L)
+            sales.payFreight(h.id,payment)
+            check(j.ledger().live.size==1)
+        }
+    }
+
     @Test fun preselectedUnitsAreNotReservedAndCannotSilentlyChange()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {
