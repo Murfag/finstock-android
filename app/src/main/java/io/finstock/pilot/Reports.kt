@@ -458,12 +458,17 @@ internal fun List<WalletPeriod>.loanDues(lent:Boolean):List<Figure> =
 // Use the original transaction order, including for different exchanges on the same day.
 // The first balance is after any opening amount and before the first movement of the period.
 internal fun Ledger.walletPeriods(range:ClosedRange<String>,lines:List<CashLine> = cashLines(range)):List<WalletPeriod> {
+    if(!orderedDays) return fullWalletPeriods(range,lines)
     val byId=lines.groupBy {it.wallet.id}
-    val visible=wallets.filter {it.since<=range.endInclusive}
-    if(orderedDays) return visible.map {w->
+    return wallets.filter {it.since<=range.endInclusive}.map {w->
         WalletPeriod(w,range.endInclusive,valuation.atDate(w,range.start,false),
             valuation.atDate(w,range.endInclusive,true),byId[w.id].orEmpty())
     }
+}
+
+internal fun Ledger.fullWalletPeriods(range:ClosedRange<String>,lines:List<CashLine>):List<WalletPeriod> {
+    val byId=lines.groupBy {it.wallet.id}
+    val visible=wallets.filter {it.since<=range.endInclusive}
     val before=Valuation(wallets,live.filter {it.revision.day<range.start}).state
     val after=Valuation(wallets,live.filter {it.revision.day<=range.endInclusive}).state
     return visible.map {w->

@@ -637,6 +637,12 @@ class JournalScreenTest {
         }
         click("Настройки")
         tap("Excel, PDF и полная копия")
+        tap("Сверить смену периодов")
+        ui.waitUntil(30000) {ui.onAllNodesWithText("Сверка периодов прошла",substring=true).fetchSemanticsNodes().size==1}
+        ui.onNodeWithText("Полный расчёт ·",substring=true).assertExists()
+        ui.onNodeWithText("По индексу ·",substring=true).assertExists()
+        ui.onNodeWithText("Выгрузить полную книгу").assertIsNotEnabled()
+        check(snapshot()==before)
         tap("Проверить отчёты и восстановление")
         ui.waitUntil(30000) {ui.onAllNodesWithText("Пробное восстановление прошло",substring=true).fetchSemanticsNodes().size==1}
         ui.onNodeWithText("Копия не сохранена",substring=true).assertExists()

@@ -344,6 +344,13 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                 val last=parseDate(to)
                 db.checkProfile(context,first,last,method).summary(first,last,method)
             }}) {Text("Проверить отчёты и восстановление")}
+            Text("Сверка периодов сравнивает остатки по всем счетам на одном снимке журнала. До 84 дней проверяются все дни, для более длинного периода выбираются 12 недель. Файл и подключение к интернету не нужны.")
+            OutlinedButton({task {
+                val first=parseDate(from)
+                val last=parseDate(to)
+                val book=db.journal().ledger()
+                withContext(Dispatchers.Default) {book.checkPeriods(first,last).summary(first,last)}
+            }}) {Text("Сверить смену периодов")}
         }
     }
 }

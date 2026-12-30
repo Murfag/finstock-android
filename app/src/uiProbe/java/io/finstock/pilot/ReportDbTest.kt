@@ -509,4 +509,47 @@ class ReportDbTest {
             check(Exchange.write(snapshot,report=true).size>500)
         }
     }
+
+    @Test fun periodSamplesCoverLeapDayAndKeepBothEndsOfLongSelections() {
+        val first=java.time.LocalDate.of(2024,2,26)
+        for(days in listOf(1,6,7,8,28,84,85,365,366,1800)) {
+            val last=first.plusDays(days-1L)
+            val windows=checkWindows(first.toString(),last.toString())
+            check(windows.first().start==first.toString() && windows.last().endInclusive==last.toString())
+            check(windows.size==minOf(12,(days+6)/7))
+            check(windows.zipWithNext().all {(a,b)->a.endInclusive<b.start})
+            val covered=windows.sumOf {w->
+                val count=java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(w.start),
+                    java.time.LocalDate.parse(w.endInclusive))+1
+                check(count in 1L..7L)
+                count
+            }
+            check(covered==minOf(days,84).toLong())
+        }
+        check(runCatching {checkWindows("2026-02-01","2026-01-31")}.exceptionOrNull() is ImportIssue)
+    }
+
+    @Test fun devicePeriodCheckReadsOnlyOneSnapshotAndExposesNoAccountDetails()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0].copy(name="A-private-wallet"),legacyWallets[1])
+            val first="2026-01-01"
+            val last="2026-01-14"
+            val transfer=Draft(kind=2,wallet="card",target="cash",day=first,amount="8300",received="100",fee="5")
+            j.commit(transfer)
+            j.commit(Draft(kind=0,wallet="cash",day=last,amount="10",label="Private-category"))
+            j.commit(Draft(kind=0,wallet="card",day="2026-02-01",amount="20",label="Другой период"))
+            val before=db.exportAll()
+            val snapshot=j.ledger()
+            val audit=snapshot.checkPeriods(first,last)
+            check(audit.windows==2 && audit.total==3 && audit.sampled==2 && audit.detailRows==4)
+            check(audit.replayUs>=0 && audit.indexedUs>=0)
+            val text=audit.summary(first,last)
+            check(listOf("A-private-wallet","Private-category",transfer.document,"8300,00","USD").none {it in text})
+            val empty=snapshot.checkPeriods("2026-01-02","2026-01-13")
+            check(empty.sampled==0 && "нет операций" in empty.summary("2026-01-02","2026-01-13"))
+            check(runCatching {snapshot.copy(rows=snapshot.rows.reversed()).checkPeriods(first,last)}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll()==before)
+        }
+    }
 }

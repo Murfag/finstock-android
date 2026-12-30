@@ -65,6 +65,8 @@ suspend fun volumeProbe(ctx:Context,days:Int=600,windows:(String)->Unit={}):Stri
             check(Exchange.read(bytes)==file)
             lap()
             windows(compareBoundaries(model.book,start,days))
+            val audit=model.book.checkPeriods(first,last)
+            check(audit.windows==12 && audit.total==days*7 && audit.sampled==588 && audit.detailRows==588)
             file
         }
         open().withDatabase {db->
