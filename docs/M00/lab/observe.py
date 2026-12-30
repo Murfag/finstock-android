@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import time
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -331,17 +332,6 @@ def reports(nodes):
             nodes = back('return-'+str(i))
 
 
-def settings(nodes):
-    exchange(nodes)
-    # This profile was created by this job on the disposable AVD only.
-    if os.getenv('RUNNER_ENVIRONMENT')!='github-hosted' or shell('getprop','ro.kernel.qemu')!='1':
-        raise RuntimeError('No profile reset outside disposable CI')
-    if shell('pm','clear',PKG)!='Success':
-        raise RuntimeError('Unable to isolate the next synthetic case')
-    shell('cmd','locale','set-app-locales',PKG,'--locales','ru-RU')
-    expense_cycle(start())
-
-
 def panels(nodes):
     for title in ['Валюты','Настройки']:
         shell('input','swipe',550,1500,550,200,380)
@@ -389,6 +379,8 @@ def open_export(first):
     nodes = action(nodes,'Use this folder|Использовать эту папку','selected-folder')
     if find(nodes,'.*'+FOLDER+'.*') and find(nodes,'.*Finance.*'):
         nodes = action(nodes,'Allow|Разрешить','confirm-folder')
+        if find(nodes,'Настройки пользователя'):
+            nodes = action(nodes,'Экспорт & Импорт','storage-first')
     return nodes
 
 
@@ -396,27 +388,44 @@ def read_files(stage):
     folder='/sdcard/'+FOLDER
     files=shell('find',folder,'-type','f').splitlines()
     result=[]
-    for f in files[:12]:
+    newest = -1
+    for f in sorted(files[:12]):
         if not re.fullmatch(re.escape(folder)+r'/[\w/ .()_-]+',f) or '..' in f:
             continue
         size=int(shell('stat','-c','%s',"'"+f+"'"))
         if size>2_000_000 or size<1:
             continue
-        raw=subprocess.check_output(['adb','exec-out','cat',"'"+f+"'"],timeout=20)
+        with tempfile.TemporaryDirectory() as work:
+            target=Path(work,'export.bin')
+            subprocess.run(['adb','pull',f,str(target)],timeout=25,check=True,capture_output=True)
+            raw=target.read_bytes()
+        if len(raw)!=size:
+            raise RuntimeError("Export size changed")
+        modified=int(shell('stat','-c','%Y',"'"+f+"'"))
         kind='other'
         if raw.startswith(bytes.fromhex('d0cf11e0a1b11ae1')):
             kind='OLE'
         elif raw.startswith(b'PK'):
             kind='ZIP'
-        elif raw.lstrip().startswith(b'<'):
+        elif raw.decode('utf-8-sig','ignore').lstrip().startswith('<'):
             kind='markup'
+            try:
+                doc=ET.fromstring(raw)
+                tags=[e.tag.split('}')[-1] for e in doc.iter()]
+                vals=[e.text for e in doc.iter() if e.text]
+                print('XML',doc.tag,'worksheets',tags.count('Worksheet'),'rows',tags.count('Row'),
+                      'amount present',any(v in vals for v in ('125.50','125.5','125,50','125,5')),flush=True)
+            except ET.ParseError:
+                print('Unrecognised markup',flush=True)
         elif raw.lstrip().startswith(b'{'):
             data=json.loads(raw)
             kind='JSON'
             if data.get('version')==2:
                 counts={k:len(data[k]) for k in ('accounts','transactions','transfers') if k in data}
                 print('Snapshot', stage, counts,flush=True)
-                if counts.get('accounts')==1 and data['accounts'][0].get('name')=='Pilot':
+                if (counts.get('accounts')==1 and data['accounts'][0].get('name')=='Pilot'
+                        and stage in ('before','after') and modified>=newest):
+                    newest=modified
                     print('Synthetic Pilot balance',stage,data['accounts'][0].get('balance'),flush=True)
                     Path(os.environ['RUNNER_TEMP'],'fixture-'+stage+'.data').write_bytes(raw)
         result.append((Path(f).suffix,kind,len(raw)))
@@ -427,8 +436,12 @@ def save_export(nodes, stage):
     if not find(nodes,'Экспорт') or not find(nodes,'Импорт:?|Экспорт & Импорт'):
         return nodes
     nodes=action(nodes,'Экспорт','local-'+stage)
-    if find(nodes, '.*[Ff]inance.*[.]data.*|.*экспорт.*') and not find(nodes,'.*отправить.*почт.*'):
-        nodes=action(nodes,'ОК|OK|Да|Сохранить','confirm-'+stage)
+    if find(nodes, 'Денежные перемещения') and find(nodes,FOLDER):
+        button=next((p for p in nodes if p['label']=='Экспорт' and p['tap']),None)
+        if button:
+            nodes=tap(button,'export-file-'+stage)
+    if find(nodes,'.*заменить.*|.*перезаписать.*'):
+        nodes=action(nodes,'ОК|OK|Да|Заменить','overwrite-lab-'+stage)
     time.sleep(2)
     read_files(stage)
     return nodes
@@ -445,20 +458,110 @@ def backup(nodes):
         nodes=action(nodes,'Экспорт','create-xls')
         time.sleep(2)
         read_files('xls')
+    nodes=open_export(False)
+    action(nodes,'Импорт','import-panel')
     paths=[Path(os.environ['RUNNER_TEMP'],'fixture-'+stage+'.data') for stage in ('before','after')]
-    if all(p.is_file() for p in paths):
+    if not all(p.is_file() for p in paths):
+        print('::warning::Incomplete pair of v2 snapshots')
+    else:
         subprocess.run(['python3','tools/compare_financepm.py',*paths],check=True)
     for p in paths:
         p.unlink(missing_ok=True)
+
+
+def history_detail(kind, marker):
+    title = 'Доходы' if kind=='Доход' else 'Перевод'
+    nodes = action(restart(),title,marker+'-history')
+    if not home(nodes):
+        row=next((p for p in nodes if p['label']==kind and p['point'][1]>315),None)
+        if row:
+            return tap(row,marker+'-detail')
+    return nodes
+
+
+def copy_delete(kind, units):
+    nodes=history_detail(kind,'updated')
+    if not find(nodes,'Редактировать'):
+        return
+    copy=next((p for p in nodes if p['tap'] and p['point']==[403,2169]),None)
+    if not copy:
+        return
+    nodes=tap(copy,'repeat')
+    keyboard()
+    nodes=snapshot('repeat-ready')
+    if not find(nodes,'Создание дохода|Создание перевода') or not find(nodes,units+'([.,]0+)?'):
+        return
+    nodes=action(nodes,'Сохранить','repeat-saved')
+    action(restart(),'Кошельки','balance-repeat')
+    for count in ([2,1] if kind=='Перевод' else [2]):
+        nodes=action(restart(),'Доходы' if kind=='Доход' else 'Перевод','remove-history')
+        rows=[n for n in nodes if n['label']==kind and n['point'][1]>315]
+        if len(rows)!=count or home(nodes):
+            return
+        nodes=tap(rows[0],'remove-detail')
+        button=next((n for n in nodes if n['tap'] and n['point']==[105,2169]),None)
+        if not button or not find(nodes,'Редактировать'):
+            return
+        nodes=tap(button,'remove-confirm')
+        if not find(nodes,'.*удалить.*'):
+            return
+        action(nodes,'Удалить','removed')
+        action(restart(),'Кошельки','balance-remove-'+str(count))
+
+
+def income_series(nodes):
+    wallet(nodes)
+    record(restart(),'Доходы','800','Зарплата')
+    action(restart(),'Кошельки','initial-income')
+    edit_amount(history_detail('Доход','income'),'900','income')
+    action(restart(),'Кошельки','updated-income')
+    copy_delete('Доход','900')
+    nodes=action(restart(),'Отчеты','list')
+    nodes=action(nodes,'Настраиваемый отчет','chart')
+    button=next((p for p in nodes if p['id']=='btn_filter'),None)
+    if button:
+        nodes=tap(button,'custom-filter')
+        nodes=action(nodes,'Доходы','custom-income')
+        nodes=action(nodes,'Сумма за день','custom-daily')
+        shell('input','swipe',550,2090,550,850,400)
+        nodes=snapshot('custom-more')
+        apply=next((p for p in nodes if p['id']=='btn_check'),None)
+        if apply:
+            tap(apply,'custom-result')
+
+
+def transfer_series(nodes):
+    exchange(nodes)
+    nodes=history_detail('Перевод','transfer')
+    nodes=action(nodes,'Редактировать','edit-transfer')
+    keyboard()
+    nodes=snapshot('ready-edit-transfer')
+    fields=[n for n in nodes if n['widget']=='EditText' and 650<n['point'][1]<885]
+    if not find(nodes,'Редактирование перевода') or len(fields)!=2:
+        return
+    for field,value in zip(fields,('4150','50')):
+        shell('input','tap',*field['point'])
+        shell('input','keyevent','KEYCODE_MOVE_END')
+        shell('input','keyevent',*['KEYCODE_DEL']*9)
+        shell('input','text',value)
+        keyboard()
+    nodes=snapshot('edited-transfer')
+    if find(nodes,'4150([.,]0+)?') and find(nodes,'50([.,]0+)?'):
+        action(nodes,'Сохранить','save-edited-transfer')
+        action(restart(),'Кошельки','updated-transfer')
+        copy_delete('Перевод','4150')
 
 
 if __name__ == '__main__':
     initial = start()
     if not home(initial):
         raise SystemExit('Home screen differs from the baseline. Inspect launch observations.')
-    {'forms':forms, 'reports':reports, 'settings':settings, 'panels':panels}[os.environ['SCENARIO']](initial)
+    # Choose the current checkpoints on three independent, empty profiles.
+    suites={'forms':backup,'reports':income_series,'settings':transfer_series,
+            'combined':forms,'report_matrix':reports,'expense':expense_cycle,'panels':panels}
+    suites[os.environ['SCENARIO']](initial)
     from evidence import observed
     checks = observed(report)
     print("Recorded views",len(report),checks)
-    if os.environ['SCENARIO']=='reports' and not all('opened-'+str(i) in checks for i in range(1,12)):
+    if os.environ['SCENARIO']=='report_matrix' and not all('opened-'+str(i) in checks for i in range(1,12)):
         raise SystemExit('Not all 11 report screens confirmed')
