@@ -63,6 +63,7 @@ fun ProcessScreen(db:PilotDb,close:()->Unit) {
     var busy by remember {mutableStateOf(false)}
     var rows by remember {mutableStateOf(emptyList<Projection>())}
     var request by remember {mutableStateOf<SupplyRequest?>(null)}
+    var batch by remember {mutableStateOf<String?>(null)}
     var exit by remember {mutableStateOf(false)}
     var dirty by remember {mutableStateOf(false)}
     fun update(next:ProcessPlan) {plan=next;rows=emptyList();problem="";dirty=true}
@@ -85,6 +86,11 @@ fun ProcessScreen(db:PilotDb,close:()->Unit) {
     DisposableEffect(Unit) {
         val job=scope.launch {try {reload()} catch(_:Exception) {problem="Ошибка чтения шаблонов"}}
         onDispose {job.cancel()}
+    }
+    val selectedBatch=batch
+    if(selectedBatch!=null) {
+        WorkshopScreen(db,selectedBatch) {batch=null;rows=emptyList();perform {reload()}}
+        return
     }
     val purchase=request
     if(purchase!=null) {
@@ -115,6 +121,7 @@ fun ProcessScreen(db:PilotDb,close:()->Unit) {
             if(busy) {LinearProgressIndicator();return@Sheet}
             if(p==null) {
                 Text("Производство",style=MaterialTheme.typography.headlineSmall)
+                Button({batch=""}) {Text("Работы и выпуск")}
                 Button({update(ProcessPlan(Recipe(uid(),0,""),emptyList()))}) {Text("Новый процесс")}
                 Text("Стартовые шаблоны",style=MaterialTheme.typography.titleMedium)
                 processExamples().forEach { example->
@@ -139,6 +146,16 @@ fun ProcessScreen(db:PilotDb,close:()->Unit) {
             if(rows.isNotEmpty()) {
                 Text(p.template.name+" · "+qty,style=MaterialTheme.typography.titleLarge)
                 Text("План без списания со склада")
+                if(!dirty && p.template.version>0) {
+                    var dest by remember {mutableStateOf(place)}
+                    val sites=s.places.filterNot {it.archived}
+                    Choice("Склад выпуска",dest,sites.map {it.id},{id->sites.first {it.id==id}.name}) {dest=it}
+                    Button({perform {
+                        val b=Production(uid(),p.template.id,p.template.version,qty,place,dest,order)
+                        Workshop(db).start(b)
+                        leave();batch=b.id
+                    }}) {Text("Запустить производство")}
+                } else Text("Для запуска сохраните версию и откройте её из списка.")
                 for(row in rows) {
                     val r=row.rule
                     HorizontalDivider()

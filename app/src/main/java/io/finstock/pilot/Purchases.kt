@@ -137,5 +137,6 @@ class Purchases(private val db:PilotDb) {
             check(moves.size==line.part().quantities.size)
             moves.forEachIndexed { j,move->stock.revalue(move.item,fees[i].total(j)) }
         }
+        Workshop(db).reprice()
     }
 }

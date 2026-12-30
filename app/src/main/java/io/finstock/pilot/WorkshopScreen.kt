@@ -1,0 +1,242 @@
+package io.finstock.pilot
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import java.time.LocalDate
+import java.math.RoundingMode
+import kotlinx.coroutines.launch
+
+val activities=listOf("Производство","Услуга","Закупка","Дорога","Упаковка","Доставка","Консультация","Общение")
+fun todayLabel()=dateLabel(LocalDate.now().toString())
+
+@Composable
+fun TimeForm(ref:String,logs:List<WorkLog>,save:(WorkLog)->Unit) {
+    var day by remember {mutableStateOf(todayLabel())}
+    var activity by remember {mutableStateOf(activities.first())}
+    var hours by remember {mutableStateOf("")}
+    var minutes by remember {mutableStateOf("")}
+    var note by remember {mutableStateOf("")}
+    var reference by remember {mutableStateOf(ref)}
+    var error by remember {mutableStateOf(false)}
+    if(ref.isBlank()) Field(reference,"Заказ, работа или документ") {reference=it}
+    Field(day,"Дата работы") {day=it}
+    Choice("Вид",activity,(activities+logs.map {it.activity}).distinct(),{it}) {activity=it}
+    Field(activity,"Название работы") {activity=it}
+    Field(hours,"Часы") {hours=it}
+    Field(minutes,"Минуты") {minutes=it}
+    Field(note,"Комментарий") {note=it}
+    Button({
+        try {
+            val duration=if(hours.isBlank() && minutes.isBlank()) null else {
+                val h=hours.ifBlank {"0"}.toInt()
+                val m=minutes.ifBlank {"0"}.toInt()
+                require(h in 0..24 && m in 0..59 && h*60+m in 1..1440)
+                h*60+m
+            }
+            require(reference.isNotBlank() && activity.isNotBlank())
+            save(WorkLog(uid(),reference,parseDate(day),activity,duration,note))
+        } catch (_:Exception) {error=true}
+    }) {Text("Записать работу")}
+    if(error) Text("Укажите основание, дату, вид работы и корректное время или оставьте длительность пустой.")
+}
+
+@Composable
+private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,submit:(Completion,List<Usage>,List<OutputPart>)->Unit) {
+    val outputs=targets.filter {it.role==OUTPUT}
+    var parts by remember {mutableStateOf(outputs.map { OutputPart(it.variant,it.base) })}
+    val active=s.active().filter {it.item.place in listOf(b.fromSite,b.toSite)}
+    val planned=targets.filter {it.role==INPUT}.map {it.variant}
+    var day by remember {mutableStateOf(todayLabel())}
+    var consumed by remember {mutableStateOf(emptyMap<String,String>())}
+    var destination by remember {mutableStateOf(emptyMap<String,Int>())}
+    var span by remember {mutableStateOf("")}
+    var direct by remember {mutableStateOf("")}
+    var note by remember {mutableStateOf("")}
+    var estimate by remember {mutableStateOf(false)}
+    var totalLoss by remember {mutableStateOf(false)}
+    var error by remember {mutableStateOf("")}
+    var confirm by remember {mutableStateOf(false)}
+    var search by remember {mutableStateOf("")}
+    var showExtras by remember {mutableStateOf(false)}
+    fun name(id:String)=s.catalog.variants.first {it.id==id}.name
+    Text("Фактический расход",style=MaterialTheme.typography.titleLarge)
+    Field(day,"Дата этапа") {day=it}
+    Field(search,"Поиск по названию или партии") {search=it}
+    ToggleLabel("Показать дополнительные материалы",showExtras) {showExtras=it}
+    val lines=active.filter {x->consumed.containsKey(x.item.id) || ((x.item.variant in planned || showExtras) &&
+        (name(x.item.variant)+" "+x.item.batch).contains(search,true))}
+    if(lines.isEmpty()) Text("Нет доступных материалов. Проверьте склад или оформите закупку.")
+    for(x in lines) key(x.item.id) {
+        val id=x.item.id
+        val v=s.catalog.variants.first {it.id==x.item.variant}
+        val unit=s.catalog.typeOf(v).unit
+        Text(v.name+" · "+x.quantity.label()+" "+unit+" · "+x.item.batch+" · "+id.take(6))
+        ToggleLabel("Использовать",id in consumed) {yes->
+            consumed=if(yes) consumed+(id to x.quantity.label()) else consumed-id
+            destination=destination-id
+        }
+        if(id in consumed) {
+            var rest by remember {mutableStateOf(false)}
+            val used=consumed.getValue(id)
+            var raw by remember(rest) {mutableStateOf(if(rest) runCatching {(x.quantity-number(used)).label()}.getOrDefault("") else used)}
+            ToggleLabel("Ввести остаток",rest) {rest=it}
+            Field(raw,if(rest) "Осталось, "+unit else "Расход, "+unit) {value->
+                raw=value
+                consumed=consumed+(id to if(rest) runCatching {(x.quantity-number(value)).label()}.getOrDefault("") else value)
+            }
+            Text(runCatching {"Расход "+used+" · остаток "+(x.quantity-number(used)).label()+" "+unit}.getOrDefault("Проверьте количество"))
+            if(parts.size>1 && !totalLoss) Choice("Отнести на",destination[id] ?: -1,listOf(-1)+parts.indices,
+                {if(it<0) "Общие затраты" else name(parts[it].variant)}) {destination=destination+(id to it)}
+        }
+    }
+    HorizontalDivider()
+    Text("Результат",style=MaterialTheme.typography.titleLarge)
+    ToggleLabel("Списать всё в потери без выпуска",totalLoss) {totalLoss=it}
+    if(!totalLoss) parts.forEachIndexed { i,p->
+        fun edit(v:OutputPart) {parts=parts.toMutableList().apply { set(i,v) }}
+        Text(name(p.variant)+" · план "+outputs[i].base+" "+outputs[i].baseUnit)
+        Field(p.quantity,"Выпущено") {edit(p.copy(quantity=it))}
+        Field(p.length,"Длина изделия, м · при нарезке") {edit(p.copy(length=it))}
+        if(p.length.isNotBlank()) Field(p.allowance,"Припуск, м") {edit(p.copy(allowance=it))}
+        if(parts.size>1) {
+            if(p.length.isBlank()) Field(p.weight,"База затрат · по умолчанию количество") {edit(p.copy(weight=it))}
+            Field(p.timeShare,"Вес для распределения времени · по умолчанию как затраты") {edit(p.copy(timeShare=it))}
+        }
+        var amount by remember {mutableStateOf("")}
+        Field(amount,"Прямые затраты выхода, ₽") {
+            amount=it
+            edit(p.copy(direct=runCatching {moneyOrZero(it)}.getOrDefault(-1L)))
+        }
+    }
+    if(!totalLoss && parts.any {it.length.isNotBlank()} && targets.first {it.role==INPUT}.baseUnit!="м") {
+        Field(span,"Израсходовано метров всего") {span=it}
+        ToggleLabel("Метраж оценочный",estimate) {estimate=it}
+    }
+    Field(direct,"Дополнительные затраты этапа, ₽") {direct=it}
+    Field(note,"Фактические настройки или причина потерь") {note=it}
+    Button({confirm=true}) {Text("Проверить и провести")}
+    if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text(if(totalLoss) "Списать без выпуска?" else "Подтвердить движения?")},
+        text={Text("Входов "+consumed.size+" · "+if(totalLoss) "полная потеря" else parts.joinToString {name(it.variant)+" × "+it.quantity})},
+        confirmButton={TextButton({
+            confirm=false
+            try {
+                val c=Completion(uid(),b.id,b.stage,parseDate(day),moneyOrZero(direct),note,if(totalLoss) "" else span,estimate,totalLoss=totalLoss)
+                submit(c,consumed.map { (id,q)->Usage(c.id,id,q,if(totalLoss) -1 else destination[id] ?: -1) },if(totalLoss) emptyList() else parts)
+            } catch(_:Exception) {error="Проверьте дату и затраты"}
+        }) {Text("Провести")}},dismissButton={TextButton({confirm=false}) {Text("Вернуться")}})
+    if(error.isNotBlank()) Text(error)
+}
+
+@Composable
+fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
+    val dao=db.workshopDao()
+    val scope=journalScope()
+    var data by remember { mutableStateOf<ShopData?>(null) }
+    var stock by remember { mutableStateOf<Stock?>(null) }
+    var recipes by remember { mutableStateOf(emptyList<Recipe>()) }
+    var selected by remember {mutableStateOf(initial)}
+    var page by remember {mutableStateOf("view")}
+    var busy by remember {mutableStateOf(false)}
+    var error by remember {mutableStateOf("")}
+    suspend fun reload() {
+        recipes=db.recipeDao().versions()
+        stock=db.stockDao().snapshot(db.catalogDao().catalog())
+        data=dao.data()
+    }
+    DisposableEffect(Unit) {
+        val job=scope.launch {try {reload()} catch(_:Exception){error="Не удалось загрузить этапы"}}
+        onDispose {job.cancel()}
+    }
+    fun write(action:suspend ()->Unit) {
+        if(busy) return
+        busy=true
+        scope.launch {
+            try {action();reload();page="view";error=""}
+            catch(e:Exception) {
+                error=if(e.message=="Проверьте отрез, выход и остаток") e.message.orEmpty()
+                else "Проверьте дату, расход по каждому материалу, остатки, выход и суммы. При полной потере укажите причину."
+            } finally {busy=false}
+        }
+    }
+    fun back() {
+        if(busy) return
+        error=""
+        if(page!="view") page="view" else if(selected.isNotEmpty()) selected="" else close()
+    }
+    BackHandler {back()}
+    key(selected,page,data) {
+        Sheet {
+            TextButton({back()}) {Text("Назад")}
+            if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+            val s=stock ?: return@Sheet
+            val d=data ?: return@Sheet
+            val b=d.batches.find {it.id==selected}
+            val targets=d.plans.filter {it.batch==selected && it.stage==b?.stage}
+            fun name(v:String)=s.catalog.variants.first {it.id==v}.name
+            fun title(x:Production)=recipes.find {it.version==x.version && it.id==x.recipe}?.name.orEmpty()+
+                " · "+x.qty+" · "+x.id.take(6)
+            if(page=="time") TimeForm(b?.ref().orEmpty(),d.times) {write {dao.record(it)}}
+            else if(page=="complete" && b!=null) CompletionForm(b,targets,s) {c,inputs,parts->
+                write {Workshop(db).finish(b,c,inputs,parts)}
+            } else if(b==null) {
+                Text("Работы и выпуск",style=MaterialTheme.typography.headlineSmall)
+                for(x in d.batches) TextButton({selected=x.id}) {Text(title(x)+" · "+x.state)}
+                Button({page="time"}) {Text("Добавить работу")}
+                var rate by remember {mutableStateOf(d.goal?.let {display(it)}.orEmpty())}
+                Field(rate,"Цель, ₽/ч · пусто для выключения") {rate=it}
+                OutlinedButton({write {dao.rate(HourGoal(rate=rate.takeIf {it.isNotBlank()}?.let {minor(it)}))}}) {Text("Сохранить ставку")}
+                var filter by remember {mutableStateOf("")}
+                Field(filter,"Период · ГГГГ-ММ или ГГГГ-ММ-ДД") {filter=it}
+                val times=d.times.filter {it.day.startsWith(filter)}
+                for((kind,lines) in times.groupBy {it.activity}) {
+                    val m=lines.sumOf {it.minutes?.toLong() ?: 0L}
+                    Text(kind+" · "+m/60+" ч "+m%60+" мин · без времени "+lines.count {it.minutes==null})
+                }
+                for(log in times) Text(dateLabel(log.day)+" · "+log.activity+" · "+(log.minutes?.let {"$it мин"} ?: "Нет данных")+" · "+log.note)
+            } else {
+                Text(title(b),style=MaterialTheme.typography.titleLarge)
+                Text(b.state+" · Этап "+b.stage+" · Версия "+b.version)
+                if(b.orderRef.isNotBlank()) Text("Заказ "+b.orderRef)
+                for(t in targets) Text("План · "+t.role+" · "+name(t.variant)+" · "+t.need+" "+t.unit)
+                if(b.state!=FINISHED) {
+                    OutlinedButton({write {dao.pause(b)}}) {Text(if(b.state==PAUSED) "Продолжить" else "Пауза")}
+                    if(b.state==RUNNING) Button({page="complete"}) {Text("Завершить этап")}
+                }
+                Button({page="time"}) {Text("Записать время")}
+                val minutes=d.minutesByItem(s)
+                val history=d.stages.filter {it.batch==b.id}
+                for(c in history) {
+                    HorizontalDivider()
+                    Text(dateLabel(c.day)+" · Этап "+c.stage+" · "+c.note,style=MaterialTheme.typography.titleMedium)
+                    if(c.totalLoss) Text("Полная потеря")
+                    val movements=s.moves.filter {it.reference==c.id}
+                    for(m in movements) {
+                        val item=s.items.first { it.id==m.item }
+                        val q=(number(m.before)-number(m.after)).abs()
+                        val unit=s.catalog.typeOf(s.catalog.variants.first {it.id==item.variant}).unit
+                        Text(m.reason+" · "+name(item.variant)+" · "+q.label()+" "+unit+" · "+(m.amount?.let { display(it)+" ₽" } ?: "Стоимость неизвестна"))
+                        if(m.reason=="Выпуск") {
+                            m.amount?.let {Text("За единицу "+it.toBigDecimal().movePointLeft(2).divide(q,4,RoundingMode.HALF_UP).label()+" ₽")}
+                            minutes[item.id]?.takeIf {it.signum()>0}?.let {Text("Доля работы "+it.setScale(2,RoundingMode.HALF_UP).label()+" мин")}
+                        }
+                    }
+                    if(c.span.isNotEmpty()) {
+                        Text("Потери "+(if(c.estimated) "≈ " else "")+c.loss+" м из "+c.span+" м")
+                        val first=d.plans.first {it.batch==b.id && it.stage==c.stage && it.role==INPUT}
+                        val costs=movements.filter {m->m.reason==USE && s.items.any {it.id==m.item && it.variant==first.variant}}.map {it.amount}
+                        if(null !in costs) {
+                            val portion=costs.filterNotNull().sum().toBigDecimal()*number(c.loss,12)
+                            Text("В том числе потеря сырья "+display(portion.divide(number(c.span),0,RoundingMode.HALF_UP).longValueExact())+" ₽")
+                        }
+                    }
+                }
+                for(t in d.times.filter {it.reference.startsWith("work/"+b.id+"/")})
+                    Text(dateLabel(t.day)+" · "+t.activity+" · "+(t.minutes?.let {"$it мин"} ?: "Нет данных"))
+            }
+            if(busy) LinearProgressIndicator()
+            if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+        }
+    }
+}
