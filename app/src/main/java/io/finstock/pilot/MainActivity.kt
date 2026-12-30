@@ -17,6 +17,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.util.UUID
@@ -29,20 +34,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val db = (application as PilotApplication).db
+        val dao = db.journal()
+        // Room work belongs to the activity lifecycle, outside the UI frame clock.
+        val entries = dao.observe().stateIn(lifecycleScope, SharingStarted.Eagerly, null)
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xff13694b))) {
-                Screen(remember { db.journal() })
+                Screen(dao, entries, lifecycleScope)
             }
         }
     }
 }
 
 @Composable
-private fun Screen(dao: Journal) {
-    val scope = rememberCoroutineScope()
+private fun Screen(dao: Journal, entries: StateFlow<List<Entry>?>, scope: CoroutineScope) {
     // Never present the opening amount as a live balance during Room's first read.
     // Header and rows must be derived from the same immutable emission.
-    val ledger = remember(dao) { dao.observe() }.collectAsState(initial = null).value
+    val ledger = entries.collectAsState().value
     if (ledger == null) {
         Surface(Modifier.fillMaxSize()) {
             Box(contentAlignment = Alignment.Center) { Text("Загружаем журнал…") }

@@ -11,7 +11,12 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "ru-rRU-w411dp-h891dp")
 class JournalScreenTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    // Room emits from its disk executor. Queue its continuations on the Compose
+    // test clock instead of running recomposition on the emitting thread.
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>(
+        effectContext = kotlinx.coroutines.test.StandardTestDispatcher()
+    )
 
     private fun click(label: String) {
         awaitText(label)
