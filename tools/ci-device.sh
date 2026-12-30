@@ -3,9 +3,17 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+export ANDROID_USER_HOME="$RUNNER_TEMP/finstock-android"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 image='system-images;android-34;google_apis;x86_64'
 sdkmanager --install 'emulator' "$image" > "$RUNNER_TEMP/sdk.log"
-echo no | avdmanager create avd --name finstock --package "$image" --device pixel_5
+echo no | avdmanager create avd --name finstock --package "$image" --device pixel_5 --path "$ANDROID_AVD_HOME/finstock.avd"
+test -s "$ANDROID_AVD_HOME/finstock.avd/config.ini"
+# Keep the registration beside the explicit AVD path across SDK layout changes.
+printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/finstock.avd" > "$ANDROID_AVD_HOME/finstock.ini"
+emulator -list-avds | grep -Fx finstock
 args=("$ANDROID_HOME/emulator/emulator" -avd finstock -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -accel on -cores 2 -memory 3072)
 # GitHub-hosted disposable VM only. Limit access to the runner's primary group.
 # https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/
