@@ -114,7 +114,7 @@ internal fun TaxReportDetails(taxes:Taxes,row:Figure,through:String) {
                 else->"Исключено"
             }
             Text(prefix+" · "+rubles(source.amount)+" · "+source.reason)
-            if(active && cash!=null) Text(dateLabel(cash.revision.day)+" · "+cash.revision.label)
+            if(active) Text(dateLabel(cash.revision.day)+" · "+cash.revision.label)
             Text("Документ "+source.document+" · версия "+source.revision)
             if(sums?.overlaps?.contains(source.document)==true) Text("Есть в другом начислении")
         }

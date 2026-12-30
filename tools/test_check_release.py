@@ -29,7 +29,8 @@ class ReleaseContents(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp)/"candidate.apk"
             for bad in [dict(probe=b"org/apache/poi/"), dict(probe=b"com/patrykandpatrick/vico/"),
-                        dict(probe=b"OrderCheckKt;"), dict(unwanted="assets/test.XLSX"),
+                        dict(probe=b"QuotaRecoveryKt;"), dict(probe=b"OfflineSessionKt;"),
+                        dict(probe=b"StageExamplesKt;"), dict(probe=b"OrderCheckKt;"), dict(unwanted="assets/test.XLSX"),
                         dict(unwanted="file.jks"), dict(missing=True)]:
                 self.fixture(path, **bad)
                 with self.assertRaises(ValueError):

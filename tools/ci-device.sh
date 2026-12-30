@@ -44,7 +44,18 @@ pid=$!
 for i in {1..120}; do
     kill -0 "$pid"
     if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
+        # sys.boot_completed can precede both user unlock and the end of boot animation.
+        if [[ "$(adb shell getprop init.svc.bootanim | tr -d '\r')" == running ||
+              "$(adb shell cmd user is-user-unlocked 0 2>/dev/null | tr -d '\r')" == false ]]; then
+            sleep 2
+            continue
+        fi
         adb shell input keyevent 82
+        if [[ -n "${FINSTOCK_RELEASE_TEST:-}" ]]; then
+            [[ "$api" == 34 && "${FINSTOCK_UPGRADE:-}" == 1 ]]
+            python3 tools/device-ui.py
+            exit 0
+        fi
         if [[ "$api" == 34 ]]; then
             python3 tools/device-ui.py
             tools/android-smoke.sh accounting

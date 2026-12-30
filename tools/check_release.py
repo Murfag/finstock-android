@@ -9,8 +9,10 @@ EXCLUDED = (".keystore", ".jks", ".p12", ".pem", ".data", ".fsb", ".sqlite", ".d
 PROBES = (b"org/robolectric/", b"org/dhatim/fastexcel/", b"org/apache/poi/",
           b"AcceptanceDbTest;", b"AcceptanceKt;", b"TransferInstrumentation;",
           b"com/patrykandpatrick/vico/", b"ChartInstrumentation;", b"io/finstock/pilot/ChartCheck;",
-          b"OrderCheckKt;", b"io/finstock/pilot/VolumeKt;")
-FEATURES = (b"MigrationForm;", b"DirectExpenseScreenKt;", b"MailPlan;", b"ReportScreenKt;")
+          b"OrderCheckKt;", b"io/finstock/pilot/VolumeKt;",
+          b"QuotaRecoveryKt;", b"OfflineSessionKt;", b"StageExamplesKt;")
+FEATURES = (b"MigrationForm;", b"DirectExpenseScreenKt;", b"MailPlan;", b"ReportScreenKt;",
+            b"TaxReportKt;", b"StageAuditKt;", b"PmComparisonKt;")
 
 
 def verify(path, revision=None):

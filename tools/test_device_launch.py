@@ -10,7 +10,7 @@ spec.loader.exec_module(ui)
 
 
 class LaunchTest(unittest.TestCase):
-    def simulate(self, windows, failure=None, crash=False):
+    def simulate(self, windows, failure=None, crash=False, first=False):
         windows = iter(windows)
         starts = []
 
@@ -26,9 +26,9 @@ class LaunchTest(unittest.TestCase):
         with patch.object(ui, "adb", fake), patch.object(ui.time, "sleep"), patch("builtins.print"):
             if failure:
                 with self.assertRaisesRegex(RuntimeError, failure):
-                    ui.start()
+                    ui.start(first_install=first)
             else:
-                ui.start()
+                ui.start(first_install=first)
         return len(starts)
 
     def test_wait_and_recover_only_from_launcher(self):
@@ -39,3 +39,7 @@ class LaunchTest(unittest.TestCase):
     def test_crashes_and_dialogs_are_not_hidden(self):
         self.assertEqual(self.simulate(["launcher"], "crash", crash=True), 1)
         self.assertEqual(self.simulate(["permissioncontroller"], "dialog"), 1)
+
+    def test_slow_boot_waits_for_the_activity_before_restarting(self):
+        self.assertEqual(self.simulate(["launcher"]*4 + [ui.PACKAGE], first=True), 1)
+        self.assertEqual(self.simulate(["launcher", "permissioncontroller"], "dialog", first=True), 1)

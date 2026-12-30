@@ -51,7 +51,7 @@ jobs:
         env:
           FINSTOCK_UPGRADE: '1'
         timeout-minutes: 16
-        run: tools/ci-device.sh 34
+        run: bash tools/ci-device.sh 34
       - name: Save synthetic Android PDF for visual review
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -61,7 +61,7 @@ jobs:
           retention-days: 7
       - name: Restore journal and probe Excel on an independent Android 16 emulator
         timeout-minutes: 16
-        run: tools/ci-device.sh 36
+        run: bash tools/ci-device.sh 36
       - name: Verify the synthetic Android spreadsheets before and after Calc
         timeout-minutes: 6
         run: |
@@ -83,7 +83,7 @@ jobs:
           rm -f transfer.fsb test-recovery.txt control.fsb qa-recovery.txt control.xlsx qa-layout.pdf
   regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -115,4 +115,6 @@ jobs:
           ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
           PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH" python3 docs/M15/check_manifest.py app/build/outputs/apk/release/app-release-unsigned.apk
           python3 tools/check_release.py --revision "$GITHUB_SHA"
-
+      - name: Check release-to-release upgrade with an ephemeral test certificate
+        timeout-minutes: 16
+        run: bash tools/release-device.sh

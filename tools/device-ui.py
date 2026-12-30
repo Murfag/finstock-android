@@ -1,4 +1,4 @@
-"""Smoke test of the debug APK on a newly provisioned GitHub Actions emulator."""
+"""Smoke test of debug or locally signed release APKs on a newly provisioned GitHub Actions emulator."""
 import os
 import re
 import subprocess
@@ -73,7 +73,8 @@ def start(first_install=False):
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     adb("shell", "wm", "dismiss-keyguard")
     for attempt in range(4):
-        result = adb("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN",
+        retry_flags = ["--activity-clear-top", "--activity-single-top"] if first_install and attempt >= 2 else []
+        result = adb("shell", "am", "start", "-W", *retry_flags, "-a", "android.intent.action.MAIN",
                      "-c", "android.intent.category.LAUNCHER", "-n", PACKAGE + "/.MainActivity")
         if "Error:" in result or "Status: timeout" in result:
             raise RuntimeError("Activity did not start")
@@ -88,6 +89,9 @@ def start(first_install=False):
             if any(PACKAGE in line for line in focus):
                 return
             if any("launcher" in line.lower() for line in focus):
+                if first_install and poll<4:
+                    time.sleep(1)
+                    continue
                 break
             if any("null" not in line for line in focus):
                 raise RuntimeError("System dialog or unexpected window during startup")
@@ -200,12 +204,14 @@ def main():
         raise RuntimeError("Requires a disposable API 34 CI emulator")
     if PACKAGE in adb("shell", "pm", "list", "packages", PACKAGE):
         raise RuntimeError("Refusing to use a pre-existing profile")
-    latest = "app/build/outputs/apk/debug/app-debug.apk"
+    trial = os.getenv("FINSTOCK_RELEASE_TEST")
+    latest = os.path.join(trial, "candidate.apk") if trial else "app/build/outputs/apk/debug/app-debug.apk"
     upgrade = os.getenv("FINSTOCK_UPGRADE") == "1"
     if upgrade and os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Only a disposable hosted runner can exercise package replacement")
-    apk = os.path.join(os.environ["RUNNER_TEMP"], "finstock-room12.apk") if upgrade else latest
-    adb("install", "-t", apk)
+    apk = os.path.join(trial or os.environ["RUNNER_TEMP"], "finstock-room12.apk") if upgrade else latest
+    flags = [] if trial else ["-t"]
+    adb("install", *flags, apk)
     try:
         start(first_install=True)
         credentials(True)
@@ -223,7 +229,7 @@ def main():
         if upgrade:
             if "versionCode=18 " not in adb("shell", "dumpsys", "package", PACKAGE):
                 raise RuntimeError("Missing version 18 before replacement")
-            status = adb("install", "-r", "-t", latest, timeout=90)
+            status = adb("install", "-r", *flags, latest, timeout=90)
             if "Success" not in status or "versionCode=18 " in adb("shell", "dumpsys", "package", PACKAGE):
                 raise RuntimeError("Expected an upgrade without resetting application storage")
         start()

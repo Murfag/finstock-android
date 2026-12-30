@@ -154,7 +154,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             },enabled=!form.pendingRub) {Text(if(row.line in form.loans) "Убрать заём из расчёта" else "Включить заём в расчёт")}
         }
         if(edit) {
-            if(migration!=null && row.line in migration.massChoices) {
+            if(row.line in migration.massChoices) {
                 val confirmed=row.line in form.massLines
                 Text("Подтверждайте только фактически израсходованную массу. Каждое значение относится к отдельному рулону. Количество изделий остаётся неизвестным.")
                 OutlinedButton({
