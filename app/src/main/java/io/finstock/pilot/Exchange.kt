@@ -183,6 +183,9 @@ object Exchange {
             if(parser.eventType==XmlPullParser.START_TAG) when(parser.name) {
                 "worksheet","cols","col","sheetData","is","sheetPr","outlinePr","pageSetUpPr","dimension",
                 "sheetViews","sheetView","selection","sheetFormatPr","pageMargins","pane","printOptions","pageSetup"->Unit
+                // Calc adds these printing elements even for a blank header.
+                "headerFooter"->require(parser.depth==2 && !inRow)
+                "oddHeader","oddFooter"->require(parser.depth==3 && !inRow && parser.nextText().isBlank())
                 "row"->{
                     require(!inRow && parser.getAttributeValue(null,"r")== (result.size+1).toString())
                     line=mutableListOf();inRow=true

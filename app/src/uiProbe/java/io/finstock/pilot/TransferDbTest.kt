@@ -288,6 +288,7 @@ class TransferDbTest {
             listOf(listOf("001",null,"Пример & <A>",null),listOf("002","А\nБ","12550","")))
         check(fixture("inline").table("Sample")==table)
         check(fixture("shared").table("Sample")==table)
+        check(fixture("calc").table("Sample")==table)
         check(runCatching {fixture("formula")}.exceptionOrNull() is ImportIssue)
         val base=System.getenv("FINSTOCK_TEST_XLSX")?.removeSuffix(".xlsx") ?: return
         val source=java.io.File(base+".source.xlsx")
