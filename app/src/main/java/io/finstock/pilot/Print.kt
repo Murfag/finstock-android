@@ -16,6 +16,18 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     if(client=="") lines.addAll(listOf(Figure(last,"Общие расходы",r.common.sumKnown()),Figure(last,"До налогов",r.before),
         Figure(last,"Налоги ИП · проверить "+r.adjustments,r.taxes.sumKnown()),Figure(last,"Чистая прибыль",r.net),
         Figure(last,"Личные доходы с ИП",r.personal)))
+    if(client.isBlank()) {
+        val work=a.periodWork(first,last,r)
+        if(work.minutes>0) {
+            val note=" · "+work.duration+if(work.untimed>0) " · без длительности "+work.untimed else ""
+            lines.add(Figure(last,"До налогов за час"+note,work.before))
+            lines.add(Figure(last,"После налогов за час"+note,work.net))
+            if(work.goal!=null) {
+                lines.add(Figure(last,"Цель за час",work.goal))
+                lines.add(Figure(last,"После налогов относительно цели за час",work.difference))
+            }
+        }
+    }
     if(method!=methods.first()) {
         val delta=a.comparison(first,last,method,client,r)
         lines.add(Figure(last,"Отклонение результата сделок от оценки по экземпляру",delta.resultDelta))

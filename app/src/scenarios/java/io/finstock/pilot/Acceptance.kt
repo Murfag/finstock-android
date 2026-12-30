@@ -20,6 +20,8 @@ suspend fun acceptance(context:Context,device:Boolean) {
             check(r.earned.size==1 && r.gross==400000L && r.hourly==100000L)
             check(r.net==300000L && r.personal==300000L && r.before==320000L)
             check(r.inventory.sumKnown()==200000L)
+            val workTime=a.periodWork(first,last,r)
+            check(workTime.minutes==240L && workTime.before==80000L && workTime.net==75000L && workTime.goal==null)
             val work=a.compareWork(r,"Деятельность").single()
             check(work.name=="Собственное производство" && work.hourly==100000L && work.noTime==0)
             check(a.compareWork(r,"Товар или услуга").single().name=="Несколько товаров")
@@ -80,6 +82,7 @@ suspend fun acceptance(context:Context,device:Boolean) {
         verify(db)
         val report=statementRows(db.analytics(),first,last,methods.first())
         check(report.table("Итоги").rows.single {it[1]=="Чистая прибыль"}[2]=="3000.00")
+        check(report.table("Итоги").rows.single {it[1]?.startsWith("После налогов за час")==true}[2]=="750.00")
         if(device) verifyPrintedReport(context,report)
         else System.getenv("FINSTOCK_TEST_XLSX")?.let {java.io.File(it+".report.xlsx").writeBytes(Exchange.write(report,true))}
         val snapshot=db.exportAll()
@@ -156,7 +159,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot) {
             } finally {bitmap.recycle()}
             if(android.os.Build.VERSION.SDK_INT>=35) {
                 val compact=text.filterNot {it.isWhitespace()}.toString()
-                for(value in listOf("Чистаяприбыль","3000.00","6000.00","5,73","КОНЕЦ"))
+                for(value in listOf("Чистаяприбыль","750.00","3000.00","6000.00","5,73","КОНЕЦ"))
                     check(compact.contains(value)) {"PDF missing "+value}
             }
         }

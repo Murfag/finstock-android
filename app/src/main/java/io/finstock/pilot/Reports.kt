@@ -94,6 +94,20 @@ data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val co
     val noTime=earned.size-timed.size
 }
 
+// Time here is recorded on work dates, independently of the recognition date of each deal.
+data class PeriodWork(val minutes:Long,val untimed:Int,val before:Long?,val net:Long?,val goal:Long?) {
+    val duration get()=(minutes/60).toString()+" ч "+(minutes%60)+" мин"
+    val difference=if(net==null || goal==null) null else runCatching {Math.subtractExact(net,goal)}.getOrNull()
+}
+
+fun Analytics.periodWork(first:String,last:String,result:PeriodResult):PeriodWork {
+    val logs=sales.shop.times.filter {it.day in first..last}
+    val minutes=logs.sumOf {it.minutes?.toLong() ?: 0L}
+    fun perHour(value:Long?)=if(value==null || minutes==0L) null else
+        runCatching {(value.toBigDecimal()*60.toBigDecimal()).divide(minutes.toBigDecimal(),0,RoundingMode.HALF_UP).longValueExact()}.getOrNull()
+    return PeriodWork(minutes,logs.count {it.minutes==null},perHour(result.before),perHour(result.net),sales.shop.goal)
+}
+
 data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,List<Usage>>) {
     val book=sales.trade.book
     val allocated=sales.trade.data.links.map {it.document}.toSet()+tax.payments.map {it.document}

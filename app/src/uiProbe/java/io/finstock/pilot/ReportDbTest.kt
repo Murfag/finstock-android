@@ -13,6 +13,40 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class ReportDbTest {
+    @Test fun allTimeInPeriodIncludesTravelOnlyOnceAndSeparatesUnpaidWork()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val day="2026-03-05"
+            val end="2026-03-31"
+            db.tradeDao().saveParty(Party("client","Клиент",customer=true))
+            val sales=Sales(db)
+            val h=Deal("d","client",day,service="Услуга")
+            sales.create(h,listOf(Sold("d","svc","1","2500","услуга")))
+            sales.deliver(Handover("done","d",day),emptyMap())
+            sales.receipt("client",SettlementInput("",day,250000,"card"),mapOf("d" to 250000L))
+            j.commit(Draft(kind=0,wallet="card",label="Аренда",business=true,amount="250",day=day))
+            val dao=db.workshopDao()
+            dao.rate(HourGoal(rate=100000L))
+            dao.record(WorkLog("one","d",day,"Услуга",120))
+            dao.record(WorkLog("two","поездка",end,"Поездка",25))
+            dao.record(WorkLog("three","заказ",end,"Консультация",null))
+            dao.record(WorkLog("later","заказ","2026-04-01","Упаковка",30))
+            val a=db.analytics()
+            val r=a.report(day,end,methods.first())
+            val t=a.periodWork(day,end,r)
+            check(r.net==225000L && r.hourly==125000L)
+            check(t.minutes==145L && t.untimed==1 && t.duration=="2 ч 25 мин")
+            check(t.before==93103L && t.net==93103L && t.difference==-6897L)
+            val empty=a.periodWork("2026-01-01","2026-02-28",a.report("2026-01-01","2026-02-28",methods.first()))
+            check(empty.net==null && empty.difference==null)
+            val lines=statementRows(a,day,end,methods.first()).table("Итоги").rows
+            check(lines.single {it[1]=="После налогов относительно цели за час"}[2]=="-68.97")
+            check(j.ledger().live.size==2)
+        } finally {db.close()}
+    }
+
     @Test fun recognitionRentTaxPersonalTransferAndLoss()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {
