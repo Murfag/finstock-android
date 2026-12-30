@@ -66,6 +66,14 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         Text("№ "+row.line+" · "+row.type+" "+row.day)
         SelectionContainer {Text(row.raw)}
         Text(row.note)
+        if(edit && row.note.startsWith(BAG_REVIEW)) {
+            for(material in listOf("ПВД","ПНД")) OutlinedButton({
+                val body=cleanNote(form.edits[row.line] ?: row.raw).replaceFirst(Regex("""(?iu)^пакет(?:ы)?\s+"""),"")
+                form.edits=form.edits+(row.line to (material+" "+body))
+                form.ignored=form.ignored-row.line
+                recheck()
+            }) {Text("Материал · "+material)}
+        }
         if(edit) {
             var expanded by remember {mutableStateOf(false)}
             TextButton({expanded=!expanded}) {Text("Исправить или исключить")}

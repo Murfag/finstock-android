@@ -138,6 +138,12 @@ def main():
         raise RuntimeError("Transfer failed")
     if sdk == 34:
         area.mkdir(mode=0o700)
+        # Exact filename only. The generated QA document uses a separate database
+        # and contains neither the transfer archive nor any recovery material.
+        report = adb("exec-out", "run-as", package, "cat", "cache/qa-layout.pdf", binary=True)
+        if not (report.startswith(b"%PDF-") and report.rstrip().endswith(b"%%EOF") and len(report)<3_000_000):
+            raise RuntimeError("Missing or invalid synthetic layout sample")
+        (area / "qa-layout.pdf").write_bytes(report)
         for name in files:
             blob = adb("exec-out", "run-as", package, "cat", "files/" + name, binary=True)
             signatures = {"transfer.fsb": b"FinStock:pilot:1", "control.fsb": b"FinStock:full:1", "control.xlsx": b"PK"}

@@ -37,4 +37,24 @@ class NotebookTest {
         check(rows.count {it.type==PRESENT}==2)
         check(rows.count {it.type==REVIEW}==6)
     }
+    @Test fun bagsRequireAnExplicitMaterialAndPricePerPiece() {
+        val notes=notebook("""ПНД прозрачная
+[ ] Пакет
+[X] 13см*37см 65мк-135
+
+шт.3.74р.
+ПВД 18см х 30см 45мк - 300шт. 4,75р
+Пакеты ПНД
+18см×30см 45мк 55шт.4р/шт
+18см×30см 45мк 0шт.4р/шт
+18см×30см 45мк 1,5шт.4р/шт
+18см×30см 45мк 10шт.4р/кг
+18см×30см 45мк 15шт.4р скидка""",null)
+        val a=notes.single {it.line==3}
+        check(a.type==REVIEW && a.issue.startsWith(BAG_REVIEW))
+        check(a.bag==BagInput("37","135","",5) && a.price=="3.74")
+        check(notes.single {it.line==5}.type==GUIDE)
+        check(notes.filter {it.type==PRESENT}.map {it.bag?.material}==listOf("ПВД","ПНД"))
+        check(notes.filter {it.line>=9}.all {it.type==REVIEW})
+    }
 }

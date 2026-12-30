@@ -15,7 +15,7 @@ fun digestSource(raw:String)=MessageDigest.getInstance("SHA-256").digest(raw.toB
 data class RollInput(val kg:String,val metres:String)
 data class NoteRow(val line:Int,val raw:String,val type:String,val day:String="",val product:String="",
     val width:String="",val gauge:String="",val price:String="",val rolls:List<RollInput> = emptyList(),
-    val issue:String="") {
+    val issue:String="",val bag:BagInput?=null) {
     fun total()=rolls.fold(java.math.BigDecimal.ZERO) {a,r->a+number(r.kg)}.label()
 }
 private const val NUM="[0-9]+(?:[.,][0-9]+)?"
@@ -80,9 +80,15 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
     var guide=false
     var day=""
     var product=""
-    for((i,source) in raw.lineSequence().withIndex()) {
+    val lines=raw.lines()
+    var continuation:Int?=null
+    for((i,source) in lines.withIndex()) {
         require(source.length<=4096 && i<=10000)
-        val t=source.replace("&#x20;"," ").replace("\\","").replace(Regex("""^\s*\[[ xXхХ]?\]\s*"""),"").trim().replace('c','с')
+        val t=cleanNote(source)
+        if(i+1==continuation) {
+            result.add(NoteRow(i+1,source,GUIDE,issue="Продолжение строки с количеством пакетов"))
+            continue
+        }
         if(t.isBlank()) continue
         val date=dateMark.matchEntire(t)
         val spec=dimensions.find(t)
@@ -106,6 +112,12 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         }
         if(spec==null && t.contains("м/кг",true) || t.contains("отрез",true) || t.matches(Regex("""\d+\s*мк(?:м)?:?"""))) guide=true
         if(guide || t.startsWith("✅")) {result.add(NoteRow(pos,source,GUIDE));continue}
+        val bag=bagNote(lines,i,group)
+        if(bag!=null) {
+            continuation=bag.bag?.continuation
+            result.add(bag)
+            continue
+        }
         if(spec==null) {
             val label=heading.containsMatchIn(t) && t.none(Char::isDigit)
             if(label) group=t

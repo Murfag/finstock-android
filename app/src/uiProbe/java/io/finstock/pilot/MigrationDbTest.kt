@@ -73,4 +73,31 @@ class MigrationDbTest {
             check(db.journal().wallets().isEmpty())
         } finally {db.close()}
     }
+    @Test fun confirmBagStockWithWrappedLineAndNoInventedCost()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val line="[X] 18см*43см 65мк-135"
+            val raw="Пакет\n$line\n\nшт.3.74р.\nПВД 18см*43см 65мк 70шт 3,74р."
+            val draft=db.migrate(context,raw,false,opts)
+            check(draft.archive.single {it.type==REVIEW}.line==2)
+            check(draft.trial.next.table("StockItem").rows.size==1)
+            val chosen=opts.copy(edits=mapOf(2 to "ПВД "+cleanNote(line)))
+            val skipped=db.migrate(context,raw,false,chosen.copy(ignored=setOf(4)))
+            check(skipped.trial.next.table("StockItem").rows.size==1)
+            val verified=db.migrate(context,raw,false,chosen)
+            check(db.stockDao().items().isEmpty())
+            check(verified.archive.single {it.line==2}.raw==line)
+            db.replace(verified.trial)
+            val catalog=db.catalogDao().catalog()
+            val stock=db.stockDao().snapshot(catalog)
+            val v=catalog.variants.single()
+            check(v.type=="bag" && v.priceUnit=="шт" && number(v.price).label()=="3,74")
+            check(catalog.values.getValue(v.id)["length"]=="43")
+            check(stock.active().size==2 && stock.active().sumOf {it.quantity}.label()=="205")
+            check(stock.active().all {it.remainingCost==null})
+            check(db.migrate(context,raw,false,opts).trial.same)
+            check(db.journal().ledger().live.isEmpty())
+        } finally {db.close()}
+    }
 }

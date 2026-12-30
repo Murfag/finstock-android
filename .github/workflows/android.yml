@@ -46,6 +46,13 @@ jobs:
           FINSTOCK_UPGRADE: '1'
         timeout-minutes: 16
         run: tools/ci-device.sh 34
+      - name: Save synthetic Android PDF for visual review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-layout
+          path: ${{ runner.temp }}/synthetic-handoff/qa-layout.pdf
+          if-no-files-found: error
+          retention-days: 7
       - name: Restore journal and probe Excel on an independent Android 16 emulator
         timeout-minutes: 16
         run: tools/ci-device.sh 36
@@ -53,7 +60,7 @@ jobs:
         if: always()
         run: |
           cd "$RUNNER_TEMP/synthetic-handoff" || exit 0
-          rm -f transfer.fsb test-recovery.txt control.fsb qa-recovery.txt control.xlsx
+          rm -f transfer.fsb test-recovery.txt control.fsb qa-recovery.txt control.xlsx qa-layout.pdf
       - name: Check Compose forms and Room under Robolectric
         if: success() || failure()
         run: |

@@ -124,7 +124,7 @@ suspend fun <T> PilotDb.withDatabase(block:suspend (PilotDb)->T):T {
     try {return block(this)} finally {close()}
 }
 
-// Exercise Android's PDF reader as well as the writer. Keep documents in the test sandbox.
+// Only this generated test report may leave the hosted CI sandbox for visual review.
 private fun verifyPrintedReport(context:Context,report:Snapshot) {
     val extra=TableData("Проверка переноса",report.table("Итоги").columns,
         listOf(listOf(report.day,"Расход 5,73 кг · ".repeat(310)+"КОНЕЦ","125.50","Пример")))
@@ -159,6 +159,9 @@ private fun verifyPrintedReport(context:Context,report:Snapshot) {
                 for(value in listOf("Чистаяприбыль","3000.00","6000.00","5,73","КОНЕЦ"))
                     check(compact.contains(value)) {"PDF missing "+value}
             }
+        }
+        if(android.os.Build.VERSION.SDK_INT==34) {
+            file.copyTo(java.io.File(context.cacheDir,"qa-layout.pdf"),overwrite=true)
         }
     } finally {file.delete()}
 }

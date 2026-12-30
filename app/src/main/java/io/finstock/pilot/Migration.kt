@@ -21,11 +21,23 @@ private suspend fun PilotDb.notes(text:String,key:String,options:Cutover):List<S
     require(!place.archived)
     val cards=mutableMapOf<String,String>()
     return parsed.map {r->
-        val ignored=r.line in options.ignored
+        val ignored=r.line in options.ignored || r.bag?.continuation?.let {it in options.ignored}==true
         val note=if(ignored) "Исключено при сверке" else r.issue
         val correction=if(r.line in options.edits) " · Исправлено на "+r.raw else ""
         val source=SourceRow(key,r.line,r.day,if(ignored) GUIDE else r.type,original[r.line-1],note+correction)
         if(ignored || r.type!=PRESENT) return@map source
+        val bag=r.bag
+        if(bag!=null) {
+            require(bag.material in listOf("ПНД","ПВД"))
+            val name="Пакет "+bag.material+" "+number(r.width).label()+" × "+number(bag.length).label()+" см "+number(r.gauge).label()+" мкм"
+            val id=cards.getOrPut("bag:"+name+" · "+number(r.price).label()) {
+                val v=Variant(uid(),"bag",1,name,r.price,"шт")
+                catalog.createVariant(v,mapOf("material" to bag.material,"width" to r.width,"length" to bag.length,"gauge" to r.gauge),true)
+                v.id
+            }
+            stock.receive("note-$key-"+r.line,id,place.id,options.day,"Блокнот · "+r.line,START_STOCK,listOf(Intake(bag.pieces)))
+            return@map source.copy(day=options.day,note=place.name+" · "+r.issue+" · себестоимость неизвестна"+correction)
+        }
         val name=r.product+" "+number(r.width).label()+" см "+number(r.gauge).label()+" мкм"
         val id=cards.getOrPut(name+" · "+number(r.price).label()) {
             val variant=Variant(uid(),"film",1,name,r.price,"кг")
