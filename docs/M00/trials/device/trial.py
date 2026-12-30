@@ -153,9 +153,13 @@ def enter_currency_amounts(form):
     if other["label"] not in ("","0","0.00"):
         return form
     values = preview_input(other,"91","fx-amounts")
-    if not ui.find(values, r"91([.,]00)?"):
+    debit = next((p for p in values if p["id"]=="AmountEditText" and re.fullmatch(r"0*100([.,]00)?",p["label"])), None)
+    credit = next((p for p in values if p["id"]=="AmountEditText" and re.fullmatch(r"0*91([.,]00)?",p["label"])), None)
+    rate = next((p for p in values if p["id"]=="ExchangeRateEdit1"), None)
+    if not (debit and credit and rate and re.fullmatch(r"0[.,]910*",rate["label"])):
         print("Destination amount not confirmed",flush=True)
         return []
+    print("My Expenses two amounts, rate 0.91 confirmed",flush=True)
     return values
 
 
@@ -163,22 +167,18 @@ def mmex_fx():
     nodes=launch("fx-start")
     if not ui.find(nodes,"Money Manager Ex") or not ui.find(nodes,"Pilot"):
         return
-    menu=field(nodes,"fab")
-    if not menu:
+    drawer=ui.find(nodes,"Open")
+    if not drawer:
         return
-    actions=ui.tap(menu,"fx-actions")
-    add=ui.find(actions,"Account|New account|Add account|Create new account")
-    if not add:
-        actions=ui.back("fx-return")
-        drawer=ui.find(actions,"Open")
-        if not drawer:
-            return
-        actions=ui.tap(drawer,"fx-drawer")
+    actions=ui.tap(drawer,"fx-drawer")
+    manage=ui.find(actions,"Accounts|Account List|Manage Accounts")
+    if not manage and ui.find(actions,"Entities"):
+        actions=ui.action(actions,"Entities","fx-entities")
         manage=ui.find(actions,"Accounts|Account List|Manage Accounts")
-        if not manage:
-            return
-        actions=ui.tap(manage,"fx-accounts")
-        add=field(actions,"fab") or ui.find(actions,"New account|Add account|Create new account")
+    if not manage:
+        return
+    actions=ui.tap(manage,"fx-accounts")
+    add=field(actions,"fab") or ui.find(actions,"New account|Add account|Create new account")
     if not add:
         return
     form=ui.tap(add,"fx-new-account")
