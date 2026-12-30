@@ -106,6 +106,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     val cashRows=remember(model,mode,applied) {ReportLoad<CashGroups>()}
     val clientRows=remember(model,mode,applied) {ReportLoad<List<ClientFigures>>()}
     val customerRows=remember(model,mode,applied) {ReportLoad<CustomerClosing>()}
+    val supplierRows=remember(model,mode,applied) {ReportLoad<SupplierClosing>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
     val rows=details
     holder.SaveableStateProvider(when {doc!=null->"entry";rows!=null->"list";else->"report-"+mode}) {
@@ -409,6 +410,20 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     }
                     Text("Включены сделки с даты оформления, даже до отгрузки. Зачёт учитывает даты сделки и поступления по действующим связям. Авансы показаны отдельно.")
                     HorizontalDivider()
+                    if(client.isBlank()) {
+                        val suppliers by supplierRows.read(range.endInclusive) {
+                            withContext(Dispatchers.Default) {a.supplierClosing(range.endInclusive)}
+                        }
+                        val invoices=suppliers
+                        if(invoices==null) LinearProgressIndicator()
+                        else if(invoices.hasSources) {
+                            Text("Закупки на "+last,style=MaterialTheme.typography.titleMedium)
+                            metric("Долг по закупкам на дату",invoices.due)
+                            metric("Предоплаты по закупкам на дату",invoices.advances)
+                            Text("Товар и доставка до склада показаны отдельно. Оплата будущих поставок входит в предоплаты. Суммы рассчитаны по действующим накладным.")
+                            HorizontalDivider()
+                        }
+                    }
                     Text("Текущие долги вне фильтра дат")
                     Text("Долги и авансы всех контрагентов показаны отдельно. Возмещение от клиента не уменьшает долг перевозчику.")
                     val balances=remember(a) {listOf(

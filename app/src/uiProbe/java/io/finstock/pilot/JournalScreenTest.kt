@@ -916,4 +916,53 @@ class JournalScreenTest {
         find("Настройки")
         ui.waitForIdle()
     }
+
+    @Test fun supplierDebtDetailsRespectTheLastDayOfTheReport() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-01-10"
+        val end="2024-01-31"
+        val after="2024-02-08"
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("p","Оптовик"))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Лента","200","шт"),emptyMap())
+            db.stockDao().savePlace(Place("s","Ангар"))
+            val p=Purchases(db)
+            p.receive(Purchase("bill",1,"p",null,"s",day,0L),listOf(PurchasePart("v",listOf("4"),80000L)))
+            val credit=db.supplierAdvance("p",SettlementInput(SUPPLIER_CASH,day,10000L,"card"))
+            db.distributeSupplierPayment(credit,emptyList(),listOf(SupplierShare(credit,"bill","Товар",10000L)))
+            p.pay("bill",SettlementInput("Товар",after,70000L,"card"))
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Долги")
+        find("Долг по закупкам на дату · 0,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement(dateLabel(end))
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(end))
+        tap("Рассчитать")
+        tap("Долг по закупкам на дату · 700,00 ₽")
+        tap(dateLabel(day)+" · Оптовик · Товар · bill · 700,00 ₽")
+        find("На "+dateLabel(end)+" · остаток 700,00 ₽")
+        ui.onNodeWithText("зачтено из аванса",substring=true).assertExists()
+        ui.onNodeWithText(dateLabel(after),substring=true).assertDoesNotExist()
+        tap("Назад")
+        find("Расшифровка · 700,00 ₽")
+        tap("Назад")
+        find("Закупки на "+dateLabel(end))
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(after))
+        tap("Рассчитать")
+        find("Закупки на "+dateLabel(after))
+        find("Долг по закупкам на дату · 0,00 ₽")
+        tap("Назад")
+        find("Настройки")
+        ui.waitForIdle()
+    }
 }

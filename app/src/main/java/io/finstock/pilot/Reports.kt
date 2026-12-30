@@ -85,7 +85,7 @@ enum class ReportOrigin { MONEY, SALE, CURRENT_SALE, TAX, LOSS }
 
 data class Figure(val day:String,val title:String,val value:Long?,val document:String="",val lot:Pair<String,String>?=null,
     val purchaseRole:String="",val settlement:String="",val origin:ReportOrigin=ReportOrigin.MONEY,
-    val hours:BigDecimal?=null,val taxBill:String="",val valuation:ValuationPair?=null)
+    val hours:BigDecimal?=null,val taxBill:String="",val valuation:ValuationPair?=null,val purchaseThrough:String="")
 fun List<Figure>.sumKnown():Long?=fold<Figure,Long?>(0L) {a,r->plusKnown(a,r.value)}
 data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val common:List<Figure>,
     val taxes:List<Figure>,val privateIncome:List<Figure>,val revenue:List<Figure>,val hours:BigDecimal,
@@ -525,4 +525,49 @@ internal fun Analytics.customerClosing(end:String,client:String=""):CustomerClos
             rubles(receipt.amount)+" · зачтено "+rubles(used),remaining,id)
     }
     return CustomerClosing(due,advances,deals.isNotEmpty() || receipts.isNotEmpty())
+}
+
+internal data class SupplierClosing(val due:List<Figure>,val advances:List<Figure>,val hasSources:Boolean)
+
+// A direct payment can precede the invoice. A shared payment can cover both
+// goods and freight on several invoices, each received on a different day.
+internal fun Analytics.supplierClosing(end:String):SupplierClosing {
+    val trade=sales.trade.data
+    val names=trade.directory.associate {it.id to it.name}
+    val headers=trade.latest.filter {it.day<=end}.associateBy {it.id}
+    val links=trade.links.filter {link->
+        (link.role==SUPPLIER_CASH || link.role=="Товар" || link.role=="Доставка") &&
+            sales.cash.getValue(link.document).revision.day<=end
+    }.associateBy {it.document}
+    val paid=mutableMapOf<Pair<String,String>,Long>()
+    val used=mutableMapOf<String,Long>()
+    fun applyPart(document:String,bill:String,role:String,amount:Long) {
+        if(bill !in headers || document !in links) return
+        val key=bill to role
+        paid[key]=Math.addExact(paid[key] ?: 0L,amount)
+        used[document]=Math.addExact(used[document] ?: 0L,amount)
+    }
+    for(link in links.values) if(link.role!=SUPPLIER_CASH) {
+        applyPart(link.document,link.bill,link.role,link.creditRub(sales.cash.getValue(link.document)))
+    }
+    for(part in trade.shares) applyPart(part.document,part.bill,part.role,part.amount)
+    val due=headers.values.flatMap {h->
+        val invoice=trade.invoice(h)
+        listOf("Товар","Доставка").mapNotNull {role->
+            val left=Math.subtractExact(invoice.amount(role),paid[h.id to role] ?: 0L)
+            if(left==0L) return@mapNotNull null
+            val party=if(role=="Товар") h.supplier else requireNotNull(h.carrier)
+            Figure(h.day,names.getValue(party)+" · "+role+" · "+h.id.take(8),left,h.id,
+                purchaseRole=role,purchaseThrough=end)
+        }
+    }
+    val advances=links.values.mapNotNull {link->
+        val debit=sales.cash.getValue(link.document)
+        val total=link.creditRub(debit)
+        val applied=used[link.document] ?: 0L
+        val left=Math.subtractExact(total,applied)
+        if(left==0L) null else Figure(debit.revision.day,names.getValue(link.party)+
+            " · перечислено "+rubles(total)+" · зачтено "+rubles(applied),left,link.document)
+    }
+    return SupplierClosing(due,advances,headers.isNotEmpty() || links.isNotEmpty())
 }

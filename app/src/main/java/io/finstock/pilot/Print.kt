@@ -166,6 +166,14 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             Figure(m.day,title+note,values[m.id],m.reference)
         })
         table("Долги покупателей сейчас",a.sales.data.deals.map {d->Figure(d.day,a.sales.trade.name(d.customer),a.results.getValue(d.id).due,d.id)})
+        val suppliers=a.supplierClosing(last)
+        if(suppliers.hasSources) {
+            table("Закупки на дату",listOf(
+                Figure(last,"Долг по закупкам на дату",suppliers.due.sumKnown()),
+                Figure(last,"Предоплаты по закупкам на дату",suppliers.advances.sumKnown())))
+            if(suppliers.due.isNotEmpty()) table("Долги по закупкам на дату",suppliers.due)
+            if(suppliers.advances.isNotEmpty()) table("Предоплаты по закупкам на дату",suppliers.advances)
+        }
         table("Долги поставщикам сейчас",a.supplierDues)
         table("Авансы поставщикам сейчас",a.supplierAdvances)
         table("Авансы покупателей сейчас",a.buyerAdvances)
