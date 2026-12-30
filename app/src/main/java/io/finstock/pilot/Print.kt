@@ -72,6 +72,9 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         table("Другие личные доходы",r.privateIncome)
         table("Расходы ИП",r.common)
         table("Налоги",r.taxes)
+        if(r.taxes.isNotEmpty()) table("Состав начислений ИП",a.tax.chargeComponents(r.taxes))
+        val payments=a.tax.businessPayments(first..last)
+        if(payments.isNotEmpty()) table("Платежи по налогам ИП",payments)
         val quantities=a.sales.stock.on(last).filter {it.quantity.signum()>0}.groupBy {it.item.variant to it.item.place}
         val variants=a.sales.stock.catalog.variants.associateBy {it.id}
         table("Остатки",r.inventory.map {line->

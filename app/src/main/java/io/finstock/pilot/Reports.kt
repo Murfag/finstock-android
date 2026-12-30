@@ -85,7 +85,7 @@ enum class ReportOrigin { MONEY, SALE, CURRENT_SALE, TAX, LOSS }
 
 data class Figure(val day:String,val title:String,val value:Long?,val document:String="",val lot:Pair<String,String>?=null,
     val purchaseRole:String="",val settlement:String="",val origin:ReportOrigin=ReportOrigin.MONEY,
-    val hours:BigDecimal?=null)
+    val hours:BigDecimal?=null,val taxBill:String="")
 fun List<Figure>.sumKnown():Long?=fold<Figure,Long?>(0L) {a,r->plusKnown(a,r.value)}
 data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val common:List<Figure>,
     val taxes:List<Figure>,val privateIncome:List<Figure>,val revenue:List<Figure>,val hours:BigDecimal,

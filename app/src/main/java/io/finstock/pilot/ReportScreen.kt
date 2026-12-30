@@ -130,7 +130,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         ReportOrigin.LOSS -> s.shop.stages.find {it.id==doc && it.totalLoss}?.let {c->
                             StageDetails(a,c,applied[2],parseDate(applied[1]))
                         }
-                        ReportOrigin.TAX -> a.tax.latest.find {it.id==doc}?.let {t->Text(t.source+" · "+t.reason+" · "+t.regime)}
+                        ReportOrigin.TAX -> TaxReportDetails(a.tax,current,parseDate(applied[1]))
                     }
                 }
                 return@Sheet
@@ -170,6 +170,11 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         metric("Общие расходы",r.common)
                         TextButton({details=r.breakdown(false)}) {Text("До налогов · "+rubles(r.before))}
                         metric("Налоги ИП",r.taxes)
+                        val payments=remember(a,range) {a.tax.businessPayments(range)}
+                        if(payments.isNotEmpty()) {
+                            metric("Уплачено за период · ИП",payments,runCatching {payments.sumKnown()}.getOrNull())
+                            Text("Платежи показаны по дате списания. Прибыль уменьшают только начисления.")
+                        }
                         if(r.adjustments>0) Text("Проверьте начисления · "+r.adjustments)
                         FilledTonalButton({details=r.breakdown(true)}) {
                             Text("Чистая прибыль · "+rubles(r.net),style=MaterialTheme.typography.titleLarge)
