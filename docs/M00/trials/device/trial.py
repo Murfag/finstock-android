@@ -125,6 +125,112 @@ def preview_input(field, value, step):
     return nodes
 
 
+def field(nodes, *ids):
+    return next((n for n in nodes if n["enabled"] and n["id"] in ids), None)
+
+
+def myexpenses_fx(form):
+    choice = field(form, "Currency")
+    if not choice or not ui.find(form, "US Dollar"):
+        return form
+    options = ui.tap(choice, "fx-options")
+    target = ui.find(options, r"Euro|British Pound|Turkish Lira|Swiss Franc|Ukrainian Hryvnia|Japanese Yen")
+    target = target or next((p for p in options if p["id"]=="text1" and p["label"]
+                             and p["label"]!="US Dollar" and p["enabled"]), None)
+    if not target:
+        return ui.back("fx-no-target")
+    chosen = ui.tap(target,"fx-chosen")
+    print("My Expenses target currency", target["label"], flush=True)
+    return chosen
+
+
+def enter_currency_amounts(form):
+    amounts = [p for p in form if p["widget"]=="EditText" and p["id"]=="AmountEditText"]
+    if len(amounts)<2:
+        return form
+    # Match the second amount editor rather than editing rate controls or a note.
+    other = sorted(amounts,key=lambda n:n["point"][1])[1]
+    if other["label"] not in ("","0","0.00"):
+        return form
+    values = preview_input(other,"91","fx-amounts")
+    if not ui.find(values, r"91([.,]00)?"):
+        print("Destination amount not confirmed",flush=True)
+        return []
+    return values
+
+
+def mmex_fx():
+    nodes=launch("fx-start")
+    if not ui.find(nodes,"Money Manager Ex") or not ui.find(nodes,"Pilot"):
+        return
+    menu=field(nodes,"fab")
+    if not menu:
+        return
+    actions=ui.tap(menu,"fx-actions")
+    add=ui.find(actions,"Account|New account|Add account|Create new account")
+    if not add:
+        actions=ui.back("fx-return")
+        drawer=ui.find(actions,"Open")
+        if not drawer:
+            return
+        actions=ui.tap(drawer,"fx-drawer")
+        manage=ui.find(actions,"Accounts|Account List|Manage Accounts")
+        if not manage:
+            return
+        actions=ui.tap(manage,"fx-accounts")
+        add=field(actions,"fab") or ui.find(actions,"New account|Add account|Create new account")
+    if not add:
+        return
+    form=ui.tap(add,"fx-new-account")
+    name=field(form,"editTextAccountName")
+    if not name or not field(form,"textViewSelectCurrency"):
+        return
+    ui.fill(name,"Other")
+    form=ui.snapshot("fx-named")
+    currency=field(form,"textViewSelectCurrency")
+    if not currency or not ui.find(form,"Other"):
+        return
+    opts=ui.tap(currency,"fx-choices")
+    euro=ui.find(opts,r"Euro( .*|)|EUR|Eurozone Euro|EUR .*")
+    if not euro:
+        return
+    form=ui.tap(euro,"fx-selected")
+    if not (ui.find(form,"Other") and ui.find(form,"Save") and ui.find(form,".*Euro.*|EUR")):
+        return
+    ui.action(form,"Save","fx-created")
+    home=launch("fx-home")
+    if not (ui.find(home,"Other") and ui.find(home,"Pilot")):
+        return
+    ledger=ui.action(home,"Pilot","fx-ledger")
+    if not field(ledger,"fab"):
+        return
+    form=ui.tap(field(ledger,"fab"),"fx-transaction")
+    if not field(form,"transferButton"):
+        return
+    form=ui.tap(field(form,"transferButton"),"fx-transfer")
+    if not ui.find(form,"Other"):
+        target=field(form,"spinnerAccountTo","spinnerToAccount")
+        if target:
+            options=ui.tap(target,"fx-targets")
+            if ui.find(options,"Other"):
+                form=ui.action(options,"Other","fx-target")
+    if not (ui.find(form,"Other") and ui.find(form,"Pilot")):
+        return
+    for keys,amount in [(("textViewAmount",),"100"),(("textViewAmountTo","textViewToAmount"),"91")]:
+        box=field(form,*keys)
+        if not box:
+            return
+        pad=ui.tap(box,"fx-keypad-"+amount)
+        if not all(ui.find(pad,digit) for digit in [*amount,"OK|="]):
+            return
+        for i,digit in enumerate(amount):
+            pad=ui.action(pad,digit,"fx-digit-"+amount+"-"+str(i))
+        form=ui.action(pad,"OK|=","fx-preview-"+amount)
+    if ui.find(form,r"[$] ?100[.,]00") and ui.find(form,r"€ ?91[.,]00|91[.,]00 ?€") and ui.find(form,"Save"):
+        ui.action(form,"Save","fx-post")
+        launch("fx-reopen")
+
+
 def create_payee(nodes):
     form = select(nodes, "Payee", "payee-list")
     add = next((p for p in form if p["id"] == "fab" and p["tap"]), None)
@@ -160,6 +266,7 @@ def create_payee(nodes):
                         reopened=ui.action(reopened,"Pilot","deposit-account")
                     print("MMEX payee after restart",bool(ui.find(reopened,"PilotShop")),flush=True)
                     print("MMEX 500 after restart",bool(ui.find(reopened,r"[$] ?500[.,]00")),flush=True)
+                    mmex_fx()
 
 
 def finance(nodes):
@@ -272,6 +379,7 @@ def finance(nodes):
                             form = select(options,"Transfer","transfer-form")
                             if ui.find(form, "Transfer transactions require a second.*"):
                                 form = ui.action(form, "New account", "add-second")
+                                form = myexpenses_fx(form)
                                 name = next((p for p in form if p["id"] in ("Label", "AccountName", "Name")
                                              and p["widget"] == "EditText"), None)
                                 if name:
@@ -283,13 +391,13 @@ def finance(nodes):
                                             if ui.find(second, "New Transfer|Transfer|New Transaction"):
                                                 amount = next((n for n in second if n["id"] == "AmountEditText"), None)
                                                 if amount:
-                                                    preview = preview_input(amount, "100", "transfer-preview")
+                                                    preview = enter_currency_amounts(preview_input(amount, "100", "transfer-preview"))
                                                     save = next((p for p in preview if p["id"]=="fab" and "Save" in p["label"]), None)
                                                     if (save and ui.find(preview,"Budget Book") and ui.find(preview,"Pilot")
                                                             and ui.find(preview,r"100([.,]00)?")):
                                                         ui.tap(save,"transfer-saved")
                                                         reopened=launch("transfer-reopen")
-                                                        for value in (500,100,400):
+                                                        for value in (500,100,400,91):
                                                             hits=sum(bool(re.search(r"(?<![0-9])"+str(value)+r"(?:[.,]00)?(?![0-9])",n["label"])) for n in reopened)
                                                             print("My Expenses visible amount after restart",value,"matches",hits,flush=True)
                                                         print("Transfer destination visible",bool(ui.find(reopened,".*Pilot.*")),flush=True)
