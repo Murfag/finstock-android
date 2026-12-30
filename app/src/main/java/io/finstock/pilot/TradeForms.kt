@@ -8,8 +8,8 @@ import java.time.LocalDate
 import java.math.RoundingMode
 
 data class TradeState(val data:Trading,val stock:Stock,val book:Ledger,val taxDocs:Set<String> = emptySet()) {
-    val tender=book.wallets.filterNot {it.archived}.sortedBy {it.currency!="RUB"}
-    val accounts=book.wallets.filter { it.currency=="RUB" && !it.archived }
+    val tender=book.wallets.filterNot {it.archived || it.isLoanSettlement}.sortedBy {it.currency!="RUB"}
+    val accounts=tender.filter {it.currency=="RUB"}
     val suppliers=data.directory.filter { it.supplier }
     val places=stock.places.filterNot { it.archived }
     val catalog=stock.catalog

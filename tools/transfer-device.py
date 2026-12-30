@@ -133,7 +133,8 @@ def order_path():
     ui.text("Продолжить")
     adb("shell", "am", "force-stop", package)
     run("verifyOrder")
-    print("PASS API 34: order 20, need 16, copy as draft, plan 32, start, pause, reopen, no stock issue")
+    print("PASS API 34: order 20, need 16, copy as draft, plan 32, start, pause, reopen, no stock issue before completion")
+    print("PASS API 34: two-line order, resume production, two sales, split receipts, XLSX round trip")
 
 
 def main():

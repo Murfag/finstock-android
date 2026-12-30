@@ -42,8 +42,8 @@ fun Contract.schedule()=terms.lineSequence().filterNot { it.isBlank() }.map { li
 }
 
 fun Contract.validate(book:Ledger) {
-    val account=book.wallets.first { it.id==wallet && !it.archived }
-    require(book.wallets.any { it.id==other && other!=wallet && !it.archived && it.currency==account.currency })
+    val account=book.wallets.first { it.id==wallet && !it.archived && !it.isLoanSettlement }
+    require(book.wallets.any { it.id==other && other!=wallet && !it.archived && !it.isLoanSettlement && it.currency==account.currency })
     require(type in listOf(DEPOSIT,SAVINGS,CREDIT,LOAN) && version>=1)
     require(LocalDate.parse(start)<=LocalDate.parse(end) && start>=account.since)
     require(terms.length<=32000 && comment.length<=512)

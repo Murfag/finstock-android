@@ -107,6 +107,8 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
             Field(draft.label,"Категория") { update(draft.copy(label=it,categoryId=null)) }
             TextButton({browsing=true}) { Text("Выбрать или создать категорию") }
         }
+        if(from.isLoanSettlement || to?.isLoanSettlement==true)
+            Text("Возврат займа проводится переводом в рублях в пределах остатка. Комиссию запишите отдельным расходом по карте.")
         if(fx && to!=null) {
             val credit=runCatching { transferCredit(draft,false) }.getOrNull()
             Field(if(draft.rate.isEmpty()) draft.received else credit?.let(::display).orEmpty(),"Зачислить, ${to.unit()}") {
@@ -122,7 +124,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
         }
         if (draftFailed) Text("Черновик не сохранён. Не закрывайте форму до записи.",color=MaterialTheme.colorScheme.error)
         if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
-        WalletPicker(if(transfer) "Откуда" else "Счёт",available,from) { w ->
+        WalletPicker(if(transfer) "Откуда" else "Счёт",if(transfer) available else available.filterNot {it.isLoanSettlement},from) { w ->
             update(draft.copy(wallet=w.id,target=if(w==to) from.id else draft.target,received="",rate=""))
         }
         if (transfer && to!=null) {
@@ -298,9 +300,10 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
             FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 titles.forEachIndexed { kind,title ->
                     FilledTonalButton(onClick={
-                        if (kind==2 && available.size<2) addWallet()
-                        else begin(Draft(kind=kind, wallet=available.first().id,
-                            target=if(kind==2) available[1].id else ""))
+                        val money=available.firstOrNull {!it.isLoanSettlement}
+                        if (money==null || (kind==2 && available.size<2)) addWallet()
+                        else begin(Draft(kind=kind, wallet=money.id,
+                            target=if(kind==2) available.first {it.id!=money.id}.id else ""))
                     },contentPadding=PaddingValues(11.dp)) {
                         Text(if(kind==2 && legacy) "Обмен" else title)
                     }

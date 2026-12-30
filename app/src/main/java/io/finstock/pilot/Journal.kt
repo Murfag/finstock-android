@@ -271,7 +271,7 @@ abstract class Journal {
         require(clean.length in 1..80 && all.none { it.id!=id && it.name.equals(clean,true) })
         if(wallet.archived && !archived) require(ledger().payment(id,"CLOSE")==null)
         if(archived) {
-            require(all.any { it.id!=id && !it.archived })
+            require(all.any { it.id!=id && !it.archived && !it.isLoanSettlement })
             require(draft()?.let { it.wallet==id || it.target==id } != true)
         }
         if(openingRub!=null) require(wallet.currency!="RUB" && wallet.opening>0 && openingRub>0)
@@ -409,6 +409,10 @@ abstract class Journal {
         addMovement(Movement(row.action, 0, from.id, debit))
         if (to != null) addMovement(Movement(row.action, 1, to.id, requireNotNull(credit)))
         if(fee>0) addMovement(Movement(row.action,2,from.id,-fee))
+        if(from.isLoanSettlement || to?.isLoanSettlement==true ||
+            (prior!=null && (available[prior.wallet]?.isLoanSettlement==true || available[prior.target]?.isLoanSettlement==true))) {
+            ledger().verifyLoans()
+        }
         discard(row.action)
         return true
     }

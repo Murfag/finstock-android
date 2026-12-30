@@ -97,7 +97,7 @@ class MigrationDbTest {
                 {"id":"a","available":1,"source":2,"type":2,"sum":"500","date":"1704067200000","accountId":11},
                 {"id":"b","available":1,"source":3,"type":1,"sum":"200","date":"1704067300000","accountId":11},
                 {"id":"c","available":1,"source":2,"type":1,"sum":"700","date":"1704067400000","accountId":11},
-                {"id":"d","available":1,"source":3,"type":2,"sum":"700","date":"1704067500000","accountId":11}],
+                {"id":"d","available":1,"source":3,"type":2,"sum":"700","date":"1704153900000","accountId":11}],
             "arrear_transaction_relations":[
                 {"id":1,"arrearId":"out","transactionId":"a"},
                 {"id":2,"arrearId":"out","transactionId":"b"},
@@ -120,9 +120,34 @@ class MigrationDbTest {
             val book=db.journal().ledger()
             check(book.balances==mapOf("pm-11" to 970000L,"loan-out" to 30000L,"loan-in" to 0L))
             check(book.wallets.single {it.archived}.id=="loan-in")
+            val a=db.analytics()
+            val first="2024-01-01"
+            val last="2024-01-02"
+            val mid=book.walletPeriods(first..first)
+            check(mid.moneyAccounts().single().end.quantity==1040000L)
+            check(mid.loanDues(false).single().settlement=="loan-in")
+            check(mid.loanDues(false).sumKnown()==70000L && mid.loanDues(true).sumKnown()==30000L)
+            val snapshot=statementRows(a,first,last,methods.first())
+            check(snapshot.table("Остатки денег").rows.single()[2]=="9700.00")
+            check(snapshot.table("Займы · мне должны").rows.single()[2]=="300.00")
+            check(snapshot.table("Займы · я должен").rows.isEmpty())
+            check(snapshot.table("Расчёты по займам").rows.size==4)
+            check(snapshot.table("Движения").rows.size==4)
             check(book.live.size==4 && book.live.all {it.revision.kind==2})
             check(book.cashLines("2024-01-01".."2026-12-30").all {it.kind in 2..3})
             check(db.migrate(context,raw,true,opts2).trial.same)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+            check(a.sales.trade.tender.single().id=="pm-11")
+            val journal=db.journal()
+            val repay=Draft(kind=2,wallet="loan-out",target="pm-11",amount="300",day=last)
+            for(bad in listOf(repay.copy(amount="301"),repay.copy(fee="1"),repay.copy(day="2023-12-31"),
+                repay.copy(kind=0,target="",label="Еда"),repay.copy(wallet="pm-11",target="loan-out"))) {
+                check(runCatching {journal.commit(bad)}.isFailure)
+                check(journal.ledger().balances==book.balances)
+            }
+            check(journal.commit(repay))
+            check(journal.ledger().balances.getValue("loan-out")==0L)
+            check(journal.ledger().balances.getValue("pm-11")==1000000L)
             check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
         } finally {db.close()}
     }

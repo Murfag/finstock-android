@@ -97,7 +97,7 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxS
 
 @Composable
 private fun TaxPay(state:Taxes,h:TaxBill,save:(SettlementInput,Map<String,Long>)->Unit) {
-    val accounts=state.book.wallets.filter {it.currency=="RUB" && !it.archived}
+    val accounts=state.book.wallets.filter {it.currency=="RUB" && !it.archived && !it.isLoanSettlement}
     if(accounts.isEmpty()) {Text("Нет активного рублёвого счёта");return}
     val cash=state.book.live.filter {r->r.revision.kind==0 && r.revision.business==h.business &&
         accounts.any {it.id==r.wallet} && state.payments.none {it.document==r.revision.document}}

@@ -78,7 +78,7 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
 private data class PayForm(val period:String,val amount:Long,val fee:Long=0)
 @Composable
 fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
-    val wallets=book.wallets.filterNot { it.archived }
+    val wallets=book.wallets.filterNot { it.archived || it.isLoanSettlement }
     val scope=journalScope()
     var wallet by remember { mutableStateOf(wallets.first().id) }
     if(wallets.none { it.id==wallet }) {

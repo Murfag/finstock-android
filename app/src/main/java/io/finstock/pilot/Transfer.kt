@@ -297,6 +297,7 @@ private suspend fun PilotDb.verifyState() {
         require((r.revision.kind==2)==(r.target!=null) && r.fee>=0)
         if(r.target!=null) require(r.wallet!=r.target && requireNotNull(r.received)>0)
     }
+    checkImport(runCatching {book.verifyLoans()}.isSuccess,"Wallet · проверьте валюту, направление и сумму возвратов по займу")
     val category=Directory(book.categories)
     for(item in book.categories) checkImport(
         runCatching {category.validate(item)}.isSuccess,

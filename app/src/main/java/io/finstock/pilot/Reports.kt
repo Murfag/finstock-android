@@ -81,7 +81,7 @@ fun SalesState.replay(method:String,end:String,usage:Map<String,List<Usage>>):Ev
 }
 
 data class Figure(val day:String,val title:String,val value:Long?,val document:String="",val lot:Pair<String,String>?=null,
-    val purchaseRole:String="")
+    val purchaseRole:String="",val settlement:String="")
 fun List<Figure>.sumKnown():Long?=fold<Figure,Long?>(0L) {a,r->plusKnown(a,r.value)}
 data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val common:List<Figure>,
     val taxes:List<Figure>,val privateIncome:List<Figure>,val revenue:List<Figure>,val hours:BigDecimal,
@@ -397,6 +397,18 @@ internal data class WalletPeriod(
     fun balance()=Figure(day,name+" · "+display(end.quantity)+" "+wallet.currency,end.rub)
     fun changes()=entries.map {it.signed()}
 }
+
+// FinancePM creates one settlement account per confirmed loan. Its balance
+// is a claim or a liability, never a cash wallet. Use its immutable ID,
+// since an owner can rename an account or archive it after the period.
+internal fun List<WalletPeriod>.moneyAccounts()=filterNot {it.wallet.isLoanSettlement}
+internal fun List<WalletPeriod>.loanAccounts()=filter {it.wallet.isLoanSettlement}
+internal fun List<WalletPeriod>.loanDues(lent:Boolean):List<Figure> =
+    loanAccounts().mapNotNull {p->
+        val amount=p.end.quantity
+        if(amount==0L || (amount>0L)!=lent) null else
+            Figure(p.day,p.wallet.name,if(lent) amount else Math.negateExact(amount),settlement=p.wallet.id)
+    }
 
 // Use the original transaction order, including for different exchanges on the same day.
 // The first balance is after any opening amount and before the first movement of the period.

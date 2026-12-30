@@ -29,6 +29,21 @@ fun <T> ReportPage(rows:List<T>,content:@Composable (T)->Unit) {
 }
 
 @Composable
+internal fun LoanDetails(a:Analytics,row:Figure) {
+    val entries by produceState<List<Figure>?>(null,row) {
+        value=withContext(Dispatchers.Default) {
+            a.book.cashLines("0001-01-01"..row.day).filter {it.wallet.id==row.settlement}.map {it.signed()}
+        }
+    }
+    Text("Расчёты с даты открытия. Плюс увеличивает сумму к получению или уменьшает долг.")
+    val lines=entries
+    if(lines==null) LinearProgressIndicator() else ReportPage(lines) {f->
+        Text(dateLabel(f.day)+" · "+f.title+" · "+rubles(f.value))
+        a.sales.cash[f.document]?.revision?.note?.takeIf {it.isNotBlank()}?.let {Text(it)}
+    }
+}
+
+@Composable
 fun LotDetails(a:Analytics,row:Figure,method:String) {
     val items by produceState<List<OnHand>?>(null,row) {
         value=withContext(Dispatchers.Default) {a.lotRows(row)}

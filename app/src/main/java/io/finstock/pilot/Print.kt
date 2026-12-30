@@ -48,8 +48,14 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         table("Налоги",r.taxes)
         table("Остатки",r.inventory)
         val cash=a.book.cashLines(first..last)
-        table("Движения",cash.map {it.signed()})
-        table("Остатки денег",a.book.walletPeriods(first..last,cash).map {it.balance()})
+        val accounts=a.book.walletPeriods(first..last,cash)
+        table("Движения",cash.filterNot {it.wallet.isLoanSettlement}.map {it.signed()})
+        table("Остатки денег",accounts.moneyAccounts().map {it.balance()})
+        if(accounts.loanAccounts().isNotEmpty()) {
+            table("Займы · мне должны",accounts.loanDues(true))
+            table("Займы · я должен",accounts.loanDues(false))
+            table("Расчёты по займам",cash.filter {it.wallet.isLoanSettlement}.map {it.signed()})
+        }
         val values=a.sales.replay(method,last,a.usage).movements
         table("Выпуск",a.sales.stock.moves.filter {it.day in first..last && it.reason=="Выпуск"}.map {m->
             val v=a.sales.trade.item(a.sales.items.getValue(m.item).variant)

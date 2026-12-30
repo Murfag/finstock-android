@@ -92,14 +92,15 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 val current=doc
                 if(current==null) {
                     Text("Расшифровка · "+rubles(rows.sumKnown()),style=MaterialTheme.typography.titleLarge)
-                    ReportPage(rows) {x->TextButton({doc=x},enabled=x.document.isNotBlank() || x.lot!=null) {
+                    ReportPage(rows) {x->TextButton({doc=x},enabled=x.document.isNotBlank() || x.lot!=null || x.settlement.isNotBlank()) {
                         Text(dateLabel(x.day)+" · "+x.title+" · "+rubles(x.value))
                     }}
                 } else {
                     val doc=current.document
                     Text(current.title,style=MaterialTheme.typography.titleLarge)
                     Text(dateLabel(current.day)+" · "+rubles(current.value))
-                    if(current.lot!=null) LotDetails(a,current,method)
+                    if(current.settlement.isNotBlank()) LoanDetails(a,current)
+                    else if(current.lot!=null) LotDetails(a,current,method)
                     else if(current.purchaseRole.isNotBlank()) PurchaseDetails(a,current)
                     else {
                     s.data.deals.find {it.id==doc}?.let {d->
@@ -199,8 +200,10 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         value=null
                         value=withContext(Dispatchers.Default) {a.book.walletPeriods(range)}
                     }
-                    val wallets=periods
-                    if(wallets==null) {LinearProgressIndicator();return@Sheet}
+                    val accounts=periods
+                    if(accounts==null) {LinearProgressIndicator();return@Sheet}
+                    val wallets=remember(accounts) {accounts.moneyAccounts()}
+                    if(accounts.size!=wallets.size) Text("Займы из FinancePM вынесены в раздел «Долги». В переводах учтена только сторона денежного счёта.")
                     for((unit,bucket) in wallets.groupBy {it.wallet.currency}) {
                         val sum=bucket.fold(java.math.BigDecimal.ZERO) {v,x->v+java.math.BigDecimal.valueOf(x.end.quantity,2)}
                         Text("Всего "+sum.toPlainString().replace('.',',')+" "+unit,style=MaterialTheme.typography.titleMedium)
@@ -314,6 +317,21 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     }
                 }
                 "Долги"-> {
+                    if(a.book.wallets.any {it.isLoanSettlement}) {
+                        Text("Займы из FinancePM на "+last,style=MaterialTheme.typography.titleMedium)
+                        val loans by produceState<List<WalletPeriod>?>(null,a,last) {
+                            value=null
+                            value=withContext(Dispatchers.Default) {a.book.walletPeriods(last..last).loanAccounts()}
+                        }
+                        val cut=loans
+                        if(cut==null) LinearProgressIndicator()
+                        else {
+                            metric("Мне должны",cut.loanDues(true))
+                            metric("Я должен",cut.loanDues(false))
+                            Text("Закрыто или без остатка · "+cut.count {it.end.quantity==0L})
+                        }
+                        HorizontalDivider()
+                    }
                     Text("Текущие долги вне фильтра дат")
                     Text("Долги и авансы всех контрагентов показаны отдельно. Возмещение от клиента не уменьшает долг перевозчику.")
                     val balances=remember(a) {listOf(

@@ -13,6 +13,19 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class SalesDbTest {
+    @Test fun splitOrderWithPausedBatchAndTwoReceipts()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val day="2026-03-16"
+            db.journal().setup(Profile(),legacyWallets[0])
+            seedOrder(db,day)
+            val b=Production("batch","kit",1,"16","site","site",orderRef="ORD001")
+            Workshop(db).start(b)
+            db.workshopDao().pause(b)
+            finishOrder(db,b.copy(state=PAUSED),day)
+        } finally {db.close()}
+    }
+
     @Test fun directCarrierAndExistingFreightExpenseDoNotDuplicateCosts()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val day="2026-03-01"

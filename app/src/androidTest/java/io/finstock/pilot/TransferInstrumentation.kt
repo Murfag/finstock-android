@@ -45,25 +45,11 @@ class TransferInstrumentation : Instrumentation() {
                 if(route=="prepareOrder" || route=="verifyOrder") {
                     check(Build.VERSION.SDK_INT==34 && dao.snapshot()==example)
                     val day=java.time.LocalDate.now().toString()
-                    val catalog=db.catalogDao()
                     val stock=db.stockDao()
                     if(route=="prepareOrder") {
                         check(stock.items().isEmpty() && db.tradeDao().parties().isEmpty())
                         db.withTransaction {
-                            catalog.seed()
-                            catalog.createVariant(Variant("kit","pack",1,"Набор","99","шт"),emptyMap())
-                            catalog.createVariant(Variant("part","cap",1,"Деталь","5","шт"),emptyMap())
-                            stock.savePlace(Place("site","Цех"))
-                            stock.receive("ready","kit","site",day,"",START_STOCK,listOf(Intake("4",800)))
-                            stock.receive("parts","part","site",day,"",START_STOCK,listOf(Intake("50",5000)))
-                            val plan=ProcessPlan(Recipe("kit",0,"Сборка набора"),listOf(
-                                Rule(role=STAGE,name="Сборка"),
-                                Rule(role=INPUT,name="Деталь",unit="шт",variant="part",formula="2"),
-                                Rule(role=OUTPUT,name="Набор",unit="шт",variant="kit",formula="1")))
-                            db.recipeDao().save(plan,stock.snapshot(catalog.catalog()),"site","1",false)
-                            db.tradeDao().saveParty(Party("client","Покупатель",city="Город",supplier=false,customer=true))
-                            Sales(db).order(CustomerOrder("ORD001","client",day,"","Комплекты"),
-                                listOf(Ordered("ORD001","kit","20","99","шт")))
+                            seedOrder(db,day)
                         }
                         result.putString("routeDay",dateLabel(day))
                     } else {
@@ -77,6 +63,7 @@ class TransferInstrumentation : Instrumentation() {
                         check(recipes.single {!it.draft}.id==b.recipe && b.version==1)
                         check(copy.id!=b.recipe && copy.name=="Сборка набора · копия")
                         check(db.recipeDao().rules(copy.id,0).size==3)
+                        finishOrder(db,b,state.data.orders.single().day)
                     }
                     return@runBlocking
                 }
