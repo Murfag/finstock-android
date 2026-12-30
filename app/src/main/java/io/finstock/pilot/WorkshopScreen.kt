@@ -1,6 +1,11 @@
 package io.finstock.pilot
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -43,9 +48,11 @@ fun TimeForm(ref:String,logs:List<WorkLog>,save:(WorkLog)->Unit) {
 }
 
 @Composable
-private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,submit:(Completion,List<Usage>,List<OutputPart>)->Unit) {
+private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,busy:Boolean,changed:(Boolean)->Unit,submit:(ProductionReview)->Unit) {
     val outputs=targets.filter {it.role==OUTPUT}
-    var parts by remember {mutableStateOf(outputs.map { OutputPart(it.variant,it.base) })}
+    val initial=remember {outputs.map {OutputPart(it.variant,it.base)}}
+    var parts by remember {mutableStateOf(initial)}
+    var extras by remember {mutableStateOf(List(outputs.size) {""})}
     val active=remember(s,b) {s.active().filter {it.item.place in listOf(b.fromSite,b.toSite)}}
     val planned=targets.filter {it.role==INPUT}.map {it.variant}
     var day by remember {mutableStateOf(todayLabel())}
@@ -58,7 +65,11 @@ private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,submit:(Com
     var fromRolls by remember {mutableStateOf(false)}
     var totalLoss by remember {mutableStateOf(false)}
     var error by remember {mutableStateOf("")}
-    var confirm by remember {mutableStateOf(false)}
+    var pending by remember {mutableStateOf<Triple<Completion,List<Usage>,List<OutputPart>>?>(null)}
+    val initialDate=remember {day}
+    val dirty=day!=initialDate || consumed.isNotEmpty() || parts!=initial || extras.any {it.isNotEmpty()} ||
+        span.isNotEmpty() || direct.isNotEmpty() || note.isNotEmpty() || totalLoss
+    SideEffect {changed(dirty)}
     var search by remember {mutableStateOf("")}
     var showExtras by remember {mutableStateOf(false)}
     fun name(id:String)=s.catalog.variants.first {it.id==id}.name
@@ -95,6 +106,7 @@ private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,submit:(Com
     HorizontalDivider()
     Text("Результат",style=MaterialTheme.typography.titleLarge)
     ToggleLabel("Списать всё в потери без выпуска",totalLoss) {totalLoss=it}
+    if(totalLoss && extras.any {it.isNotBlank()}) Text("Доплаты за отдельные изделия не войдут в потери. Если эти расходы уже понесены, укажите их один раз в затратах этапа.")
     if(!totalLoss) parts.forEachIndexed { i,p->
         fun edit(v:OutputPart) {parts=parts.toMutableList().apply { set(i,v) }}
         Text(name(p.variant)+" · план "+outputs[i].base+" "+outputs[i].baseUnit)
@@ -105,10 +117,9 @@ private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,submit:(Com
             if(p.length.isBlank()) Field(p.weight,"База затрат · по умолчанию количество") {edit(p.copy(weight=it))}
             Field(p.timeShare,"Вес для распределения времени · по умолчанию как затраты") {edit(p.copy(timeShare=it))}
         }
-        var amount by remember {mutableStateOf("")}
-        Field(amount,"Прямые затраты выхода, ₽") {
-            amount=it
-            edit(p.copy(direct=runCatching {moneyOrZero(it)}.getOrDefault(-1L)))
+        Field(extras[i],"Прямые затраты выхода, ₽") {value->
+            extras=extras.toMutableList().apply {set(i,value)}
+            edit(p.copy(direct=runCatching {moneyOrZero(value)}.getOrDefault(-1L)))
         }
     }
     val primary=targets.first {it.role==INPUT}
@@ -137,17 +148,66 @@ private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,submit:(Com
     } else if(cutting) Text("Проверьте длину, припуск, количество и общий расход",color=MaterialTheme.colorScheme.error)
     Field(direct,"Дополнительные затраты этапа, ₽") {direct=it}
     Field(note,"Фактические настройки или причина потерь") {note=it}
-    Button({confirm=true},enabled=!invalid && consumed.isNotEmpty()) {Text("Проверить и провести")}
-    if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text(if(totalLoss) "Списать без выпуска?" else "Подтвердить движения?")},
-        text={Text("Входов "+consumed.size+" · "+if(totalLoss) "полная потеря" else parts.joinToString {name(it.variant)+" × "+it.quantity})},
-        confirmButton={TextButton({
-            confirm=false
-            try {
-                val c=Completion(uid(),b.id,b.stage,parseDate(day),moneyOrZero(direct),note,actual,approximate,totalLoss=totalLoss)
-                submit(c,consumed.map { (id,q)->Usage(c.id,id,q,if(totalLoss) -1 else destination[id] ?: -1) },if(totalLoss) emptyList() else parts)
-            } catch(_:Exception) {error="Проверьте дату и затраты"}
-        }) {Text("Провести")}},dismissButton={TextButton({confirm=false}) {Text("Вернуться")}})
+    Button({
+        try {
+            val c=Completion(uid(),b.id,b.stage,parseDate(day),moneyOrZero(direct),note,actual,approximate,totalLoss=totalLoss)
+            val used=consumed.map { (id,q)->Usage(c.id,id,q,if(totalLoss) -1 else destination[id] ?: -1) }
+            pending=Triple(c,used,if(totalLoss) emptyList() else parts)
+            error=""
+        } catch(_:Exception) {error="Проверьте дату и затраты"}
+    },enabled=!busy && !invalid && consumed.isNotEmpty()) {Text("Проверить и провести")}
+    pending?.let {request->key(request.first.id) {
+        val result by rememberLoad<Result<ProductionReview>>(b,request.first.id) {
+            withContext(Dispatchers.Default) {runCatching {reviewProduction(b,request.first,request.second,request.third,targets,s)}}
+        }
+        val checked=result?.getOrNull()
+        val failure=result?.exceptionOrNull()
+        AlertDialog(onDismissRequest={pending=null},title={Text(if(totalLoss) "Списать без выпуска?" else "Проверка выпуска")},
+            text={
+                when {
+                    checked!=null -> ProductionSummary(checked)
+                    failure is ProductionIssue -> Text(failure.message.orEmpty())
+                    failure!=null -> Text("Проверьте расход, точность количества, длину, доли времени и суммы.")
+                    else -> LinearProgressIndicator()
+                }
+            },
+            confirmButton={if(checked!=null) TextButton({pending=null;submit(checked)},enabled=!busy) {Text("Провести")}},
+            dismissButton={TextButton({pending=null}) {Text("Вернуться")}})
+    }}
     if(error.isNotBlank()) Text(error)
+}
+
+@Composable
+private fun ProductionSummary(r:ProductionReview) {
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        val c=r.record
+        Text(dateLabel(c.day)+" · этап "+c.stage)
+        Text("Цены по экземплярам. Денежного списания не будет.")
+        HorizontalDivider()
+        for(x in r.raw) {
+            Text(x.name+" · "+x.site+" · "+x.item.id.take(8),style=MaterialTheme.typography.titleSmall)
+            Text("Расход "+x.quantity+" "+x.unit+" · остаток "+x.left+" "+x.unit)
+            Text((if(x.directTo<0) "Общие затраты" else "Выпуск № "+(x.directTo+1))+" · "+rubles(x.cost))
+        }
+        if(c.span.isNotBlank()) Text("Расход по длине · "+(if(c.estimated) "≈ " else "")+c.span+" м")
+        if(c.loss.isNotBlank()) Text("Потери · "+(if(c.estimated) "≈ " else "")+c.loss+" м")
+        if(c.note.isNotBlank()) Text(c.note)
+        Text("Дополнительно на этап · "+rubles(c.direct))
+        if(!c.totalLoss) {
+            HorizontalDivider()
+            Text("На склад · "+r.site,style=MaterialTheme.typography.titleMedium)
+            for((i,out) in r.output.withIndex()) {
+                val part=r.parts[i]
+                Text("№ "+(i+1)+" · "+out.name+" · "+part.quantity+" "+out.unit)
+                if(part.direct!=0L) Text("В том числе доплата · "+rubles(part.direct))
+                Text("Себестоимость выпуска · "+rubles(out.cost))
+            }
+        }
+        HorizontalDivider()
+        Text((if(c.totalLoss) "Потери за этап" else "Итого за этап")+" · "+rubles(r.total),
+            style=MaterialTheme.typography.titleMedium)
+        if(r.total==null) Text("Стоимость части сырья неизвестна. Количество будет учтено без полной оценки стоимости.")
+    }
 }
 
 @Composable
@@ -159,6 +219,8 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
     var recipes by remember { mutableStateOf(emptyList<Recipe>()) }
     var selected by remember {mutableStateOf(initial)}
     var page by remember {mutableStateOf("view")}
+    var dirty by remember(selected,page) {mutableStateOf(false)}
+    var discard by remember(selected,page) {mutableStateOf(false)}
     var busy by remember {mutableStateOf(false)}
     var error by remember {mutableStateOf("")}
     suspend fun reload() {
@@ -176,7 +238,7 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
         scope.launch {
             try {action();reload();page="view";error=""}
             catch(e:Exception) {
-                error=if(e is StageIssue || e.message=="Проверьте отрез, выход и остаток") e.message.orEmpty()
+                error=if(e is StageIssue || e is ProductionIssue || e.message=="Проверьте отрез, выход и остаток") e.message.orEmpty()
                 else "Проверьте дату, расход по каждому материалу, остатки, выход и суммы. При полной потере укажите причину."
             } finally {busy=false}
         }
@@ -184,9 +246,14 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
     fun back() {
         if(busy) return
         error=""
+        if(page=="complete" && dirty) {discard=true;return}
         if(page!="view") page="view" else if(selected.isNotEmpty() && selected!=initial) selected="" else close()
     }
     BackHandler {back()}
+    if(discard) AlertDialog(onDismissRequest={discard=false},title={Text("Выйти без проведения?")},
+        text={Text("Введённые количества и затраты будут потеряны. Остатки на складе не изменятся.")},
+        confirmButton={TextButton({discard=false;page="view"}) {Text("Выйти без сохранения")}},
+        dismissButton={TextButton({discard=false}) {Text("Продолжить ввод")}})
     key(selected,page,data) {
         Sheet {
             TextButton({back()}) {Text("Назад")}
@@ -203,8 +270,8 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
                 val last=d.stages.last {it.batch==b.id}
                 StageEditor(dao,s,d,last) {review->write {db.applyStageReview(review)}}
             }
-            else if(page=="complete" && b!=null) CompletionForm(b,targets,s) {c,inputs,parts->
-                write {Workshop(db).finish(b,c,inputs,parts)}
+            else if(page=="complete" && b!=null) CompletionForm(b,targets,s,busy,{dirty=it}) {review->
+                write {Workshop(db).confirm(review)}
             } else if(b==null) {
                 Text("Работы и выпуск",style=MaterialTheme.typography.headlineSmall)
                 for(x in d.batches) TextButton({selected=x.id}) {Text(title(x)+" · "+x.state)}

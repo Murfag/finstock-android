@@ -643,4 +643,54 @@ class JournalScreenTest {
         ui.onNodeWithText("Выгрузить полную книгу").assertIsNotEnabled()
         check(snapshot()==before)
     }
+
+    @Test fun inspectProductionRetainsExtrasAfterLossToggleAndBack() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val cat=db.catalogDao()
+            cat.seed()
+            for(id in listOf("raw","done")) cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Цех"))
+            stock.receive("supply","raw","s",java.time.LocalDate.now().toString(),"",START_STOCK,listOf(Intake("2",1000)))
+            val rules=listOf(Rule(role=STAGE,name="Сборка"),
+                Rule(role=INPUT,name="Сырьё",unit="шт",variant="raw",formula="2"),
+                Rule(role=OUTPUT,name="Изделие",unit="шт",variant="done",formula="1"))
+            db.recipeDao().save(ProcessPlan(Recipe("p",0,"Моя сборка"),rules),stock.snapshot(cat.catalog()),"s","1",false)
+            Workshop(db).start(Production("batch","p",1,"1","s","s"))
+        }
+        fun tap(label:String) {
+            awaitText(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        fun toggle(i:Int) {
+            ui.onAllNodes(isToggleable())[i].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Производство")
+        tap("Работы и выпуск")
+        tap("Моя сборка · 1 · batch · В работе")
+        tap("Завершить этап")
+        awaitText("Фактический расход")
+        toggle(1)
+        awaitText("Расход 2 · остаток 0 шт")
+        ui.onAllNodes(hasSetTextAction())[5].performTextReplacement("7,50")
+        toggle(3)
+        ui.onNodeWithText("Доплаты за отдельные изделия",substring=true).assertExists()
+        toggle(3)
+        ui.onNodeWithText("7,50").assertExists()
+        tap("Назад")
+        tap("Продолжить ввод")
+        tap("Проверить и провести")
+        awaitText("Себестоимость выпуска · 17,50 ₽")
+        tap("Вернуться")
+        ui.onNodeWithText("7,50").assertExists()
+        tap("Проверить и провести")
+        tap("Провести")
+        awaitText("Исправить последний проведённый этап")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.workshopDao().finished().size==1)
+            check(db.stockDao().snapshot(db.catalogDao().catalog()).active().single().remainingCost==1750L)
+        }
+    }
 }

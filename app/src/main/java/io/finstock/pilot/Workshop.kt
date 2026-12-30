@@ -105,11 +105,18 @@ abstract class WorkshopDao {
 }
 
 fun costsByOutput(total:Long,used:List<Usage>,events:List<StockMove>,basis:List<BigDecimal>,extra:List<Long>):List<Long?> {
+    val byItem=events.associate {it.item to it.amount}
+    require(byItem.size==events.size)
+    return distributeCosts(total,used,byItem,basis,extra)
+}
+
+internal fun distributeCosts(total:Long,used:List<Usage>,charges:Map<String,Long?>,
+                             basis:List<BigDecimal>,extra:List<Long>):List<Long?> {
     require(basis.size==extra.size && total>=0 && extra.all {it>=0})
     val direct=extra.toMutableList()
     var shared=total
     for(line in used) {
-        val cost=events.single {it.item==line.item}.amount ?: return List(basis.size) {null}
+        val cost=charges.getValue(line.item) ?: return List(basis.size) {null}
         if(line.directTo<0) shared=Math.addExact(shared,cost)
         else direct[line.directTo]=Math.addExact(direct[line.directTo],cost)
     }
@@ -174,43 +181,36 @@ class Workshop(val db:PilotDb) {
         dao.addTargets(target)
     }
 
-    suspend fun finish(batch:Production,c:Completion,inputs:List<Usage>,parts:List<OutputPart>)=db.withTransaction {
-        require(c.batch==batch.id && c.stage==batch.stage && c.direct>=0 && c.id.isNotBlank())
+    suspend fun finish(batch:Production,c:Completion,inputs:List<Usage>,parts:List<OutputPart>)=
+        post(batch,c,inputs,parts,null)
+
+    internal suspend fun confirm(review:ProductionReview)=
+        post(review.batch,review.record,review.inputs,review.parts,review)
+
+    private suspend fun post(batch:Production,c:Completion,inputs:List<Usage>,parts:List<OutputPart>,
+                             checked:ProductionReview?)=db.withTransaction {
         val previous=dao.finished().filter {it.batch==batch.id}
         check(previous.all {it.day<=c.day})
         val actual=dao.batches().single {it.id==batch.id}
         require(actual==batch && batch.state==RUNNING)
-        require(parts.isEmpty()==c.totalLoss && (!c.totalLoss || c.note.isNotBlank()))
-        require(inputs.isNotEmpty() && inputs.distinctBy {it.item}.size==inputs.size)
-        require(inputs.all { it.action==c.id && (it.directTo==-1 || it.directTo in parts.indices) })
-        require(parts.all {it.timeShare.isBlank()} || parts.all {number(it.timeShare).signum()>0})
-        require(parts.all {it.length.isBlank()} || parts.all {it.length.isNotBlank()})
         val plan=dao.plan(batch.id)
         val stage=plan.filter {it.stage==batch.stage}
-        require(parts.all {part->stage.any {it.role==OUTPUT && it.variant==part.variant}})
         val snapshot=stock.snapshot(db.catalogDao().catalog())
-        val selected=inputs.map { line->snapshot.active().single {it.item.id==line.item} }
-        require(stage.filter {it.role==INPUT}.all { target->selected.any {it.item.variant==target.variant} })
-        val main=stage.first {it.role==INPUT}
-        val mainInputs=inputs.filterIndexed {i,_->selected[i].item.variant==main.variant}
-        val span=if(main.baseUnit=="м" && parts.all {it.length.isNotBlank()})
-            mainInputs.fold(BigDecimal.ZERO) {s,line->s+number(line.quantity)}.label() else c.span
-        val loss=lengthLoss(span,parts)
-        val record=c.copy(span=span,loss=loss)
-        dao.complete(record)
+        val current=reviewProduction(batch,c,inputs,parts,stage,snapshot)
+        if(checked!=null && checked!=current) throw ProductionIssue("Остатки или стоимость изменились. Откройте задание заново и проверьте расход.")
+        dao.complete(current.record)
         dao.inputs(inputs)
         val events=mutableListOf<StockMove>()
-        for((site,lines) in inputs.groupBy {line-> selected.single {it.item.id==line.item}.item.place}) {
-            require(site==batch.fromSite || site==batch.toSite)
+        for((site,lines) in current.raw.groupBy {it.item.place}) {
             val action="use/"+c.id+"/"+site
-            stock.issue(action,site,c.day,USE,lines.associate {it.item to it.quantity},c.id)
+            stock.issue(action,site,c.day,USE,lines.associate {it.item.id to it.quantity},c.id)
             events+=stock.actionRows(action)
         }
+        check(events.associate {it.item to it.amount}==current.raw.associate {it.item.id to it.cost})
         if(!c.totalLoss) {
-            val costs=costsByOutput(c.direct,inputs,events,parts.map {it.basis()},parts.map {it.direct})
             dao.products(parts.mapIndexed {i,part->
                 val id=stock.receive("make/"+c.id+"/"+i,part.variant,batch.toSite,c.day,batch.id,"Выпуск",
-                    listOf(Intake(part.quantity,costs[i],parameters=c.note)),c.id).single()
+                    listOf(Intake(part.quantity,current.output[i].cost,parameters=c.note)),c.id).single()
                 YieldRow(c.id,i,id,part.basis().label(),part.direct,part.length,part.allowance,part.timeShare)
             })
         }

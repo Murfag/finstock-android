@@ -233,4 +233,56 @@ class WorkshopDbTest {
             stageExports(db) {_,snapshot->check(Exchange.write(snapshot,true).size>0)}
         }
     }
+
+    @Test fun mixedProductionPreviewChecksEveryChargeAndRejectsStaleValue()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            val stock=db.stockDao()
+            val dao=db.workshopDao()
+            val work=Workshop(db)
+            val day="2026-03-05"
+            stock.savePlace(Place("s","Сырьё"))
+            stock.savePlace(Place("t","Готовое"))
+            cat.createVariant(Variant("film","film",1,"Основа","","кг"),
+                mapOf("width" to "15","gauge" to "50","material" to "ПВД"))
+            for(id in listOf("short","long","tape")) cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
+            val a=stock.receive("first","film","s",day,"A",START_STOCK,listOf(Intake("5",10001L))).single()
+            val b=stock.receive("second","film","s",day,"B",START_STOCK,listOf(Intake("4"))).single()
+            val tape=stock.receive("extra","tape","t",day,"C",START_STOCK,listOf(Intake("2",400L))).single()
+            val rules=listOf(Rule(role=STAGE,name="Нарезка"),
+                Rule(role=INPUT,name="Плёнка",variant="film",unit="кг",formula="3"),
+                Rule(role=OUTPUT,name="Длинный",variant="long",unit="шт",formula="2"),
+                Rule(role=OUTPUT,name="Короткий",variant="short",unit="шт",formula="4"))
+            db.recipeDao().save(ProcessPlan(Recipe("cut",0,"Раскрой"),rules),stock.snapshot(cat.catalog()),"s","1",false)
+            val batch=Production("b","cut",1,"1","s","t")
+            work.start(batch)
+            val stage=Completion("done","b",1,day,100,span="6")
+            val used=listOf(Usage("done",a,"2"),Usage("done",b,"1"),Usage("done",tape,"1",1))
+            val parts=listOf(OutputPart("long","2","1.48","0.02",direct=50),
+                OutputPart("short","4","0.48","0.02"))
+            suspend fun preview()=reviewProduction(batch,stage,used,parts,dao.plan("b"),stock.snapshot(cat.catalog()))
+            val before=db.exportAll()
+            val draft=preview()
+            check(draft.total==null && draft.output.all {it.cost==null} && db.exportAll()==before)
+            db.completeOpeningCost(b,4000L,"Накладная")
+            val after=db.exportAll()
+            check(runCatching {work.confirm(draft)}.exceptionOrNull() is ProductionIssue)
+            check(db.exportAll()==after)
+            val review=preview()
+            check(review.raw.map {it.left}==listOf("3","3","1"))
+            check(review.raw.map {it.cost}==listOf(4000L,1000L,200L))
+            check(review.raw.last().site=="Готовое" && review.raw.last().directTo==1)
+            check(review.record.loss=="1" && review.extras==150L && review.total==5350L)
+            check(review.output.map {it.cost}==listOf(3110L,2240L))
+            check(db.exportAll()==after)
+            work.confirm(review)
+            val posted=db.exportAll()
+            check(runCatching {work.confirm(review)}.isFailure && db.exportAll()==posted)
+            val audit=db.analytics().stageAudit(dao.finished().single(),methods.first(),day)
+            check(audit.total==review.total && audit.produced==review.total)
+            check(audit.outputs.map {it.cost}==review.output.map {it.cost})
+            check(db.journal().ledger().live.isEmpty())
+        }
+    }
 }
