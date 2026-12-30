@@ -100,7 +100,17 @@ suspend fun acceptance(context:Context,device:Boolean) {
         check(report.table("Итоги").rows.single {it[1]=="Чистая прибыль"}[2]=="3000.00")
         check(report.table("Итоги").rows.single {it[1]?.startsWith("После налогов за час")==true}[2]=="750.00")
         check(report.table("Состав чистой прибыли").rows.map {it[2]}==listOf("4000.00","-800.00","-200.00"))
-        if(device) verifyPrintedReport(context,report)
+        if(device) {
+            verifyPrintedReport(context,report)
+            val stages=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+            try {
+                stageExports(stages) {index,example->
+                    verifyPrintedReport(context,example,index)
+                    if(android.os.Build.VERSION.SDK_INT==34)
+                        java.io.File(context.cacheDir,"stage-"+index+".xlsx").writeBytes(Exchange.write(example,true))
+                }
+            } finally {stages.close()}
+        }
         else System.getenv("FINSTOCK_TEST_XLSX")?.let {java.io.File(it+".report.xlsx").writeBytes(Exchange.write(report,true))}
         val snapshot=db.exportAll()
         val local=db.checkProfile(context,first,last,"FIFO")
@@ -149,17 +159,17 @@ suspend fun <T> PilotDb.withDatabase(block:suspend (PilotDb)->T):T {
 }
 
 // Only this generated test report may leave the hosted CI sandbox for visual review.
-private fun verifyPrintedReport(context:Context,report:Snapshot) {
+private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null) {
     val extra=TableData("Проверка переноса",report.table("Итоги").columns,
         listOf(listOf(report.day,"Проверка суммы","-92233720368547758.08","Пример"),
             listOf(report.day,"Без оценки","Нет полной оценки","Пример"),
             listOf(report.day,"Расход 5,73 кг · ".repeat(310)+"КОНЕЦ","125.50","Пример")))
     val file=java.io.File.createTempFile("statement-",".pdf",context.cacheDir)
     try {
-        file.writeBytes(printReport(report.copy(sheets=report.sheets+extra)))
+        file.writeBytes(printReport(if(stage==null) report.copy(sheets=report.sheets+extra) else report))
         val fd=android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY)
         android.graphics.pdf.PdfRenderer(fd).use {pdf->
-            check(pdf.pageCount in 2..6)
+            check(pdf.pageCount in (if(stage==null) 2..6 else 1..6))
             val bitmap=android.graphics.Bitmap.createBitmap(595,842,android.graphics.Bitmap.Config.ARGB_8888)
             val row=IntArray(bitmap.width)
             val text=StringBuilder()
@@ -185,12 +195,18 @@ private fun verifyPrintedReport(context:Context,report:Snapshot) {
             } finally {bitmap.recycle()}
             if(android.os.Build.VERSION.SDK_INT>=35) {
                 val compact=text.filterNot {it.isWhitespace()}.toString()
-                for(value in listOf("Чистаяприбыль","750.00","3000.00","6000.00","5,73","КОНЕЦ","нетзаписей","продолжение"))
+                val expected=if(stage==null)
+                    listOf("Чистаяприбыль","750.00","3000.00","6000.00","5,73","КОНЕЦ","нетзаписей","продолжение")
+                else listOf("Этапыпроизводства","Составзатратэтапа","30мин","Выпуск","mix",
+                    listOf("63.50","43.50","23.50")[stage],listOf("31.00","21.00","11.00")[stage],
+                    listOf("32.50","22.50","12.50")[stage])
+                for(value in expected)
                     check(compact.contains(value)) {"PDF missing "+value}
             }
         }
         if(android.os.Build.VERSION.SDK_INT==34) {
-            file.copyTo(java.io.File(context.cacheDir,"qa-layout.pdf"),overwrite=true)
+            val name=if(stage==null) "qa-layout.pdf" else "stage-"+stage+".pdf"
+            file.copyTo(java.io.File(context.cacheDir,name),overwrite=true)
         }
     } finally {file.delete()}
 }

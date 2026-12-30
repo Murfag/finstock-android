@@ -266,6 +266,15 @@ def main():
         if not (report.startswith(b"%PDF-") and report.rstrip().endswith(b"%%EOF") and len(report)<3_000_000):
             raise RuntimeError("Missing or invalid synthetic layout sample")
         (area / "qa-layout.pdf").write_bytes(report)
+        examples = area / "stage-reports"
+        examples.mkdir(mode=0o700)
+        for i in range(3):
+            for suffix, signature in (("pdf", b"%PDF-"), ("xlsx", b"PK")):
+                name = f"stage-{i}.{suffix}"
+                data = adb("exec-out", "run-as", package, "cat", "cache/" + name, binary=True)
+                if not data.startswith(signature) or len(data)>3_000_000:
+                    raise RuntimeError("Missing or invalid production sample")
+                (examples / name).write_bytes(data)
         for name in files:
             blob = adb("exec-out", "run-as", package, "cat", "files/" + name, binary=True)
             signatures = {"transfer.fsb": b"FinStock:pilot:1", "control.fsb": b"FinStock:full:1", "control.xlsx": b"PK"}

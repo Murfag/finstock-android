@@ -62,6 +62,20 @@ jobs:
       - name: Restore journal and probe Excel on an independent Android 16 emulator
         timeout-minutes: 16
         run: tools/ci-device.sh 36
+      - name: Verify the synthetic Android spreadsheets before and after Calc
+        timeout-minutes: 6
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends libreoffice-calc python3-openpyxl
+          soffice --version
+          /usr/bin/python3 tools/check_stage_examples.py "$RUNNER_TEMP/synthetic-handoff/stage-reports"
+      - name: Save only the six synthetic production examples
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-stage-examples
+          path: ${{ runner.temp }}/synthetic-handoff/stage-reports/
+          if-no-files-found: error
+          retention-days: 7
       - name: Remove temporary transfer material
         if: always()
         run: |

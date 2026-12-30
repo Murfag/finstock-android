@@ -1,0 +1,64 @@
+"""Independently verify the three fixed, synthetic reports pulled from API 34."""
+from decimal import Decimal
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+import openpyxl
+
+
+def require(condition, label):
+    if not condition:
+        raise ValueError(label)
+
+
+def verify(path, price):
+    book = openpyxl.load_workbook(path)
+    try:
+        sections = {}
+        for name in ("Этапы производства", "Состав затрат этапа", "Выпуск"):
+            ws = book[name]
+            require(list(ws.values)[0] == ("Дата", "Статья", "Сумма, ₽", "Документ"), name)
+            rows = []
+            for cells in list(ws.rows)[1:]:
+                day, title, cost, key = cells
+                require(day.value == "2026-03-05" and key.value == "mix", "Stage reference")
+                require(cost.data_type == "n" and cost.value is not None, "Numeric amount")
+                require(title.data_type == "s", "Description is text")
+                rows.append((title.value, Decimal(str(cost.value))))
+            sections[name] = rows
+        require(not any(c.data_type == "f" for ws in book for row in ws for c in row), "Unexpected formula")
+        summary = sections["Этапы производства"]
+        costs = sections["Состав затрат этапа"]
+        items = sections["Выпуск"]
+        total = price + Decimal("3.50")
+        require(len(summary)==1 and "30 мин" in summary[0][0] and summary[0][1]==total, "Time or total")
+        require(len(costs)==4 and sum(v for _, v in costs)==total, "Components")
+        require(any("Только для выпуска № 2" in k and v==2 for k, v in costs), "Direct material")
+        require(len(items)==2 and sum(v for _, v in items)==total, "Output value")
+        for marker, amount in (("№ 1", price/2+1), ("№ 2", price/2+Decimal("2.50"))):
+            require([v for k, v in items if marker in k]==[amount], "Distribution")
+        return sections
+    finally:
+        book.close()
+
+
+def main(folder):
+    books = [folder / f"stage-{i}.xlsx" for i in range(3)]
+    prices = [Decimal(60), Decimal(40), Decimal(20)]
+    original = [verify(path, price) for path, price in zip(books, prices)]
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        result = root / "calc"
+        result.mkdir()
+        subprocess.run(["soffice", "-env:UserInstallation=" + (root / "profile").as_uri(),
+                        "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
+                        "--outdir", result, *books], timeout=120, check=True)
+        for i, path in enumerate(books):
+            require(verify(result / path.name, prices[i]) == original[i], "Calc changed export")
+            print("PASS Android XLSX and Calc", path.name, prices[i] + Decimal("3.50"))
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]))
