@@ -7,15 +7,25 @@ image='system-images;android-34;google_apis;x86_64'
 sdkmanager --install 'emulator' "$image" > "$RUNNER_TEMP/sdk.log"
 echo no | avdmanager create avd --name finstock --package "$image" --device pixel_5
 args=("$ANDROID_HOME/emulator/emulator" -avd finstock -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -accel on -cores 2 -memory 3072)
+# GitHub-hosted disposable VM only. Limit access to the runner's primary group.
+# https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/
+[[ -c /dev/kvm && "$(id -un)" == runner ]]
+previous_group=$(stat -c %g /dev/kvm)
+cleanup() {
+    tail -20 "$RUNNER_TEMP/avd.log" || true
+    adb emu kill || true
+    if [[ "$previous_group" != "$(stat -c %g /dev/kvm)" ]]; then
+        sudo -n chgrp "$previous_group" /dev/kvm
+    fi
+}
+trap cleanup EXIT
 if [[ ! -w /dev/kvm ]]; then
-    # Use the existing device group only for this process. No udev/permission changes.
-    [[ "$(stat -c %G /dev/kvm)" == kvm ]]
-    args=(sudo -n -u "$(id -un)" -g kvm -- env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" "${args[@]}")
+    sudo -n chgrp "$(id -gn)" /dev/kvm
 fi
+[[ -w /dev/kvm ]]
 adb start-server
 "${args[@]}" > "$RUNNER_TEMP/avd.log" 2>&1 &
 pid=$!
-trap 'tail -20 "$RUNNER_TEMP/avd.log"; adb emu kill || true' EXIT
 for i in {1..120}; do
     kill -0 "$pid"
     if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
