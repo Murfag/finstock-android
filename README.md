@@ -1,6 +1,6 @@
 # FinStock для Android
 
-**M15 · Испытания. Только для испытаний с вымышленными данными.** Android 14 и новее. Текущая версия **0.15.68-m15**. [Руководство](docs/M15/Guide.md) · [Установка и ограничения](docs/M15/README.md).
+**M15 · Испытания. Только для испытаний с вымышленными данными.** Android 14 и новее. Текущая версия **0.15.69-m15**. [Руководство](docs/M15/Guide.md) · [Установка и ограничения](docs/M15/README.md).
 
 Выбрана собственная модульная основа на Kotlin, Jetpack Compose и Room. [Обоснование решения](docs/M00/Decision.md) включает сравнение с My Expenses, Money Manager Ex и Inventra. Полный состав продукта остаётся в плане 1.1.
 
@@ -8,7 +8,7 @@
 
 В [контрольной книге](docs/M00/FinStock-M00-progress.xlsx) технически выполнено 78 из 98 задач. Ещё [20 задач в работе](docs/M15/README.md#статус-01568), включая испытания с владельцем. Все 58 требований и 17 сценариев ещё требуют окончательной приёмки.
 
-[Тестовый APK 0.15.68 в архиве](https://github.com/Murfag/finstock-android/actions/runs/52768496674/artifacts/18247408965) · [Прогон на Android 14 и 16](https://github.com/Murfag/finstock-android/actions/runs/52768496674). Архив доступен семь дней. До установки проверьте подпись по протоколу M15.
+[Предыдущий тестовый APK 0.15.68 в архиве](https://github.com/Murfag/finstock-android/actions/runs/52768496674/artifacts/18247408965) · [Прогон на Android 14 и 16](https://github.com/Murfag/finstock-android/actions/runs/52768496674). Архив доступен семь дней. До установки проверьте подпись по протоколу M15.
 
 [Три книги Excel и три PDF](https://github.com/Murfag/finstock-android/actions/runs/52768496674/artifacts/18250070583) для [контрольного примера](docs/M12/README.md#пример-двух-изделий). В архиве используются только тестовые данные. Срок хранения — семь дней.
 

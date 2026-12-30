@@ -133,6 +133,8 @@ class TransferInstrumentation : Instrumentation() {
                     return@runBlocking
                 }
                 if (!stageCrash) {
+                    quotaRecovery(ctx)
+                    result.putString("quota","reopened-once")
                     acceptance(ctx,true)
                     val isolated=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
                     try {

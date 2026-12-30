@@ -83,7 +83,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
             } catch (e: CancellationException) { throw e }
             catch (_: IllegalArgumentException) { error="Заполните поля. Проверьте сумму, категорию и дату открытия счёта." }
             catch (_: IllegalStateException) { error="Операция изменилась или связана с другим документом. Проверьте историю." }
-            catch (_: Exception) { error="Запись не сохранена. Проверьте свободное место." }
+            catch (e: Exception) { error=e.storageMessage("Запись не сохранена. Проверьте свободное место.") }
             finally { busy=false }
         }
     }
@@ -122,7 +122,10 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
             Button({finish(true)},enabled=!busy) { Text("Сохранить") }
             TextButton({finish(false)},enabled=!busy) { Text("Назад") }
         }
-        if (draftFailed) Text("Черновик не сохранён. Не закрывайте форму до записи.",color=MaterialTheme.colorScheme.error)
+        if (draftFailed) {
+            Text("Черновик не сохранён. Не закрывайте форму до записи.",color=MaterialTheme.colorScheme.error)
+            OutlinedButton({writer.write(draft)},enabled=!busy) {Text("Повторить запись черновика")}
+        }
         if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
         WalletPicker(if(transfer) "Откуда" else "Счёт",if(transfer) available else available.filterNot {it.isLoanSettlement},from) { w ->
             update(draft.copy(wallet=w.id,target=if(w==to) from.id else draft.target,received="",rate=""))
@@ -362,7 +365,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
                 remove=null
                 scope.launch {
                     try { dao.commit(row.edit(),cancel=true);error="" }
-                    catch (_: Exception) { error="Отмена не выполнена. Проверьте связанные документы и доступное место." }
+                    catch (e: Exception) { error=e.storageMessage("Отмена не выполнена. Проверьте связанные документы и доступное место.") }
                 }
             }) { Text("Удалить") } },
             dismissButton={TextButton({remove=null}) {Text("Назад")}})

@@ -141,4 +141,8 @@ class AcceptanceDbTest {
             check(dao.ledger().balances==mapOf("card" to 170000L,"cash" to 10000L))
         }
     }
+
+    @Test fun sqliteFullRollsBackAndKeepsDraftAcrossReopen()=runBlocking {
+        quotaRecovery(RuntimeEnvironment.getApplication())
+    }
 }

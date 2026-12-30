@@ -258,6 +258,9 @@ def main():
         print(result[:800])
         print(adb("shell", "logcat", "-d", "-s", "FinStockTest:E")[-1400:])
         raise RuntimeError("Transfer failed")
+    if "quota=reopened-once" not in result:
+        raise RuntimeError("Missing SQLite capacity test")
+    print("PASS API", sdk, "SQLITE_FULL, rollback, draft retained, retry once, 3 movements after reopen")
     if sdk == 34:
         area.mkdir(mode=0o700)
         # Exact filename only. The generated QA document uses a separate database
