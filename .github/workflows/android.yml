@@ -23,11 +23,18 @@ jobs:
         run: |
           echo '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
           python3 -m unittest discover -s tools
+          python3 docs/M00/trials/check_export.py
+          python3 docs/M00/trials/check_ledger.py --sensitivity
+          python3 docs/M00/trials/check_reports.py docs/M00/trials/reports-125.json
+          python3 docs/M00/trials/check_reports.py docs/M00/trials/reports-1000.json 1000
       - name: Build and verify
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+        run: |
+          ./gradlew --no-daemon -I tools/runtime-inventory.gradle :app:runtimeInventory :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+          python3 tools/check_runtime.py
+          git diff --exit-code -- app/schemas
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: FinStock-M00-debug
+          name: FinStock-M01-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
@@ -40,14 +47,9 @@ jobs:
       - name: Remove temporary transfer material
         if: always()
         run: rm -f "$RUNNER_TEMP/synthetic-handoff/transfer.fsb" "$RUNNER_TEMP/synthetic-handoff/test-recovery.txt"
-      - name: Save synthetic test screens
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: FinStock-API34-36
-          path: evidence/*.png
-          retention-days: 7
-          if-no-files-found: warn
       - name: Check Compose forms and Room under Robolectric
         if: success() || failure()
         run: ./gradlew --no-daemon -PuiProbe :app:testDebugUnitTest
+      - name: Check release build without publishing or signing
+        if: success() || failure()
+        run: ./gradlew --no-daemon :app:assembleRelease

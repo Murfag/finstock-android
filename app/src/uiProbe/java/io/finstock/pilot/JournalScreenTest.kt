@@ -18,6 +18,24 @@ class JournalScreenTest {
         effectContext = kotlinx.coroutines.test.StandardTestDispatcher()
     )
 
+    @org.junit.Before
+    fun firstUse() {
+        awaitText("Создайте PIN")
+        type(0, "184203")
+        type(1, "184203")
+        ui.onNode(isToggleable()).performClick()
+        click("Сохранить PIN")
+        click("Пример M00")
+        awaitText("10000,00 ₽")
+    }
+
+    private fun unlock() {
+        awaitText("Введите PIN")
+        ui.onNodeWithText("10000,00 ₽").assertDoesNotExist()
+        type(0, "184203")
+        click("Войти")
+    }
+
     private fun click(label: String) {
         awaitText(label)
         ui.onNodeWithText(label).performClick()
@@ -28,10 +46,12 @@ class JournalScreenTest {
     private fun awaitText(value: String) {
         try {
             ui.waitUntil(timeoutMillis = 15000) {
+                val issues=ui.onAllNodes(hasText("Не удалось открыть журнал",substring=true) or hasText("Проверьте место",substring=true)).fetchSemanticsNodes()
+                if(issues.isNotEmpty()) error(issues.first().config[androidx.compose.ui.semantics.SemanticsProperties.Text].toString())
                 ui.onAllNodesWithText(value).fetchSemanticsNodes().size == 1
             }
         } catch (e: ComposeTimeoutException) {
-            throw AssertionError("Expected $value. " + ui.onRoot().printToString(), e)
+            throw AssertionError("Missing expected synthetic label: $value", e)
         }
         ui.onNodeWithText(value).assertIsDisplayed()
     }
@@ -54,6 +74,7 @@ class JournalScreenTest {
         awaitText("9874,50 ₽")
         awaitText("Транспорт")
         ui.activityRule.scenario.recreate()
+        unlock()
         awaitText("9874,50 ₽")
         awaitText("-125,50 ₽")
         click("Отменить")
@@ -78,6 +99,7 @@ class JournalScreenTest {
         awaitText("1825,50 ₽")
         awaitText("Наличные   100,00 USD")
         ui.activityRule.scenario.recreate()
+        unlock()
         awaitText("1825,50 ₽")
         awaitText("Наличные   100,00 USD")
         reverseExchange()
@@ -100,6 +122,7 @@ class JournalScreenTest {
         awaitText("10674,50 ₽")
         awaitText("Зарплата")
         ui.activityRule.scenario.recreate()
+        unlock()
         awaitText("10674,50 ₽")
         awaitText("Зарплата")
 
@@ -130,6 +153,7 @@ class JournalScreenTest {
         awaitText("1700,00 ₽")
         awaitText("Наличные   100,00 USD")
         ui.activityRule.scenario.recreate()
+        unlock()
         awaitText("1700,00 ₽")
         awaitText("Наличные   100,00 USD")
     }
@@ -164,9 +188,38 @@ class JournalScreenTest {
         type(0, "1,005")
         type(1, "Брак")
         click("Сохранить")
+        ui.waitUntil(10000) { ui.onAllNodesWithText("Заполните поля",substring=true).fetchSemanticsNodes().size == 1 }
         ui.onNodeWithText("Заполните поля", substring = true).assertExists()
         click("Назад")
         awaitText("10000,00 ₽")
         ui.onNodeWithText("Брак").assertDoesNotExist()
+    }
+
+    @Test fun draftEditCancelAndHistory() {
+        click("Расход")
+        type(0,"258,35")
+        type(1,"Метро")
+        ui.activityRule.scenario.recreate()
+        unlock()
+        awaitText("258,35")
+        awaitText("Метро")
+        click("Сохранить")
+        awaitText("9741,65 ₽")
+        click("Метро")
+        click("Исправить")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("100")
+        click("Сохранить")
+        awaitText("9900,00 ₽")
+        click("Метро")
+        awaitText("Версия 2 · Расход")
+        awaitText("Версия 1 · Расход")
+        click("К журналу")
+        click("Отменить")
+        click("Удалить")
+        awaitText("10000,00 ₽")
+        click("Отменённые")
+        click("Метро")
+        awaitText("Версия 3 · Отмена")
+        ui.onNodeWithText("Исправить").assertDoesNotExist()
     }
 }

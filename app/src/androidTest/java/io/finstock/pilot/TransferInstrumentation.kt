@@ -5,12 +5,15 @@ import android.app.Instrumentation
 import android.os.Build
 import android.os.Bundle
 import androidx.room.Room
+import androidx.room.withTransaction
 import kotlinx.coroutines.runBlocking
 import java.io.File
 
 /** Only in the test APK. Never open or clear a user's existing journal. */
 class TransferInstrumentation : Instrumentation() {
+    private var stageCrash = false
     override fun onCreate(arguments: Bundle?) {
+        stageCrash = arguments?.getString("mode") == "interrupt"
         super.onCreate(arguments)
         start()
     }
@@ -31,8 +34,27 @@ class TransferInstrumentation : Instrumentation() {
                 Entry("exchange", "2026-12-30", "Карта → Наличные", -83000, 1000, 2)
             )
             runBlocking {
+                if (dao.profile()==null) dao.setup(Profile(),legacyWallets.first(),legacyWallets.last())
                 check(dao.snapshot().isEmpty())
                 if (Build.VERSION.SDK_INT == 34) {
+                    val marker = File(ctx.filesDir,"uncommitted")
+                    val input = Draft(action="interrupt",kind=2,wallet="card",target="cash",amount="8300",received="100")
+                    if (stageCrash) {
+                        check(!marker.exists() && dao.draft()==null)
+                        dao.saveDraft(input)
+                        db.withTransaction {
+                            check(dao.commit(input) && dao.draft()==null)
+                            check(dao.snapshot().single().usd==10000L)
+                            marker.writeText("ready")
+                            kotlinx.coroutines.delay(60000)
+                            error("Runner did not interrupt the transaction")
+                        }
+                    }
+                    check(marker.readText()=="ready")
+                    check(dao.draft()?.action==input.action && dao.history(input.document).isEmpty())
+                    check(dao.ledger().balances == mapOf("card" to 1000000L,"cash" to 0L))
+                    check(marker.delete())
+                    dao.discard(input.action)
                     example.forEach { dao.post(it) }
                     val code = JournalBackup.recoveryCode()
                     val rows = dao.snapshot()

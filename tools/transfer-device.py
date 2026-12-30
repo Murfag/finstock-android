@@ -3,6 +3,7 @@ import os
 from datetime import date
 from mail_probe import Outbox, receive
 import subprocess
+import time
 from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
 
@@ -31,6 +32,27 @@ def main():
                            input=path.read_bytes(), check=True, timeout=30)
             path.unlink()
     adb("install", "-t", "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk")
+    if sdk == 34:
+        runner = package + ".test/" + package + ".TransferInstrumentation"
+        proc = subprocess.Popen(["adb", "shell", "am", "instrument", "-w", "-e", "mode", "interrupt", runner],
+                                stdout=subprocess.DEVNULL)
+        try:
+            for _ in range(75):
+                if proc.poll() is not None:
+                    raise RuntimeError("Instrumentation exited before the uncommitted checkpoint")
+                marker = subprocess.run(["adb", "shell", "run-as", package, "cat", "files/uncommitted"],
+                                        capture_output=True, timeout=5)
+                if marker.stdout.strip() == b"ready":
+                    adb("shell", "am", "force-stop", package)
+                    break
+                time.sleep(0.4)
+            else:
+                raise RuntimeError("Uncommitted checkpoint not reached")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=10)
+        print("Interrupted test process after both legs, before transaction commit")
     result = adb("shell", "am", "instrument", "-w", package + ".test/" + package + ".TransferInstrumentation")
     if "result=PASS-TRANSFER" not in result:
         print(result[:800])
@@ -61,10 +83,10 @@ def main():
         print("PASS API 34: encrypted journal exported")
     else:
         ui.start()
+        ui.credentials(True)
         ui.text("9544,50 ₽")
         ui.text("Наличные   10,00 USD")
         ui.text("Пример")
-        ui.snapshot("06-restored-api36")
         print("PASS API 36: wrong key, truncation, recovery, replay, conflict, reopen and balances")
 
 

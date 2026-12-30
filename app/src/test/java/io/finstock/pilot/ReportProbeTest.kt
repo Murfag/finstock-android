@@ -7,10 +7,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 /** M00 comparison model, intentionally outside the release APK and the live journal. */
-private enum class Movement { EXPENSE, INCOME, EXCHANGE, LOAN }
+private enum class ProbeMovement { EXPENSE, INCOME, EXCHANGE, LOAN }
 private data class Item(
     val id: String, val date: LocalDate, val currency: String,
-    val path: List<String>, val amount: Long, val kind: Movement = Movement.EXPENSE
+    val path: List<String>, val amount: Long, val kind: ProbeMovement = ProbeMovement.EXPENSE
 ) {
     init { require(amount > 0 && id.isNotBlank() && currency.isNotBlank() && path.isNotEmpty()) }
 }
@@ -31,7 +31,7 @@ private class Selection(
         require(entries.map { it.id }.toSet().size == entries.size)
     }
     val rows = entries.filter {
-        it.kind == Movement.EXPENSE && it.currency == currency && it.date >= from &&
+        it.kind == ProbeMovement.EXPENSE && it.currency == currency && it.date >= from &&
             it.date < until && it.path.take(branch.size) == branch
     }
     val total = rows.fold(0L) { acc, item -> Math.addExact(acc, item.amount) }
@@ -66,7 +66,7 @@ class ReportProbeTest {
         val rub = first.copy(amount=minor("16999,99"))
         val eur = first.copy(id="e", currency="EUR", amount=minor("2.27"))
         val rows = listOf(rub, second.copy(amount=minor("24394.49")), eur) +
-            listOf(Movement.EXCHANGE, Movement.LOAN, Movement.INCOME).map {
+            listOf(ProbeMovement.EXCHANGE, ProbeMovement.LOAN, ProbeMovement.INCOME).map {
                 first.copy(id=it.name, kind=it)
             }
         assertEquals(4139448L, day(rows).total)

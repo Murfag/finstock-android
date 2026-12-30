@@ -4,7 +4,6 @@ import re
 import subprocess
 import time
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
 PACKAGE = "io.finstock.pilot"
 
@@ -48,9 +47,23 @@ def fill(index, value):
     text(value)
 
 
-def snapshot(name):
-    Path("evidence").mkdir(exist_ok=True)
-    Path("evidence", name + ".png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
+def hide_keyboard():
+    if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+        adb("shell", "input", "keyevent", "BACK")
+        time.sleep(0.45)
+
+
+def credentials(first):
+    # Synthetic test only. Never save the screen tree, recovery code or login screen.
+    text("Создайте PIN" if first else "Введите PIN")
+    for index in range(2 if first else 1):
+        field = find("secret field", lambda n: n["class"] == "android.widget.EditText", index)
+        tap(field)
+        adb("shell", "input", "text", "184203")
+        hide_keyboard()
+    if first:
+        tap(find("saved confirmation", lambda n: n.get("checkable") == "true"))
+    tap(text("Сохранить PIN" if first else "Войти"))
 
 
 def start():
@@ -66,32 +79,33 @@ def main():
     adb("install", "-t", "app/build/outputs/apk/debug/app-debug.apk")
     try:
         start()
+        credentials(True)
+        tap(text("Пример M00"))
         text("10000,00 ₽")
-        snapshot("01-start")
         tap(text("Расход"))
         fill(0, "125.50")
         fill(1, "Test")
-        snapshot("02-entry")
+        hide_keyboard()
         tap(text("Сохранить"))
         text("9874,50 ₽")
         text("-125,50 ₽")
         text("Test")
-        snapshot("03-saved")
         adb("shell", "am", "force-stop", PACKAGE)
         start()
+        text("Введите PIN")
+        if any("9874" in item["text"] or item["text"] == "Test" for item in screen()):
+            raise RuntimeError("Locked profile leaked its journal")
+        credentials(False)
         text("9874,50 ₽")
         text("Test")
         text("-125,50 ₽")
-        snapshot("04-reopened")
         tap(text("Отменить"))
         tap(text("Удалить"))
         text("10000,00 ₽")
-        text("Начальный остаток карты 10 000 ₽. Пока записей нет.")
-        snapshot("05-removed")
+        text("Пока записей нет.")
         print("PASS API 34: expense -> force-stop -> re-open -> remove")
     except Exception:
-        snapshot("failure")
-        print([(n.get("class"), n.get("text")) for n in screen()][:30])
+        print("UI test failed. Screen details withheld.")
         raise
 
 

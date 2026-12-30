@@ -1,0 +1,153 @@
+package io.finstock.pilot
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.withTransaction
+import kotlinx.coroutines.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[34])
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class LedgerTest {
+    private val context: Context get() = RuntimeEnvironment.getApplication()
+    private inline fun <T> PilotDb.use(block: (PilotDb) -> T): T = try { block(this) } finally { close() }
+    private fun open(name: String) = Room.databaseBuilder(context, PilotDb::class.java, name)
+        .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).build()
+    private suspend fun Journal.start() = setup(Profile(), legacyWallets[0], legacyWallets[1])
+    private fun exchange() = Draft(kind=2, wallet="card", target="cash", amount="8300",received="100")
+    private val start = mapOf("card" to 1000000L,"cash" to 0L)
+
+    @Test fun upgradeV1AndCompareCleanInstall() = runBlocking {
+        context.openOrCreateDatabase("old",0,null).use { sql ->
+            sql.execSQL("CREATE TABLE Entry(id TEXT NOT NULL PRIMARY KEY,day TEXT NOT NULL,category TEXT NOT NULL,rub INTEGER NOT NULL,usd INTEGER NOT NULL,kind INTEGER NOT NULL)")
+            sql.execSQL("INSERT INTO Entry VALUES('a','2026-01-03','Пример',-12550,0,0),('b','2026-01-04','Карта → Наличные',-830000,10000,2)")
+            sql.version=1
+        }
+        val rows=listOf(Entry("a","2026-01-03","Пример",-12550,0,0),Entry("b","2026-01-04","Карта → Наличные",-830000,10000,2))
+        val expected=open("fresh").use { db ->
+            db.journal().run { start();restoreEmpty(rows);ledger().balances }
+        }
+        repeat(2) {
+            open("old").use { db ->
+                val dao=db.journal()
+                check(dao.snapshot()==rows && !dao.restoreEmpty(rows))
+                check(dao.ledger().balances==expected && expected==mapOf("card" to 157450L,"cash" to 10000L))
+                check(dao.history("b").single().revision.source=="Обновление M00")
+            }
+        }
+    }
+
+    @Test fun duplicateTapStaleEditVoidAndLinks() = runBlocking {
+        open("duplicates").use { db ->
+            val dao=db.journal()
+            dao.start()
+            val draft=exchange()
+            dao.saveDraft(draft)
+            val replies=List(2) { async(Dispatchers.IO) { dao.commit(draft) } }.awaitAll()
+            check(replies.count { it } == 1 && dao.draft()==null)
+            check(runCatching { dao.commit(draft.copy(amount="8000")) }.isFailure)
+            val edit=dao.history(draft.document).single().edit().copy(amount="8200")
+            check(dao.commit(edit))
+            check(runCatching { dao.commit(edit.copy(action="stale")) }.isFailure)
+            val reverse=dao.history(draft.document).first().edit()
+            check(dao.commit(reverse,true))
+            check(!dao.commit(reverse,true))
+            check(dao.ledger().balances==start && dao.history(draft.document).size==3)
+            val a=exchange()
+            val b=exchange()
+            dao.commit(a)
+            dao.commit(b)
+            dao.link(a.document,b.document)
+            val blocked=dao.history(a.document).first().edit()
+            check(runCatching { dao.commit(blocked,true) }.isFailure)
+            check(dao.history(a.document).size==1)
+        }
+    }
+
+    @Test fun failedSecondLegAndInterruptedTransactionLeaveNoDocument() = runBlocking {
+        val input=exchange()
+        open("crash").use { db ->
+            val dao=db.journal()
+            dao.start()
+            dao.saveDraft(input)
+            db.openHelper.writableDatabase.execSQL("""CREATE TRIGGER reject_leg BEFORE INSERT ON Movement
+                WHEN NEW.leg=1 BEGIN SELECT RAISE(ABORT,'Injected failure'); END""")
+            check(runCatching { dao.commit(input) }.isFailure)
+            check(dao.ledger().balances==start && dao.draft()==input)
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_leg")
+            val result=runCatching {
+                db.withTransaction {
+                    check(dao.commit(input))
+                    throw CancellationException("before commit")
+                }
+            }
+            check(result.exceptionOrNull() is CancellationException)
+        }
+        open("crash").use { db ->
+            val dao=db.journal()
+            check(dao.draft()==input && dao.ledger().balances==start)
+            for (table in listOf("Document","Movement","Revision")) {
+                db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM $table").use {
+                    check(it.moveToFirst() && it.getInt(0)==0)
+                }
+            }
+            check(dao.commit(input))
+            check(dao.ledger().balances==mapOf("card" to 170000L,"cash" to 10000L))
+        }
+    }
+
+    @Test fun sqlitePageLimitDoesNotLosePriorData() = runBlocking {
+        val name = "limited"
+        val draft = exchange()
+        open(name).use { db ->
+            val dao=db.journal()
+            dao.start()
+            dao.commit(exchange())
+            dao.saveDraft(draft)
+            val sql=db.openHelper.writableDatabase
+            val pages=sql.query("PRAGMA page_count").use { it.moveToFirst();it.getInt(0) }
+            sql.query("PRAGMA max_page_count=$pages").use { check(it.moveToFirst() && it.getInt(0)==pages) }
+            var diskFull=false
+            val result=runCatching {
+                db.withTransaction {
+                    check(dao.commit(draft))
+                    try {
+                        sql.execSQL("INSERT INTO Outbound VALUES('test',hex(zeroblob(131072)),0,0)")
+                    } catch (failure: android.database.sqlite.SQLiteFullException) {
+                        diskFull=true
+                        throw failure
+                    }
+                }
+            }
+            check(diskFull && result.isFailure)
+        }
+        open(name).use { db ->
+            val dao=db.journal()
+            check(dao.ledger().live.size==1 && dao.draft()==draft)
+            check(dao.ledger().balances==mapOf("card" to 170000L,"cash" to 10000L))
+        }
+    }
+
+    @Test fun pinCooldownChangeAndRecovery() {
+        var clock=100L
+        val access=Access(context) { clock }
+        val recovery=access.newRecovery()
+        val ok=Access.Result.Granted
+        check(access.enter("","134591",false,recovery)==ok)
+        repeat(5) { check(access.enter("110000")==Access.Result.Invalid) }
+        check(Access(context) { clock }.enter("134591") is Access.Result.Delay)
+        clock+=30000
+        check(access.enter("134591","653232")==ok)
+        check(access.enter("134591")==Access.Result.Invalid)
+        check(access.enter("653232")==ok)
+        check(access.enter(recovery,"908172",true,access.newRecovery())==ok)
+        check(access.enter(recovery,"000000",true,access.newRecovery())==Access.Result.Invalid)
+        check(access.enter("908172")==ok)
+    }
+}

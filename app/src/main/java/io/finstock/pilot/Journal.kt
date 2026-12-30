@@ -1,7 +1,6 @@
 package io.finstock.pilot
 
 import androidx.room.*
-import kotlinx.coroutines.flow.Flow
 
 @Entity
 data class Entry(
@@ -20,30 +19,228 @@ data class Entry(
     }
 }
 
-@Dao
-interface Journal {
-    @Query("SELECT * FROM Entry ORDER BY day DESC, rowid DESC")
-    fun observe(): Flow<List<Entry>>
-    @Query("SELECT * FROM Entry ORDER BY rowid ASC LIMIT 25001")
-    suspend fun snapshot(): List<Entry>
+@Entity
+data class Profile(@PrimaryKey val id: Int = 1, val location: String = "")
 
-    @Insert suspend fun insertAll(rows: List<Entry>)
+@Entity(foreignKeys = [ForeignKey(Profile::class, ["id"], ["profile"])], indices = [Index("profile")])
+data class Wallet(
+    @PrimaryKey val id: String, val name: String, val currency: String,
+    val opening: Long, val since: String, val business: Boolean = false,
+    val archived: Boolean = false, val profile: Int = 1
+)
+
+@Entity(foreignKeys = [ForeignKey(Profile::class, ["id"], ["profile"])], indices = [Index("profile")])
+data class Document(@PrimaryKey val id: String, val profile: Int = 1)
+
+@Entity(foreignKeys = [ForeignKey(Document::class, ["id"], ["document"])],
+    indices = [Index("document", "version", unique = true), Index("day")])
+data class Revision(
+    @PrimaryKey val action: String, val document: String, val version: Int,
+    val day: String, val kind: Int, val label: String, val business: Boolean,
+    val voided: Boolean, val source: String, val recorded: Long
+)
+
+@Entity(primaryKeys = ["action", "leg"], indices = [Index("wallet")],
+    foreignKeys = [ForeignKey(Revision::class, ["action"], ["action"]),
+        ForeignKey(Wallet::class, ["id"], ["wallet"])])
+data class Movement(val action: String, val leg: Int, val wallet: String, val amount: Long)
+
+@Entity(primaryKeys = ["parent", "child"], indices = [Index("child")],
+    foreignKeys = [ForeignKey(Document::class, ["id"], ["parent"]),
+        ForeignKey(Document::class, ["id"], ["child"])])
+data class Dependency(val parent: String, val child: String)
+
+@Entity(indices = [Index("due")])
+data class Outbound(@PrimaryKey val id: String, val task: String, val due: Long, val attempts: Int)
+
+@Entity
+data class Draft(
+    @PrimaryKey val slot: Int = 1, val action: String = java.util.UUID.randomUUID().toString(),
+    val document: String = action, val base: Int = 0, val day: String = java.time.LocalDate.now().toString(),
+    val kind: Int, val wallet: String, val target: String = "", val amount: String = "",
+    val received: String = "", val label: String = "", val business: Boolean = false
+)
+
+data class Posted(@Embedded val revision: Revision, val wallet: String, val amount: Long,
+                  val target: String?, val received: Long?) {
+    fun edit() = Draft(document = revision.document, base = revision.version, day = revision.day,
+        kind = revision.kind, wallet = wallet, target = target.orEmpty(),
+        amount = display(kotlin.math.abs(amount)), received = received?.let(::display).orEmpty(),
+        label = revision.label, business = revision.business)
+
+    fun legacy(): Entry {
+        check(wallet == "card" && (target == null || target == "cash"))
+        check(!revision.business)
+        return Entry(revision.document, revision.day, revision.label, amount, received ?: 0L, revision.kind)
+    }
+}
+
+data class Ledger(val wallets: List<Wallet>, val rows: List<Posted>, val draft: Draft?) {
+    val live = rows.filterNot { it.revision.voided }
+    val balances = wallets.associate { it.id to it.opening }.toMutableMap().apply {
+        live.forEach { row ->
+            this[row.wallet] = Math.addExact(getValue(row.wallet), row.amount)
+            row.target?.let { this[it] = Math.addExact(getValue(it), requireNotNull(row.received)) }
+        }
+    }
+}
+
+private const val POSTED = """
+SELECT r.*, a.wallet, a.amount, b.wallet AS target, b.amount AS received
+FROM Revision r JOIN Movement a ON a.action=r.action AND a.leg=0
+LEFT JOIN Movement b ON b.action=r.action AND b.leg=1 """
+private const val LATEST = """
+WHERE r.version=(SELECT max(p.version) FROM Revision p WHERE p.document=r.document) """
+
+@Dao
+abstract class Journal {
+    // Room observes all four tables. SELECT EXISTS keeps the signal independent of ledger size.
+    @Query("""SELECT EXISTS(SELECT 1 FROM Wallet) + EXISTS(SELECT 1 FROM Revision)
+                 + EXISTS(SELECT 1 FROM Movement) + EXISTS(SELECT 1 FROM Profile)""")
+    abstract fun changes(): kotlinx.coroutines.flow.Flow<Int>
+
+    @Query("SELECT * FROM Profile WHERE id=1") abstract suspend fun profile(): Profile?
+    @Insert protected abstract suspend fun addProfile(profile: Profile)
+    @Query("SELECT * FROM Wallet ORDER BY rowid") abstract suspend fun wallets(): List<Wallet>
+    @Insert protected abstract suspend fun insertWallet(wallet: Wallet)
+    @Insert protected abstract suspend fun addDocument(document: Document)
+    @Insert protected abstract suspend fun addRevision(revision: Revision)
+    @Insert protected abstract suspend fun addMovement(movement: Movement)
+    @Insert protected abstract suspend fun addDependency(link: Dependency)
+    @Query("SELECT * FROM Dependency WHERE parent=:id OR child=:id")
+    abstract suspend fun links(id: String): List<Dependency>
+    @Query(POSTED + LATEST + "ORDER BY r.day DESC, r.rowid DESC")
+    protected abstract suspend fun current(): List<Posted>
+    @Query(POSTED + "WHERE r.document=:id ORDER BY r.version DESC")
+    abstract suspend fun history(id: String): List<Posted>
+    @Query(POSTED + "WHERE r.action=:id") protected abstract suspend fun action(id: String): Posted?
+    @Query("SELECT * FROM Draft WHERE slot=1") abstract suspend fun draft(): Draft?
+    @Insert(onConflict=OnConflictStrategy.REPLACE) protected abstract suspend fun putDraft(row: Draft)
+    @Query("DELETE FROM Draft WHERE action=:id") abstract suspend fun discard(id: String)
 
     @Transaction
-    suspend fun restoreEmpty(rows: List<Entry>): Boolean {
-        val existing = snapshot()
-        if (existing == rows) return false
-        check(existing.isEmpty()) { "Journal not empty" }
-        insertAll(rows)
-        check(snapshot() == rows) { "Restore mismatch" }
+    open suspend fun saveDraft(row: Draft) {
+        require(row.slot == 1)
+        if (action(row.action) == null) putDraft(row)
+    }
+
+    @Transaction
+    open suspend fun ledger() = Ledger(wallets(), current(), draft())
+
+    @Transaction
+    open suspend fun setup(profile: Profile, first: Wallet, extra: Wallet? = null) {
+        require(profile.id == 1)
+        addProfile(profile)
+        addWallet(first)
+        if (extra != null) addWallet(extra)
+    }
+
+    @Transaction
+    open suspend fun addWallet(row: Wallet) {
+        require(row.name.isNotBlank() && row.name.length <= 80 && row.id.isNotBlank())
+        require(row.opening in -99999999999999L..99999999999999L)
+        require(java.util.Currency.getInstance(row.currency).defaultFractionDigits == 2)
+        java.time.LocalDate.parse(row.since)
+        require(wallets().none { it.name.equals(row.name,true) })
+        insertWallet(row)
+    }
+
+    @Transaction
+    open suspend fun link(parent: String, child: String) {
+        require(parent != child)
+        check(listOf(parent,child).all { history(it).firstOrNull()?.revision?.voided == false })
+        addDependency(Dependency(parent, child))
+    }
+
+    @Transaction
+    open suspend fun commit(row: Draft, cancel: Boolean = false, source: String = "Вручную"): Boolean {
+        require(row.kind in 0..2 && row.base >= 0 && row.document.isNotBlank() && row.action.isNotBlank())
+        require(row.day.length == 10 && java.time.LocalDate.parse(row.day).toString() == row.day)
+        val available = wallets().associateBy { it.id }
+        val from = available.getValue(row.wallet)
+        val to = if (row.kind == 2) available.getValue(row.target) else null
+        require(to == null || from.id != to.id)
+        if (!cancel) require(listOfNotNull(from,to).all { !it.archived && it.since <= row.day })
+        val label = if (to == null) row.label.trim() else from.name + " → " + to.name
+        require(label.length in 1..1024)
+        val debit = MoneyExpression.evaluate(row.amount) * (if (row.kind == 1) 1 else -1)
+        val credit = if (to == null) null else if (from.currency == to.currency) -debit else MoneyExpression.evaluate(row.received)
+        val rev = Revision(row.action, row.document, Math.incrementExact(row.base), row.day, row.kind,
+            label, row.business, cancel, source, System.currentTimeMillis())
+        val proposed = Posted(rev, from.id, debit, to?.id, credit)
+        action(row.action)?.let {
+            check(it.copy(revision = it.revision.copy(recorded = rev.recorded)) == proposed)
+            return false
+        }
+        val prior = history(row.document).firstOrNull()
+        check((prior?.revision?.version ?: 0) == row.base && prior?.revision?.voided != true)
+        if (prior == null) {
+            require(!cancel)
+            addDocument(Document(row.document))
+        } else {
+            check(links(row.document).isEmpty()) { "Есть связанные документы" }
+            if (cancel) check(prior.copy(revision = rev) == proposed &&
+                prior.revision.let { it.label == label && it.kind == row.kind && it.day == row.day && it.business == row.business })
+        }
+        addRevision(rev)
+        addMovement(Movement(row.action, 0, from.id, debit))
+        if (to != null) addMovement(Movement(row.action, 1, to.id, requireNotNull(credit)))
+        discard(row.action)
         return true
     }
 
-    @Insert suspend fun post(entry: Entry)
-    @Delete suspend fun remove(entry: Entry)
+    // Only the two-wallet M00 file format. Reject incompatible profiles instead of losing fields.
+    @Transaction
+    open suspend fun snapshot(): List<Entry> {
+        check(wallets() == legacyWallets)
+        return activeByCreation().map { it.legacy() }
+    }
+
+    @Query(POSTED + LATEST + "AND r.voided=0 ORDER BY (SELECT rowid FROM Document WHERE id=r.document) LIMIT 25001")
+    protected abstract suspend fun activeByCreation(): List<Posted>
+
+    @Transaction
+    open suspend fun restoreEmpty(rows: List<Entry>): Boolean {
+        val existing = snapshot()
+        if (existing == rows) return false
+        check(existing.isEmpty() && draft() == null)
+        check(rows.distinctBy { it.id }.size == rows.size)
+        rows.forEach { post(it) }
+        check(snapshot() == rows)
+        return true
+    }
+
+    @Transaction
+    open suspend fun post(entry: Entry) {
+        check(commit(Draft(action = java.util.UUID.randomUUID().toString(), document = entry.id,
+            day = entry.day, kind = entry.kind, wallet = "card", target = "cash",
+            amount = display(kotlin.math.abs(entry.rub)), received = display(entry.usd),
+            label = entry.category), source = "Перенос M00"))
+    }
 }
 
-@Database(entities = [Entry::class], version = 1, exportSchema = false)
+val legacyWallets = listOf(Wallet("card","Карта","RUB",1000000,"0001-01-01"),
+    Wallet("cash","Наличные","USD",0,"0001-01-01"))
+
+@Database(entities = [Entry::class, Profile::class, Wallet::class, Document::class, Revision::class,
+    Movement::class, Dependency::class, Outbound::class, Draft::class], version = 2,
+    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class)])
 abstract class PilotDb : RoomDatabase() {
     abstract fun journal(): Journal
+}
+
+class UpgradeJournal : androidx.room.migration.AutoMigrationSpec {
+    override fun onPostMigrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("INSERT INTO Profile VALUES (1,'')")
+        legacyWallets.forEach {
+            db.execSQL("INSERT INTO Wallet(id,name,currency,opening,since,business,archived,profile) VALUES(?,?,?,?,?,0,0,1)",
+                arrayOf(it.id,it.name,it.currency,it.opening,it.since))
+        }
+        db.execSQL("INSERT INTO Document SELECT id,1 FROM Entry ORDER BY rowid")
+        db.execSQL("""INSERT INTO Revision(action,document,version,day,kind,label,business,voided,source,recorded)
+            SELECT 'v1:'||id,id,1,day,kind,category,0,0,'Обновление M00',0 FROM Entry ORDER BY rowid""")
+        db.execSQL("INSERT INTO Movement(action,leg,wallet,amount) SELECT 'v1:'||id,0,'card',rub FROM Entry")
+        db.execSQL("INSERT INTO Movement(action,leg,wallet,amount) SELECT 'v1:'||id,1,'cash',usd FROM Entry WHERE kind=2")
+        db.execSQL("DELETE FROM Entry")
+    }
 }

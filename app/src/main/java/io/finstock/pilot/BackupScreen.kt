@@ -21,10 +21,10 @@ import java.io.IOException
 import java.time.LocalDate
 
 @Composable
-fun BackupScreen(dao: Journal, close: () -> Unit) {
+fun BackupScreen(dao: Journal, visible: Boolean, close: () -> Unit) {
     val context = LocalContext.current
     val resolver = context.contentResolver
-    val scope = rememberCoroutineScope()
+    val scope = journalScope()
     var code by remember { mutableStateOf("") }
     var typed by remember { mutableStateOf("") }
     var safe by remember { mutableStateOf(false) }
@@ -95,6 +95,7 @@ fun BackupScreen(dao: Journal, close: () -> Unit) {
             }
         }
     }
+    if (!visible) return
     BackHandler { if (!busy) close() }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
