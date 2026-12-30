@@ -76,6 +76,16 @@ class TransferInstrumentation : Instrumentation() {
                     }
                     return@runBlocking
                 }
+                if(route=="finance413") {
+                    verifyFinanceExample(ctx)
+                    result.putString("finance413","verified")
+                    return@runBlocking
+                }
+                if(route=="editorCopy") {
+                    verifyEditorCopy(ctx)
+                    result.putString("editorCopy","verified")
+                    return@runBlocking
+                }
                 if(route=="monthlyProfit") {
                     monthlyProfitExample(ctx)
                     result.putString("monthlyProfit","verified")

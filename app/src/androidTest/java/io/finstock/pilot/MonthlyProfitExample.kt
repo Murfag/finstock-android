@@ -31,7 +31,31 @@ internal suspend fun monthlyProfitExample(context:Context) {
         val rows=data.table("Прибыль по месяцам").rows
         check(rows.map {it[2]}==listOf("2500.00","2500.00","2500.00","-300.00","-300.00","-150.00"))
         check(rows.last()[0]=="2026-02-28")
+        check(data.table("Сверка налогов ИП").rows.map {it[2]}==listOf("150.00","-150.00","0.00"))
+        check(a.tax.positions("2026-03-01","2026-03-04").single().closing==15000L)
+        val snap=db.exportAll()
+        val probe=db.checkProfile(context,day,end,methods.first())
+        check(probe.alternativesMs.size==2 && db.exportAll()==snap)
+        File(context.cacheDir,"monthly-full.xlsx").writeBytes(Exchange.write(snap))
         File(context.cacheDir,"monthly.xlsx").writeBytes(Exchange.write(data,true))
         File(context.cacheDir,"monthly.pdf").writeBytes(printReport(data))
+    }
+}
+
+// Only the paired, synthetic workbook from monthlyProfitExample is accepted.
+internal suspend fun verifyEditorCopy(context:Context) {
+    fun read(name:String)=Exchange.read(File(context.cacheDir,name).inputStream().use {it.bounded()})
+    val source=read("monthly-full.xlsx")
+    val edited=read("monthly-editor.xlsx")
+    check(source==edited)
+    Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+        db.replace(db.inspect(edited))
+        check(db.exportAll().sheets==source.sheets)
+        val model=db.analytics()
+        for(method in methods) {
+            check(model.report("2025-12-28","2026-03-05",method).net==205000L)
+            check(model.report("2026-03-01","2026-03-05",method).net==0L)
+        }
+        check(model.tax.positions("2026-03-01","2026-03-05").single().closing==0L)
     }
 }
