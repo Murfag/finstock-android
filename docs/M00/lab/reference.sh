@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disposable GitHub-hosted VM only. No account, external storage import or permission grants.
+# Disposable GitHub-hosted VM only. No account. Only a new empty lab folder can be selected in the system picker.
 set -euo pipefail
 [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(id -un)" == runner ]]
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/build-tools/35.0.0:$PATH"

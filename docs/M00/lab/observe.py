@@ -16,7 +16,7 @@ def shell(*args):
 
 
 def snapshot(label):
-    time.sleep(.8)
+    time.sleep(.55)
     for _ in range(6):
         raw = subprocess.check_output(['adb', 'exec-out', 'uiautomator', 'dump', '/dev/tty'], timeout=35).decode()
         if '</hierarchy>' in raw:
@@ -35,7 +35,8 @@ def snapshot(label):
             nodes = []
             for n in root.iter('node'):
                 a = n.attrib
-                if a['package'] not in (PKG, 'com.android.permissioncontroller'):
+                if a['package'] not in (PKG, 'com.android.permissioncontroller',
+                                         'com.android.documentsui', 'com.google.android.documentsui'):
                     continue
                 x, y, u, v = map(int, re.findall(r'-?\d+', a['bounds']))
                 title = a['text'] or a['content-desc']
@@ -103,7 +104,10 @@ def restart():
     shell('am', 'force-stop', PKG)
     shell('am', 'start', '-W', '-n', PKG+'/.vers2.ui.settings2.SplashScreenActivity')
     time.sleep(2)
-    return snapshot('reopen')
+    nodes=snapshot('reopen')
+    if find(nodes,'Включить доступ к внешнему хранилищу.*'):
+        return action(nodes,'Отмена','decline-storage')
+    return nodes
 
 
 def action(nodes, pattern, label, plus=False):
@@ -149,7 +153,13 @@ def wallet(nodes, name='Pilot', amount='10000'):
             nodes = action(nodes,'Выбрать по умолчанию','default')
         elif name=='Cash':
             nodes = action(nodes, 'Российский рубль','currencies')
-            nodes = action(nodes,'Доллар США.*','choose-usd')
+            query = next((p for p in nodes if p['widget']=='EditText'),None)
+            if query:
+                fill(query,'USD')
+                nodes = snapshot('usd-results')
+            usd=next((p for p in nodes if p['label'] in ('Доллар США','USD') and p['widget']!='EditText'),None)
+            if usd:
+                nodes=tap(usd,'choose-usd')
         nodes = snapshot('wallet-values')
         nodes = action(nodes, 'Сохранить|Добавить|Готово', 'wallet-submit')
     return nodes
@@ -211,9 +221,67 @@ def exchange(nodes):
     action(restart(),'Денежные перемещения','journal')
 
 
-def forms(nodes):
+def edit_amount(nodes,value,label):
+    nodes=action(nodes,'Редактировать','edit-'+label)
+    keyboard()
+    nodes=snapshot('ready-edit-'+label)
+    if not find(nodes,'Редактирование расхода|Редактирование дохода'):
+        return nodes
+    field=next((p for p in nodes if p['widget']=='EditText' and 660<p['point'][1]<870),None)
+    if not field:
+        return nodes
+    shell('input','tap',*field['point'])
+    shell('input','keyevent','KEYCODE_MOVE_END')
+    shell('input','keyevent',*['KEYCODE_DEL']*9)
+    shell('input','text',value)
+    keyboard()
+    nodes=snapshot('edited-'+label)
+    if find(nodes,re.escape(value)+'([.,]0+)?'):
+        nodes=action(nodes,'Сохранить','commit-'+label)
+    return nodes
+
+
+def expense_cycle(nodes):
     wallet(nodes)
-    nodes = record(restart(),'Расходы','125.50','Другое',True)
+    record(restart(),'Расходы','125.50','Другое')
+    action(restart(),'Кошельки','balance1')
+    nodes=action(restart(),'Расходы','expenses')
+    nodes=action(nodes,'Расход','detail-expense')
+    edit_amount(nodes,'150','expense')
+    action(restart(),'Кошельки','balance2')
+    nodes=action(restart(),'Расходы','expenses-edited')
+    nodes=action(nodes,'Расход','saved-expense')
+    if find(nodes,'Редактировать'):
+        button=next((p for p in nodes if p['tap'] and p['point']==[403,2169]),None)
+        if button:
+            nodes=tap(button,'secondary-action')
+            keyboard()
+            nodes=snapshot('secondary-ready')
+            if find(nodes,'Создание расхода') and find(nodes,'150([.,]0+)?'):
+                nodes=action(nodes,'Сохранить','copy-expense')
+            if find(nodes,'.*удалить.*'):
+                nodes=action(nodes,'Нет|Отмена','keep-expense')
+    action(restart(),'Кошельки','balance3')
+    nodes=action(restart(),'Расходы','expenses-copies')
+    if len([n for n in nodes if n['label']=='Расход'])==2:
+        nodes=action(nodes,'Расход','expense-copy')
+        if find(nodes,'Редактировать'):
+            button=next((p for p in nodes if p['tap'] and p['point']==[105,2169]),None)
+            if button:
+                nodes=tap(button,'delete-copy')
+                if find(nodes,'.*удалить.*'):
+                    action(nodes,'Да|ОК|OK|Удалить','confirm-copy-only')
+        action(restart(),'Кошельки','balance4')
+    nodes=action(restart(),'Денежные перемещения','journal-filter')
+    if find(nodes,'Денежные перемещения') and not home(nodes):
+        button=next((p for p in nodes if p['tap'] and p['point']==[857,213]),None)
+        if button:
+            tap(button,'journal-tools')
+
+
+def forms(nodes):
+    backup(nodes)
+    nodes = restart()
     nodes = record(nodes,'Доходы','800','Зарплата')
     action(restart(),'Кошельки','after-restart')
     nodes = action(restart(),'Денежные перемещения','journal')
@@ -223,11 +291,14 @@ def forms(nodes):
     nodes = action(nodes,'Расход','one-expense')
     nodes = action(restart(),'Доходы','history-income')
     nodes = action(nodes,'Доход','one-income')
+    edit_amount(nodes,'900','income')
+    action(restart(),'Кошельки','income-balance')
 
 
 def reports(nodes):
     wallet(nodes)
-    nodes = record(restart(),'Расходы','125.50','Другое')
+    nodes = record(restart(),'Расходы','300','Другое')
+    nodes = record(nodes,'Расходы','700','Друзья')
     nodes = record(nodes,'Доходы','800','Зарплата')
     nodes = restart()
     nodes = action(nodes,'Отчеты|Отчёты','list')
@@ -256,12 +327,22 @@ def reports(nodes):
             prev = next((p for p in nodes if p['id']=='btn_prev_by_period2'),None)
             if prev:
                 nodes = tap(prev,'previous-'+str(i))
-        nodes = back('return-'+str(i))
+        if not find(nodes,'Настраиваемый отчет') or i==0:
+            nodes = back('return-'+str(i))
 
 
 def settings(nodes):
     exchange(nodes)
-    nodes = restart()
+    # This profile was created by this job on the disposable AVD only.
+    if os.getenv('RUNNER_ENVIRONMENT')!='github-hosted' or shell('getprop','ro.kernel.qemu')!='1':
+        raise RuntimeError('No profile reset outside disposable CI')
+    if shell('pm','clear',PKG)!='Success':
+        raise RuntimeError('Unable to isolate the next synthetic case')
+    shell('cmd','locale','set-app-locales',PKG,'--locales','ru-RU')
+    expense_cycle(start())
+
+
+def panels(nodes):
     for title in ['Валюты','Настройки']:
         shell('input','swipe',550,1500,550,200,380)
         nodes = action(snapshot('menu-end'),title,'open-'+title)
@@ -284,9 +365,100 @@ def settings(nodes):
                 snapshot('form-'+title)
 
 
+# The folder must be a new, empty child on the disposable emulator.
+# Only this folder may be selected in the system file picker.
+FOLDER = 'AAA_FinStock_Lab'
+
+
+def open_export(first):
+    nodes = restart()
+    if not home(nodes):
+        return nodes
+    shell('input','swipe',550,1500,550,200,380)
+    nodes = action(snapshot('menu-export'),'Настройки','open-settings')
+    nodes = action(nodes,'Экспорт & Импорт','storage')
+    if not first or not find(nodes,'Выберите или создайте папку.*'):
+        return nodes
+    shell('mkdir','/sdcard/'+FOLDER)
+    nodes = action(nodes,'ОК|OK','picker')
+    if not find(nodes,FOLDER):
+        return nodes
+    nodes = action(nodes,FOLDER,'child-directory')
+    if not find(nodes,FOLDER) or not find(nodes,'Use this folder|Использовать эту папку'):
+        return nodes
+    nodes = action(nodes,'Use this folder|Использовать эту папку','selected-folder')
+    if find(nodes,'.*'+FOLDER+'.*') and find(nodes,'.*Finance.*'):
+        nodes = action(nodes,'Allow|Разрешить','confirm-folder')
+    return nodes
+
+
+def read_files(stage):
+    folder='/sdcard/'+FOLDER
+    files=shell('find',folder,'-type','f').splitlines()
+    result=[]
+    for f in files[:12]:
+        if not re.fullmatch(re.escape(folder)+r'/[\w/ .()_-]+',f) or '..' in f:
+            continue
+        size=int(shell('stat','-c','%s',"'"+f+"'"))
+        if size>2_000_000 or size<1:
+            continue
+        raw=subprocess.check_output(['adb','exec-out','cat',"'"+f+"'"],timeout=20)
+        kind='other'
+        if raw.startswith(bytes.fromhex('d0cf11e0a1b11ae1')):
+            kind='OLE'
+        elif raw.startswith(b'PK'):
+            kind='ZIP'
+        elif raw.lstrip().startswith(b'<'):
+            kind='markup'
+        elif raw.lstrip().startswith(b'{'):
+            data=json.loads(raw)
+            kind='JSON'
+            if data.get('version')==2:
+                counts={k:len(data[k]) for k in ('accounts','transactions','transfers') if k in data}
+                print('Snapshot', stage, counts,flush=True)
+                if counts.get('accounts')==1 and data['accounts'][0].get('name')=='Pilot':
+                    print('Synthetic Pilot balance',stage,data['accounts'][0].get('balance'),flush=True)
+                    Path(os.environ['RUNNER_TEMP'],'fixture-'+stage+'.data').write_bytes(raw)
+        result.append((Path(f).suffix,kind,len(raw)))
+    print('Local export files', stage,result,flush=True)
+
+
+def save_export(nodes, stage):
+    if not find(nodes,'Экспорт') or not find(nodes,'Импорт:?|Экспорт & Импорт'):
+        return nodes
+    nodes=action(nodes,'Экспорт','local-'+stage)
+    if find(nodes, '.*[Ff]inance.*[.]data.*|.*экспорт.*') and not find(nodes,'.*отправить.*почт.*'):
+        nodes=action(nodes,'ОК|OK|Да|Сохранить','confirm-'+stage)
+    time.sleep(2)
+    read_files(stage)
+    return nodes
+
+
+def backup(nodes):
+    wallet(nodes)
+    nodes=save_export(open_export(True),'before')
+    nodes=record(restart(),'Расходы','125.50','Другое',True)
+    nodes=save_export(open_export(False),'after')
+    nodes=open_export(False)
+    nodes=action(nodes,'Экспорт в XLS','xls-panel')
+    if find(nodes,'Экспорт в XLS'):
+        nodes=action(nodes,'Экспорт','create-xls')
+        time.sleep(2)
+        read_files('xls')
+    paths=[Path(os.environ['RUNNER_TEMP'],'fixture-'+stage+'.data') for stage in ('before','after')]
+    if all(p.is_file() for p in paths):
+        subprocess.run(['python3','tools/compare_financepm.py',*paths],check=True)
+    for p in paths:
+        p.unlink(missing_ok=True)
+
+
 if __name__ == '__main__':
     initial = start()
     if not home(initial):
         raise SystemExit('Home screen differs from the baseline. Inspect launch observations.')
-    {'forms':forms, 'reports':reports, 'settings':settings}[os.environ['SCENARIO']](initial)
-    print("Recorded views",len(report))
+    {'forms':forms, 'reports':reports, 'settings':settings, 'panels':panels}[os.environ['SCENARIO']](initial)
+    from evidence import observed
+    checks = observed(report)
+    print("Recorded views",len(report),checks)
+    if os.environ['SCENARIO']=='reports' and not all('opened-'+str(i) in checks for i in range(1,12)):
+        raise SystemExit('Not all 11 report screens confirmed')
