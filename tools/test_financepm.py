@@ -1,5 +1,6 @@
 import unittest
 from financepm import audit
+from staging import rehearse
 
 
 def sample():
@@ -16,6 +17,15 @@ def sample():
 
 
 class Preflight(unittest.TestCase):
+    def test_staging(self):
+        d = sample()
+        d["arrears"] = [dict(id="d",accountId=1)]
+        d["arrear_transaction_relations"] = [dict(id="missing",arrearId="d",transactionId="gone")]
+        totals = rehearse(d)
+        self.assertEqual((totals["wallet"],totals["operation"],totals["transfer"],totals["pending"]),(2,2,1,1))
+        d["transactions"].pop()
+        with self.assertRaises(ValueError):
+            rehearse(d)
     def test_pair(self):
         r = audit(sample())
         self.assertEqual((r["max_depth"], r["cross_currency"], r["distinct_transfer_legs"],
