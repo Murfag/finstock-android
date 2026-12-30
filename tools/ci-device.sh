@@ -29,7 +29,13 @@ test -s "$ANDROID_AVD_HOME/finstock.avd/config.ini"
 # Keep the registration beside the explicit AVD path across SDK layout changes.
 printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-%s\n' "$ANDROID_AVD_HOME/finstock.avd" "$api" > "$ANDROID_AVD_HOME/finstock.ini"
 emulator -list-avds | grep -Fx finstock
-args=("$ANDROID_HOME/emulator/emulator" -avd finstock -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -accel on -cores 2 -memory 3072)
+# Leave memory available for the host, including Gradle during instrumented tests.
+cores=$(nproc)
+if (( cores > 4 )); then cores=4; fi
+ram=3072
+if (( $(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) >= 12582912 )); then ram=4096; fi
+echo "Disposable AVD: $cores vCPUs, $ram MiB"
+args=("$ANDROID_HOME/emulator/emulator" -avd finstock -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -accel on -cores "$cores" -memory "$ram")
 # GitHub-hosted disposable VM only. Limit access to the runner's primary group.
 # https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/
 [[ -c /dev/kvm && "$(id -un)" == runner ]]
@@ -63,7 +69,18 @@ for i in {1..120}; do
             sleep 2
             continue
         fi
+        adb shell settings put system screen_off_timeout 1800000
         adb shell input keyevent 82
+        # A fresh image still starts packages after BOOT_COMPLETED. Require
+        # a continuous readiness interval before installing any test APK.
+        for _ in {1..5}; do
+            sleep 4
+            kill -0 "$pid"
+            [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+            [[ "$(adb shell getprop init.svc.bootanim | tr -d '\r')" != running ]]
+            [[ "$(adb shell cmd user is-user-unlocked 0 | tr -d '\r')" == true ]]
+        done
+        echo "API $api: user unlocked and boot stable for 20s"
         if [[ -n "${FINSTOCK_RELEASE_TEST:-}" ]]; then
             [[ "$api" == 34 && "${FINSTOCK_UPGRADE:-}" == 1 ]]
             python3 tools/device-ui.py

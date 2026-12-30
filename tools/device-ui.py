@@ -69,7 +69,26 @@ def credentials(first):
     tap(text("Сохранить PIN" if first else "Войти"))
 
 
-def wait_for_home():
+def reject_dialog(focus, phase):
+    """Log only fixed categories. Never print raw titles or other package names."""
+    for line in focus:
+        title = line.lower()
+        if "application not responding" in title or "anrdialog" in title:
+            kind = "ANR"
+        elif any(tag in title for tag in ("application error", "has stopped", "crashdialog")):
+            kind = "crash"
+        elif "permissioncontroller" in title or "grantpermissionsactivity" in title:
+            kind = "permission"
+        else:
+            continue
+        owner = next((label for token, label in (
+            (PACKAGE.lower(), "FinStock"), ("launcher", "launcher"),
+            ("systemui", "System UI"), ("permissioncontroller", "permissions")
+        ) if token in title), "unknown")
+        raise RuntimeError(f"Unexpected window {phase} (dialog, {kind}, {owner})")
+
+
+def wait_for_home(phase="before baseline launch"):
     """Only on the dedicated emulator, before the first activity launch."""
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     adb("shell", "wm", "dismiss-keyguard")
@@ -82,11 +101,8 @@ def wait_for_home():
         # A transient boot window can overlap the first launcher frames.
         # Observe only. Do not tap, dismiss or launch anything until the home
         # screen alone has held focus for three consecutive samples.
-        visible = [line.lower() for line in focus if "null" not in line.lower()]
-        if any(tag in line for line in visible for tag in
-               ("permissioncontroller", "application error", "application not responding",
-                "has stopped", "grantpermissionsactivity", "crashdialog", "anrdialog")):
-            raise RuntimeError("Unexpected window before baseline launch (dialog)")
+        reject_dialog(focus, phase)
+        visible = [line.lower() for line in focus if not line.strip().lower().endswith("=null")]
         if visible and all("launcher" in line for line in visible):
             settled += 1
             if settled == 3:
@@ -98,7 +114,7 @@ def wait_for_home():
             if visible:
                 interruptions += 1
                 if interruptions >= 15:
-                    raise RuntimeError("Unexpected window before baseline launch (persistent)")
+                    raise RuntimeError(f"Unexpected window {phase} (persistent)")
         time.sleep(1)
     raise RuntimeError("Cold emulator never settled on its home screen")
 
@@ -134,8 +150,7 @@ def start(first_install=False):
                      if "mCurrentFocus" in line]
             if PACKAGE in adb("shell", "logcat", "-d", "-b", "crash"):
                 raise RuntimeError("Application crash at launch")
-            if any("Application Error" in line or "Application Not Responding" in line for line in focus):
-                raise RuntimeError("System dialog during startup")
+            reject_dialog(focus, "during startup")
             if any(PACKAGE in line for line in focus):
                 return
             if any("launcher" in line.lower() for line in focus):
@@ -263,6 +278,8 @@ def main():
         raise RuntimeError("Only a disposable hosted runner can exercise package replacement")
     apk = os.path.join(trial or os.environ["RUNNER_TEMP"], "finstock-room12.apk") if upgrade else latest
     flags = [] if trial else ["-t"]
+    if os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
+        wait_for_home("before installation")
     adb("install", "--no-streaming", *flags, apk, timeout=90)
     try:
         if os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":

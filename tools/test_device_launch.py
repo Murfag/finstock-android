@@ -92,3 +92,20 @@ class LaunchTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, reason):
                     ui.wait_for_home()
                 self.assertEqual(adb.call_count, polls+2)
+
+    def test_dialog_is_checked_before_matching_package_or_launcher(self):
+        for window, pattern in (
+            ("Application Not Responding: " + ui.PACKAGE, "dialog, ANR, FinStock"),
+            ("Application Error: Launcher", "dialog, crash, launcher"),
+            ("ANRDialog com.android.systemui", "dialog, ANR, System UI"),
+            ("GrantPermissionsActivity " + ui.PACKAGE, "dialog, permission, FinStock"),
+            (ui.PACKAGE + "\nmCurrentFocus=CrashDialog", "dialog, crash, unknown"),
+        ):
+            self.assertEqual(self.simulate([window], pattern, first=True), 1)
+
+    def test_pre_install_error_does_not_include_window_title(self):
+        with patch.object(ui, "adb", return_value="mCurrentFocus=Application Error: private-title"):
+            with self.assertRaises(RuntimeError) as error:
+                ui.wait_for_home("before installation")
+            self.assertEqual(str(error.exception),
+                             "Unexpected window before installation (dialog, crash, unknown)")
