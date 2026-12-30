@@ -39,5 +39,6 @@ if (providers.gradleProperty("excelProbe").isPresent()) {
     dependencies {
         debugImplementation "org.dhatim:fastexcel:0.20.4"
         debugImplementation "org.dhatim:fastexcel-reader:0.20.4"
+        debugImplementation "javax.xml.stream:stax-api:1.0-2"
     }
 }
