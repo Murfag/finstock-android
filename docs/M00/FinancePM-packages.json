@@ -1,0 +1,155 @@
+[
+  {
+    "name": "FinancePM-4.1.3.apk",
+    "bytes": 19038150,
+    "sha256": "3950804be530fc5657df9d3bb3f89dee1f1d4906b4df2ec7796033f7cb7d693d",
+    "package": "package: name='com.finperssaver' versionCode='265' versionName='4.1.3' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'",
+    "verified": [
+      "Verified using v3 scheme (APK Signature Scheme v3): true",
+      "Verified for SourceStamp: true",
+      "Signer #1 certificate SHA-256 digest: 929b8bba0510c2e52fd108d24603c32f92d34faa30227543445f284001bc315e",
+      "Source Stamp Signer certificate SHA-256 digest: 3257d599a49d2c961a471ca9843f59d341a405884583fc087df4237b733bbd6d"
+    ],
+    "entries": 2354,
+    "dex": 3,
+    "native": 0,
+    "nested": 0,
+    "crc": "ok",
+    "duplicate_names": false,
+    "permissions": [
+      "android.permission.INTERNET",
+      "android.permission.FOREGROUND_SERVICE",
+      "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+      "android.permission.ACCESS_NETWORK_STATE",
+      "android.permission.WRITE_EXTERNAL_STORAGE",
+      "android.permission.WAKE_LOCK",
+      "com.google.android.providers.gsf.permission.READ_GSERVICES",
+      "android.permission.USE_FINGERPRINT",
+      "android.permission.USE_BIOMETRIC",
+      "android.permission.POST_NOTIFICATIONS",
+      "android.permission.VIBRATE",
+      "com.android.vending.BILLING",
+      "com.google.android.c2dm.permission.RECEIVE",
+      "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE",
+      "com.google.android.gms.permission.AD_ID",
+      "android.permission.ACCESS_ADSERVICES_ATTRIBUTION",
+      "android.permission.ACCESS_ADSERVICES_AD_ID",
+      "android.permission.RECEIVE_BOOT_COMPLETED",
+      "com.finperssaver.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+      "android.permission.REORDER_TASKS"
+    ]
+  },
+  {
+    "name": "config.x86.apk",
+    "bytes": 49468,
+    "sha256": "07992d211642022d9f6a132e31321d1528103688b9141706bf5c28b060721247",
+    "package": "package: name='com.finperssaver' versionCode='265' versionName='' split='config.x86'",
+    "verified": [
+      "Verified using v3 scheme (APK Signature Scheme v3): true",
+      "Verified for SourceStamp: true",
+      "Signer #1 certificate SHA-256 digest: 929b8bba0510c2e52fd108d24603c32f92d34faa30227543445f284001bc315e",
+      "Source Stamp Signer certificate SHA-256 digest: 3257d599a49d2c961a471ca9843f59d341a405884583fc087df4237b733bbd6d"
+    ],
+    "entries": 4,
+    "dex": 0,
+    "native": 2,
+    "nested": 0,
+    "crc": "ok",
+    "duplicate_names": false,
+    "permissions": []
+  },
+  {
+    "name": "config.xxhdpi.apk",
+    "bytes": 441531,
+    "sha256": "f5748e222c9da3680b630953a05fa969f6c9eacb8ad68597811e4150f21913a0",
+    "package": "package: name='com.finperssaver' versionCode='265' versionName='' split='config.xxhdpi'",
+    "verified": [
+      "Verified using v3 scheme (APK Signature Scheme v3): true",
+      "Verified for SourceStamp: true",
+      "Signer #1 certificate SHA-256 digest: 929b8bba0510c2e52fd108d24603c32f92d34faa30227543445f284001bc315e",
+      "Source Stamp Signer certificate SHA-256 digest: 3257d599a49d2c961a471ca9843f59d341a405884583fc087df4237b733bbd6d"
+    ],
+    "entries": 75,
+    "dex": 0,
+    "native": 0,
+    "nested": 0,
+    "crc": "ok",
+    "duplicate_names": false,
+    "permissions": []
+  },
+  {
+    "name": "config.armeabi_v7a.apk",
+    "bytes": 49484,
+    "sha256": "d70d28e7f5c0d1dd6fce67b2839e686facedef559ff4852aff8d6e6fc6e117f4",
+    "package": "package: name='com.finperssaver' versionCode='265' versionName='' split='config.armeabi_v7a'",
+    "verified": [
+      "Verified using v3 scheme (APK Signature Scheme v3): true",
+      "Verified for SourceStamp: true",
+      "Signer #1 certificate SHA-256 digest: 929b8bba0510c2e52fd108d24603c32f92d34faa30227543445f284001bc315e",
+      "Source Stamp Signer certificate SHA-256 digest: 3257d599a49d2c961a471ca9843f59d341a405884583fc087df4237b733bbd6d"
+    ],
+    "entries": 4,
+    "dex": 0,
+    "native": 2,
+    "nested": 0,
+    "crc": "ok",
+    "duplicate_names": false,
+    "permissions": []
+  },
+  {
+    "name": "config.arm64_v8a.apk",
+    "bytes": 49480,
+    "sha256": "815c60f3a8094d0bb9dc1120fe3e50a32639b3db4517986f01d722890bc606cd",
+    "package": "package: name='com.finperssaver' versionCode='265' versionName='' split='config.arm64_v8a'",
+    "verified": [
+      "Verified using v3 scheme (APK Signature Scheme v3): true",
+      "Verified for SourceStamp: true",
+      "Signer #1 certificate SHA-256 digest: 929b8bba0510c2e52fd108d24603c32f92d34faa30227543445f284001bc315e",
+      "Source Stamp Signer certificate SHA-256 digest: 3257d599a49d2c961a471ca9843f59d341a405884583fc087df4237b733bbd6d"
+    ],
+    "entries": 4,
+    "dex": 0,
+    "native": 2,
+    "nested": 0,
+    "crc": "ok",
+    "duplicate_names": false,
+    "permissions": []
+  },
+  {
+    "name": "FinancePM-3.5.27.apk",
+    "bytes": 32749036,
+    "sha256": "b9d40bee82a0580c985664101245061893aeab0c9c857351335fc8f76b1b7310",
+    "package": "package: name='com.finperssaver' versionCode='208' versionName='3.5.27' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'",
+    "verified": [
+      "Verified using v1 scheme (JAR signing): true",
+      "Verified using v2 scheme (APK Signature Scheme v2): true",
+      "Signer #1 certificate SHA-256 digest: 929b8bba0510c2e52fd108d24603c32f92d34faa30227543445f284001bc315e"
+    ],
+    "entries": 1888,
+    "dex": 8,
+    "native": 4,
+    "nested": 0,
+    "crc": "ok",
+    "duplicate_names": false,
+    "permissions": [
+      "android.permission.INTERNET",
+      "android.permission.ACCESS_NETWORK_STATE",
+      "android.permission.WRITE_EXTERNAL_STORAGE",
+      "android.permission.WAKE_LOCK",
+      "com.google.android.providers.gsf.permission.READ_GSERVICES",
+      "android.permission.USE_FINGERPRINT",
+      "android.permission.POST_NOTIFICATIONS",
+      "android.permission.VIBRATE",
+      "com.android.vending.BILLING",
+      "com.google.android.c2dm.permission.RECEIVE",
+      "com.google.android.gms.permission.AD_ID",
+      "android.permission.ACCESS_ADSERVICES_ATTRIBUTION",
+      "android.permission.ACCESS_ADSERVICES_AD_ID",
+      "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE",
+      "android.permission.ACCESS_ADSERVICES_TOPICS",
+      "android.permission.FOREGROUND_SERVICE",
+      "com.finperssaver.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+      "android.permission.REORDER_TASKS"
+    ]
+  }
+]
