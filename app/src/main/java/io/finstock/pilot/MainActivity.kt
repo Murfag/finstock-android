@@ -198,6 +198,7 @@ private fun Home(app: PilotApplication, owner: CoroutineScope, changePin: () -> 
             Button({ error=""; retry++ }) { Text("Повторить") }
         }
         ledger==null -> Sheet { Text("Загружаем журнал…") }
+        module=="Продажи" -> SalesScreen(app.db) { module="" }
         module=="Закупки" -> TradeScreen(app.db) { module="" }
         module=="Склад" -> StockScreen(app.db) { module="" }
         module=="Каталог" -> CatalogScreen(app.db) { module="" }

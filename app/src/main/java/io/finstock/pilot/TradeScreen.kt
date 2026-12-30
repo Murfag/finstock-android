@@ -74,7 +74,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,close:()->Unit) {
                             TextButton({bill=order.id;mode="invoice"}) {Text(dateLabel(order.day)+" · "+order.id.take(8))}
                     }
                 }
-                "party" -> PartyEditor(requireNotNull(party)) {p->write("contacts") {db.tradeDao().saveParty(p)}}
+                "party" -> PartyEditor(requireNotNull(party),data.directory) {p->write("contacts") {db.tradeDao().saveParty(p)}}
                 "new" -> PurchaseEditor(s,request) {header,parts,payments->write("invoice") {
                     purchases.receive(header,parts,payments);bill=header.id
                 }}

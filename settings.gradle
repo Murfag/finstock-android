@@ -9,6 +9,13 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google { content { includeGroupByRegex 'androidx.*'; includeGroupByRegex 'com[.]android.*'; includeGroup 'com.google.android.material' } }
+        def testImages = providers.gradleProperty("androidTestJars").orNull
+        if (testImages != null && file("$testImages/repo").isDirectory()) {
+            maven {
+                url = uri("$testImages/repo")
+                content { includeModule 'org.robolectric', 'nativeruntime-dist-compat' }
+            }
+        }
         mavenCentral()
     }
 }

@@ -5,7 +5,8 @@ import java.time.LocalDate
 
 @Entity
 data class Party(@PrimaryKey val id:String,val name:String,val phone:String="",val city:String="",val address:String="",
-                 val note:String="",val channel:String="",val supplier:Boolean=true,val customer:Boolean=false)
+                 val note:String="",val channel:String="",val supplier:Boolean=true,val customer:Boolean=false,
+                 @ColumnInfo(defaultValue="''") val organization:String="",@ColumnInfo(defaultValue="''") val source:String="")
 
 @Entity(primaryKeys=["id","version"],foreignKeys=[
     ForeignKey(Party::class,["id"],["supplier"]),ForeignKey(Party::class,["id"],["carrier"]),

@@ -17,10 +17,12 @@ data class TradeState(val data:Trading,val stock:Stock,val book:Ledger) {
 }
 
 @Composable
-fun PartyEditor(start:Party,save:(Party)->Unit) {
+fun PartyEditor(start:Party,contacts:List<Party> = emptyList(),save:(Party)->Unit) {
     var p by remember { mutableStateOf(start) }
     Text("Контрагент",style=MaterialTheme.typography.titleLarge)
     Field(p.name,"Имя или организация") {p=p.copy(name=it)}
+    Field(p.organization,"Организация") {p=p.copy(organization=it)}
+    Field(p.source,"Источник обращения") {p=p.copy(source=it)}
     Field(p.phone,"Телефон") {p=p.copy(phone=it)}
     Field(p.city,"Город") {p=p.copy(city=it)}
     Field(p.address,"Адрес") {p=p.copy(address=it)}
@@ -28,6 +30,9 @@ fun PartyEditor(start:Party,save:(Party)->Unit) {
     Field(p.note,"Примечание") {p=p.copy(note=it)}
     ToggleLabel("Поставщик или перевозчик",p.supplier) {p=p.copy(supplier=it)}
     ToggleLabel("Покупатель",p.customer) {p=p.copy(customer=it)}
+    val similar=contacts.filter {it.id!=p.id && (it.name.equals(p.name.trim(),true) ||
+        (p.phone.filter(Char::isDigit).length>=5 && p.phone.filter(Char::isDigit)==it.phone.filter(Char::isDigit)))}
+    if(similar.isNotEmpty()) Text("Возможный дубль · "+similar.joinToString {it.name},color=MaterialTheme.colorScheme.error)
     Button({save(p)},enabled=p.name.isNotBlank() && (p.supplier || p.customer)) {Text("Сохранить контакт")}
 }
 

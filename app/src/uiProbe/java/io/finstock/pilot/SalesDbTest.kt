@@ -1,0 +1,91 @@
+package io.finstock.pilot
+
+import androidx.room.Room
+import kotlinx.coroutines.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[34])
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class SalesDbTest {
+    @Test fun clientPricesAndServiceWithoutGoods()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val catalog=db.catalogDao()
+            catalog.seed()
+            catalog.createVariant(Variant("v","film",1,"Рукав","295","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val journal=db.journal()
+            journal.setup(Profile(),legacyWallets[0].copy(opening=9000000))
+            val trade=db.tradeDao()
+            trade.saveParty(Party("p","Покупатель",customer=true))
+            trade.saveParty(Party("c","Другой",supplier=false,customer=true))
+            val day="2026-03-01"
+            val sales=Sales(db)
+            val a=Deal("a","p",day)
+            sales.create(a,listOf(Sold("a","v","1","250","кг")))
+            val s=db.salesState()
+            check(s.personal("p","v","кг",day)==PersonalPrice("250",day))
+            check(s.personal("c","v","кг",day)==null && s.trade.item("v").price=="295")
+            val svc=Deal("svc","p",day,service="Уход")
+            sales.create(svc,listOf(Sold("svc","pets","1","2500","услуга")))
+            val doc=sales.receipt("p",SettlementInput("",day,260000,"card"),mapOf("svc" to 250000L))
+            check(db.salesState().result(svc).earned==null)
+            sales.deliver(Handover("done","svc","2026-04-04"),emptyMap())
+            check(db.salesState().result(svc).hourly==null)
+            db.workshopDao().record(WorkLog("l","svc",day,"Услуга",120))
+            val result=db.salesState().result(svc)
+            check(result.hourly==125000L && result.recognized=="2026-04-04" && db.stockDao().items().isEmpty())
+            check(db.salesState().advance(doc)==10000L)
+            sales.assign(doc,mapOf("a" to 10000L))
+            check(db.salesState().advance(doc)==0L && db.salesState().result(a).due==15000L)
+            check(runCatching {sales.deliver(Handover("again","svc",day),emptyMap())}.isFailure)
+            sales.release(doc)
+            check(db.salesState().result(svc).earned==null && journal.ledger().live.size==1)
+            sales.receipt("p",SettlementInput("",day,260000,"card",doc),mapOf("svc" to 250000L))
+            check(db.salesState().result(svc).hourly==125000L && journal.ledger().live.size==1)
+        } finally {db.close()}
+    }
+
+    @Test fun orderAndPartialPayment()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0].copy(opening=0))
+            db.tradeDao().saveParty(Party("p","Покупатель",customer=true))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Упаковка","100","шт"),emptyMap())
+            val day="2026-03-01"
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Склад"))
+            val item=stock.receive("r","v","s",day,"Тест",START_STOCK,listOf(Intake("200",1200000))).single()
+            val sales=Sales(db)
+            val ordered=Ordered("o","v","200","100","шт")
+            sales.order(CustomerOrder("o","p",day,"",""),listOf(ordered))
+            val a=Deal("a","p",day,orderId="o")
+            val b=a.copy(id="b",freight=40000,compensation=15000,kg="130")
+            for(d in listOf(a,b)) sales.create(d,listOf(Sold(d.id,"v","100","100","шт")))
+            check(b.perKg()==308L && db.salesState().outstanding(ordered).signum()==0)
+            check(runCatching {sales.create(a.copy(id="new"),listOf(Sold("new","v","1","100","шт")))}.isFailure)
+            sales.deliver(Handover("x","a",day,"s"),mapOf(item to "60"))
+            check(db.salesState().result(a).fulfilled==null)
+            check(runCatching {sales.deliver(Handover("bad","a",day,"s"),mapOf(item to "60"))}.isFailure)
+            sales.deliver(Handover("y","a",day,"s"),mapOf(item to "40"))
+            val first=SettlementInput("",day,500000,"card")
+            sales.receipt("p",first,mapOf("a" to first.amount))
+            val half=db.salesState().result(a)
+            check(half.due==500000L && half.earned==null && half.expected==400000L)
+            val doc=sales.receipt("p",first.copy(day="2026-04-01",amount=600000),mapOf("a" to 500000L,"b" to 100000L))
+            val r=db.salesState().result(a)
+            check(r.earned==400000L && r.recognized=="2026-04-01")
+            sales.deliver(Handover("z","b",day,"s"),mapOf(item to "100"))
+            val second=db.salesState().result(b)
+            check(second.expected==375000L && second.due==915000L && second.earned==null)
+            sales.release(doc)
+            check(db.salesState().result(a)==half)
+        } finally {db.close()}
+    }
+}
