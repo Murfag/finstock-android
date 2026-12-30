@@ -132,6 +132,13 @@ def report_gesture():
     tap(text("Раздел · Бизнес"))
     tap(text("Деньги"))
     text("Раздел · Деньги")
+    closing = "На конец · 9874,50 RUB"
+    tap(reveal(closing)[0])
+    text("Расшифровка · 9874,50 ₽")
+    text("Порядок · Как в отчёте")
+    tap(text("Назад"))
+    text(closing)
+    print("PASS API 34: cash balance including opening amount and separate expense")
     label = "Движения · Карта · -125,50 ₽"
     movement, count = reveal(label)
     tap(movement)

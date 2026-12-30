@@ -527,4 +527,38 @@ class JournalScreenTest {
             check(s.stock.active().map {it.quantity.label()}==listOf("4","50"))
         }
     }
+
+    @Test fun cashBalanceBreakdownRetainsQueryAndOrderAfterOpeningTheFee() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.journal().commit(Draft(kind=2,wallet="card",target="cash",amount="8300",received="100",fee="5",day=day))
+        }
+        fun tap(label:String) {
+            awaitText(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Деньги")
+        tap("На конец · 1695,00 RUB")
+        awaitText("Расшифровка · 1695,00 ₽")
+        ui.onNodeWithText("До операций · Карта · 10000,00 RUB",substring=true).assertExists()
+        tap("Порядок · Как в отчёте")
+        tap("По возрастанию суммы")
+        type(0,"комисс")
+        awaitText("Отобрано 1 из 3 · -5,00 ₽")
+        ui.onNodeWithText("Комиссия",substring=true,ignoreCase=false)
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        awaitText(dateLabel(day)+" · -5,00 ₽")
+        tap("Назад")
+        awaitText("Порядок · По возрастанию суммы")
+        awaitText("Отобрано 1 из 3 · -5,00 ₽")
+        tap("Назад")
+        tap("Всего 100,00 USD")
+        awaitText("Расшифровка · 8300,00 ₽")
+        ui.onNodeWithText("До операций · Наличные · 0,00 USD",substring=true).assertExists()
+        awaitText("Порядок · Как в отчёте")
+    }
 }

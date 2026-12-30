@@ -137,3 +137,46 @@ internal fun OnHand.spanMetres():java.math.BigDecimal? {
     if(span.isBlank()) return null
     return (number(span,12)*quantity).divide(number(item.initial),3,java.math.RoundingMode.HALF_UP)
 }
+
+private val detailOrders=listOf("Как в отчёте","Сначала новые","Сначала старые","По убыванию суммы","По возрастанию суммы","По названию")
+
+internal fun orderedDetails(rows:List<Figure>,query:String,order:String):List<Figure> {
+    val term=query.trim()
+    val matching=if(term.isBlank()) rows else rows.filter {
+        it.title.contains(term,true) || it.day.contains(term) || dateLabel(it.day).contains(term) ||
+            it.document.contains(term,true) || rubles(it.value).contains(term,true)
+    }
+    return when(order) {
+        "Сначала новые" -> matching.sortedByDescending {it.day}
+        "Сначала старые" -> matching.sortedBy {it.day}
+        "По убыванию суммы" -> matching.sortedWith(compareBy<Figure> {it.value==null}.thenByDescending {it.value})
+        "По возрастанию суммы" -> matching.sortedWith(compareBy<Figure> {it.value==null}.thenBy {it.value})
+        "По названию" -> matching.sortedBy {it.title.lowercase()}
+        else -> matching
+    }
+}
+
+@Composable
+internal fun DetailRows(rows:List<Figure>,open:(Figure)->Unit) {
+    var query by rememberSaveable {mutableStateOf("")}
+    var order by rememberSaveable {mutableStateOf(detailOrders.first())}
+    val total=remember(rows) {runCatching {rows.sumKnown()}.getOrNull()}
+    Text("Расшифровка · "+rubles(total),style=MaterialTheme.typography.titleLarge)
+    if(rows.size>1) {
+        Field(query,"Поиск в расшифровке") {query=it}
+        Choice("Порядок",order,detailOrders,{it}) {order=it}
+    }
+    val filtered=remember(rows,query,order) {orderedDetails(rows,query,order)}
+    if(query.isNotBlank()) {
+        val amount=remember(filtered) {runCatching {filtered.sumKnown()}.getOrNull()}
+        Text("Отобрано "+filtered.size+" из "+rows.size+" · "+rubles(amount))
+    }
+    key(query,order) {
+        ReportPage(filtered) {x->
+            val label=dateLabel(x.day)+" · "+x.title+" · "+rubles(x.value)
+            if(x.document.isNotBlank() || x.lot!=null || x.settlement.isNotBlank())
+                TextButton({open(x)}) {Text(label)}
+            else Text(label)
+        }
+    }
+}

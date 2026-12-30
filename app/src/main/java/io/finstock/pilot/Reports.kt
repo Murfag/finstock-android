@@ -169,10 +169,24 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
     val results by lazy {sales.data.deals.associate {it.id to sales.result(it)}}
     val events by lazy {sales.stock.moves.filter {it.reason in listOf(SHIP,USE)}.groupBy {it.reference}}
     val shipments by lazy {sales.data.transfers.groupBy {it.deal}}
+    // An Analytics value is an immutable database snapshot. Keep only the last
+    // closing date and at most one replay per method. A new snapshot (or copy)
+    // has its own cache, including after corrections to historical receipts.
+    private val valuations=mutableMapOf<String,Evaluation>()
+    private var closingDay:String?=null
+    internal fun closing(method:String,last:String):Evaluation = synchronized(valuations) {
+        require(method in methods)
+        if(closingDay!=last) {
+            valuations.clear()
+            closingDay=last
+        }
+        valuations.getOrPut(method) {sales.replay(method,last,usage)}
+    }
+
     fun report(first:String,last:String,method:String,client:String=""):PeriodResult {
         require(first<=last && method in methods)
         val range=first..last
-        val e=sales.replay(method,last,usage)
+        val e=closing(method,last)
         val earned=mutableListOf<Figure>()
         val timed=mutableListOf<Figure>()
         val revenue=mutableListOf<Figure>()
@@ -396,6 +410,11 @@ internal data class WalletPeriod(
     val name=wallet.name+" · "+wallet.currency+(if(wallet.archived) " · в архиве" else "")
     fun balance()=Figure(day,name+" · "+display(end.quantity)+" "+wallet.currency,end.rub)
     fun changes()=entries.map {it.signed()}
+    fun explain(from:String):List<Figure> {
+        val opening=Figure(maxOf(wallet.since,from),
+            "До операций · "+wallet.name+" · "+display(start.quantity)+" "+wallet.currency,start.rub)
+        return listOf(opening)+changes()
+    }
 }
 
 // FinancePM creates one settlement account per confirmed loan. Its balance

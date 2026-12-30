@@ -250,4 +250,62 @@ class ReportDbTest {
             for(method in methods) check(a.sales.copy(trade=a.sales.trade.copy(stock=closed)).replay(method,end,emptyMap()).stockValues.isEmpty())
         }
     }
+
+    @Test fun periodChangesReuseOnlyTheRightClosingValuation()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Коробка","100","шт"),emptyMap())
+            val day="2026-03-04"
+            val end="2026-03-31"
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Склад"))
+            dao.receive("i","v","s",day,"Поставка",START_STOCK,listOf(Intake("10",180000)))
+            val a=db.analytics()
+            val byMethod=methods.associateWith {a.closing(it,end)}
+            for(method in methods) {
+                val expected=a.sales.replay(method,end,a.usage)
+                check(byMethod.getValue(method)==expected)
+                for(first in listOf(day,end)) for(client in listOf("","separate")) {
+                    check(a.report(first,end,method,client)==a.copy().report(first,end,method,client))
+                    check(a.closing(method,end)===byMethod.getValue(method))
+                }
+            }
+            check(a.report("2026-03-01","2026-03-03","FIFO").inventory.isEmpty())
+            check(a.closing("FIFO",end)!==byMethod.getValue("FIFO"))
+            dao.receive("j","v","s",day,"Дополнение",START_STOCK,listOf(Intake("1",900)))
+            val changed=db.analytics()
+            for(method in methods) {
+                check(changed.report(day,end,method).inventory.single().value==180900L)
+                check(a.report(day,end,method).inventory.single().value==180000L)
+            }
+        }
+    }
+
+    @Test fun balancesExplainOpeningRepricingAndBothExchangeLegs()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            val range="2026-04-01".."2026-04-30"
+            fun buy(day:String,amount:String,received:String,fee:String="")=
+                Draft(kind=2,wallet="card",target="cash",amount=amount,received=received,fee=fee,day=day)
+            dao.commit(buy("2026-03-31","8300","100"))
+            dao.commit(Draft(wallet="cash",kind=0,label="Кафе",amount="10",day="2026-04-01"))
+            dao.commit(buy("2026-04-02","930","10","5"))
+            dao.commit(Draft(wallet="cash",kind=0,label="Кафе",amount="10",day="2026-04-03"))
+            val snapshot=db.analytics()
+            val periods=snapshot.book.walletPeriods(range).associateBy {it.wallet.id}
+            val usd=periods.getValue("cash").explain(range.start)
+            val rub=periods.getValue("card").explain(range.start)
+            check(usd.first().value==830000L && usd.sumKnown()==756000L)
+            check(rub.first().value==170000L && rub.sumKnown()==76500L)
+            check(orderedDetails(usd,"КАФЕ","По возрастанию суммы").map {it.value}==listOf(-84000L,-83000L))
+            check(orderedDetails(rub,"Комиссия","Сначала новые").single().value == -500L)
+            check(orderedDetails(usd,"2026-04-02","Сначала старые").single().value==93000L)
+            val missing=Figure("2026-04-02","Без оценки",null)
+            for(order in listOf("По возрастанию суммы","По убыванию суммы"))
+                check(orderedDetails(usd+missing,"",order).last()==missing)
+            check(snapshot.book.walletPeriods(range).all {it.explain(range.start).sumKnown()==it.end.rub})
+        }
+    }
 }

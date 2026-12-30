@@ -110,10 +110,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
             if(rows!=null) {
                 val current=doc
                 if(current==null) {
-                    Text("Расшифровка · "+rubles(rows.sumKnown()),style=MaterialTheme.typography.titleLarge)
-                    ReportPage(rows) {x->TextButton({doc=x},enabled=x.document.isNotBlank() || x.lot!=null || x.settlement.isNotBlank()) {
-                        Text(dateLabel(x.day)+" · "+x.title+" · "+rubles(x.value))
-                    }}
+                    DetailRows(rows) {doc=it}
                 } else {
                     val doc=current.document
                     Text(current.title,style=MaterialTheme.typography.titleLarge)
@@ -192,7 +189,12 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                             Text("Чистая прибыль · "+rubles(r.net),style=MaterialTheme.typography.titleLarge)
                         }
                         val time=remember(a,r,range) {a.periodWork(range.start,range.endInclusive,r)}
-                        Text("Время по датам работ · "+time.duration)
+                        var showWork by rememberSaveable {mutableStateOf(false)}
+                        TextButton({showWork=!showWork}) {Text("Время по датам работ · "+time.duration)}
+                        if(showWork) {
+                            val logs=remember(s,range) {s.shop.times.filter {it.day in range}}
+                            if(logs.isEmpty()) Text("Записей за период нет") else WorkChart(logs)
+                        }
                         if(time.untimed>0) Text("Без длительности · "+time.untimed+". Ставка учитывает только записанные минуты.")
                         if(time.minutes>0) {
                             Text("До налогов за час · "+rubles(time.before))
@@ -208,13 +210,16 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         val other=a.book.live.filter {it.revision.business && it.revision.kind==1 && it.revision.day in range && it.revision.document !in a.allocated}
                         if(other.isNotEmpty()) metric("Поступления ИП вне сделок · не включены",other.map {Figure(it.revision.day,it.revision.label,a.book.valuation.costs[it.revision.document]?.rub,it.revision.document)})
                     }
-                    Text("За час по признанным сделкам до общих расходов · "+rubles(r.hourly)+" · сделок без времени "+r.noTime)
+                    TextButton({details=r.timed},enabled=r.timed.isNotEmpty()) {
+                        Text("За час по признанным сделкам до общих расходов · "+rubles(r.hourly)+" · сделок без времени "+r.noTime)
+                    }
                     Text("Результат сделок по месяцам",style=MaterialTheme.typography.titleMedium)
                     Bars(r.earned,::selectRows)
                 }
                 "Деньги"-> {
                     Text("Остатки на "+last,style=MaterialTheme.typography.titleMedium)
                     Text("Суммы в валюте счёта и их учётная стоимость. Остатки включают начальные суммы и долги по картам.")
+                    Text("Нажмите на итог в валюте или конечный остаток. В расшифровке суммы показаны в рублях с учётом начального остатка. Движения показаны отдельно.")
                     if(client.isNotBlank()) Text("Здесь показаны все кошельки. Выбор клиента действует на сделки и доходность.")
                     val periods by rememberLoad<List<WalletPeriod>>(a,range) {
                         withContext(Dispatchers.Default) {a.book.walletPeriods(range)}
@@ -225,12 +230,16 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     if(accounts.size!=wallets.size) Text("Займы из FinancePM вынесены в раздел «Долги». В переводах учтена только сторона денежного счёта.")
                     for((unit,bucket) in wallets.groupBy {it.wallet.currency}) {
                         val sum=bucket.fold(java.math.BigDecimal.ZERO) {v,x->v+java.math.BigDecimal.valueOf(x.end.quantity,2)}
-                        Text("Всего "+sum.toPlainString().replace('.',',')+" "+unit,style=MaterialTheme.typography.titleMedium)
+                        TextButton({details=bucket.flatMap {it.explain(range.start)}}) {
+                            Text("Всего "+sum.toPlainString().replace('.',',')+" "+unit,style=MaterialTheme.typography.titleMedium)
+                        }
                         for(x in bucket) {
                             val startDay=maxOf(range.start,x.wallet.since)
                             Text(x.name+" · "+dateLabel(startDay)+" до операций · "+display(x.start.quantity)+" "+unit)
-                            Text("На конец · "+display(x.end.quantity)+" "+unit+
-                                if(unit=="RUB") "" else " · "+rubles(x.end.rub))
+                            TextButton({details=x.explain(range.start)}) {
+                                Text("На конец · "+display(x.end.quantity)+" "+unit+
+                                    if(unit=="RUB") "" else " · "+rubles(x.end.rub))
+                            }
                             if(x.entries.isNotEmpty()) metric("Движения · "+x.wallet.name,x.changes())
                         }
                     }
