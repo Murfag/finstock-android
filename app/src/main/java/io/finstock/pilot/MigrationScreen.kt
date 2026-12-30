@@ -18,6 +18,16 @@ class MigrationForm {
     var ignored by mutableStateOf(emptySet<Int>())
     var loans by mutableStateOf(emptySet<Int>())
     var approved by mutableStateOf(false)
+    var balances by mutableStateOf(emptyMap<String,String>())
+        private set
+    fun compareBalance(id:String,value:String) {
+        balances=if(value.isBlank()) balances-id else balances+(id to value)
+        approved=false
+    }
+    fun hasDifferences()=result?.statements.orEmpty().any {row->
+        balances[row.id]?.let {!row.matches(it)}==true
+    }
+    fun readyToApply()=approved && !pendingRub && !hasDifferences()
     var manual by mutableStateOf(emptyMap<Int,String>())
         private set
     var pendingRub by mutableStateOf(false)
@@ -30,7 +40,7 @@ class MigrationForm {
         importValue(value) ?: throw ImportIssue("Проверьте сумму в рублях · строка "+line)
     }
     fun reset() {
-        manual=emptyMap();pendingRub=false
+        manual=emptyMap();balances=emptyMap();pendingRub=false
         loans=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList();approved=false
     }
     fun options():Cutover {
@@ -85,6 +95,8 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         Text("Ячеек данных · "+migration.cells+" из "+MAX_CELLS+" · доступно "+(MAX_CELLS-migration.cells))
         if(migration.cells>=MAX_CELLS*9/10)
             Text("Для новых операций осталось мало места в книге. Перед переносом сохраните исходные файлы.",color=MaterialTheme.colorScheme.error)
+        if(migration.cutoff.isNotEmpty()) Text("Дата среза · "+dateLabel(migration.cutoff))
+        if(migration.statements.isNotEmpty()) WalletCheck(form,migration.statements)
         val split=migration.totals.indexOf("После переноса")
         var mode by remember(migration) {mutableStateOf("Изменения")}
         Choice("Сравнение",mode,listOf("Изменения","До переноса","После переноса"),{it}) {mode=it}
@@ -101,7 +113,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     if(migration!=null && !migration.trial.same) {
         Text("Строки на сверку останутся в архиве. Их суммы и количества не включены в остатки.")
         if(migration.valuations.isNotEmpty()) ReviewCurrencies(form,migration.valuations,recheck)
-        if(!form.pendingRub)
+        if(!form.pendingRub && !form.hasDifferences())
             ToggleLabel("Сверены все счета, остатки и пропуски",form.approved) {form.approved=it}
     }
     if(summaries.isNotEmpty()) {

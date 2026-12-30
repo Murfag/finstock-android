@@ -6,7 +6,8 @@ import androidx.room.withTransaction
 import java.time.LocalDate
 
 data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,val totals:List<String>,val changes:List<String> = emptyList(),
-                          val valuations:List<PmBasis> = emptyList(),val workbookBytes:Int=0) {
+                          val valuations:List<PmBasis> = emptyList(),val workbookBytes:Int=0,
+                          val statements:List<PmStatement> = emptyList(),val cutoff:String="") {
     val cells=trial.next.sheets.sumOf {it.columns.size*it.rows.size}
 }
 data class Cutover(val day:String,val year:Int?,val place:String,val zone:String,val currencies:Map<String,String>,
@@ -114,11 +115,12 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         val seen=old.filter {it.source==key}
         val before=sandbox.controlTotals()
         val valuations=mutableListOf<PmBasis>()
+        val statements=mutableListOf<PmStatement>()
         if(options.manualRub.isNotEmpty() && (!finance || seen.isNotEmpty()))
             throw ImportIssue("Рублёвую стоимость можно дополнить при первом переносе FinancePM")
         val archive=if(seen.isNotEmpty()) seen else sandbox.withTransaction {
             if(old.any {it.source.startsWith(prefix)}) throw ImportIssue("Срез уже перенесён. Для другой версии восстановите копию до переноса")
-            val rows=if(finance) sandbox.financePM(text,key,options,valuations) else sandbox.notes(text,key,options)
+            val rows=if(finance) sandbox.financePM(text,key,options,valuations,statements) else sandbox.notes(text,key,options)
             require(rows.isNotEmpty())
             sandbox.sourceDao().store(rows)
             rows
@@ -135,6 +137,6 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         val preview=sandbox.inspect(next,current)
         if(exportAll().sheets!=current.sheets) throw ImportIssue("Данные изменились во время сверки")
         val after=sandbox.controlTotals()
-        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes)
+        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes,statements,if(seen.isEmpty()) options.day else "")
     } finally {sandbox.close()}
 }

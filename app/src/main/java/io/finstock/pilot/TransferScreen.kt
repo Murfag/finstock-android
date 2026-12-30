@@ -154,7 +154,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         if(form.result!=null || form.archive.isNotEmpty())
             ReviewSources(form,{task {rehearse()}},{form.reset()})
         if(trial!=null) {
-            Text("Срез "+trial.next.day+" · записей "+trial.next.size())
+            Text("Дата книги · "+dateLabel(trial.next.day)+" · записей "+trial.next.size())
             Text("Кошельки "+trial.next.table("Wallet").rows.size+" · экземпляры "+trial.next.table("StockItem").rows.size)
             key(trial) { ReviewImport(trial) }
             if(!trial.same) {
@@ -176,7 +176,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                         "Загружено записей · "+trial.next.size()+
                             if(issues==0) "" else ". Проверьте напоминания. Не удалось обновить в Android · "+issues
                     }
-                },enabled=!scheduled && replace && safe && (form.result==null || (form.approved && !form.pendingRub))) {Text("Подтвердить замену")}
+                },enabled=!scheduled && replace && safe && (form.result==null || form.readyToApply())) {Text("Подтвердить замену")}
             }
             TextButton({preview=null;replace=false;status="";form.reset()}) {Text("Закрыть сверку")}
         }

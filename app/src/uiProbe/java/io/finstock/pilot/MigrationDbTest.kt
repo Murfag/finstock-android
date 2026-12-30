@@ -116,6 +116,10 @@ class MigrationDbTest {
                 check(db.journal().wallets().isEmpty())
             }
             val transfer=db.migrate(context,raw,true,opts2)
+            check(review.statements.single().skipped.size==4)
+            val loanFlow=transfer.statements.single().flows.getValue(LOAN_IMPORTED)
+            check(loanFlow.incoming.pmMoney()=="900,00" && loanFlow.outgoing.pmMoney()=="1200,00")
+            check(transfer.statements.single().closing==970000L)
             db.replace(transfer.trial)
             val book=db.journal().ledger()
             check(book.balances==mapOf("pm-11" to 970000L,"loan-out" to 30000L,"loan-in" to 0L))
@@ -391,6 +395,8 @@ class MigrationDbTest {
             val staged=System.nanoTime()
             check(db.journal().wallets().isEmpty())
             check(trial.archive.count {it.type=="Операция"}==count)
+            check(trial.statements.first().posted==count && trial.statements.first().closing==600000L)
+            check(trial.statements.last().total==0)
             check(trial.cells in 400000..MAX_CELLS && trial.workbookBytes in 1..MAX_FILE)
             val next=trial.trial.next
             val restored=Exchange.read(Exchange.write(next))
@@ -401,6 +407,81 @@ class MigrationDbTest {
             check(journal.rows.sumOf {requireNotNull(it[journal.columns.indexOf("amount")]).toLong()}== -400000L)
             println("Synthetic FinancePM 16000, cells="+trial.cells+", bytes="+trial.workbookBytes+
                 ", preview ms="+(staged-start)/1000000+", XLSX round trip ms="+(System.nanoTime()-staged)/1000000)
+        } finally {db.close()}
+    }
+
+    @Test fun compareExternalBalancesByAccountWithoutCreatingAdjustments()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val checkDate=opts.copy(day="2024-01-01")
+            val prepared=db.migrate(context,sample,true,checkDate)
+            check(prepared.cutoff==checkDate.day)
+            val rub=prepared.statements.single {it.id=="11"}
+            val usd=prepared.statements.single {it.id=="12"}
+            check(rub.total==3 && rub.posted==3 && rub.closing==144900L)
+            check(rub.flows.getValue("Операция").outgoing.pmMoney()=="251,00")
+            check(rub.flows.getValue("Перевод").outgoing.pmMoney()=="8300,00")
+            check(usd.total==2 && usd.posted==1 && usd.skipped.single().reason.contains("Долговое"))
+            check(usd.flows.getValue("Перевод").incoming.pmMoney()=="100,00")
+            check(usd.matches("100") && usd.difference("110.00")?.pmMoney()=="10,00")
+            check(usd.difference("−1,25")?.pmMoney()=="-101,25")
+            check(usd.difference("100,000")==null && usd.difference("1e2")==null)
+            val form=MigrationForm()
+            form.result=prepared
+            form.approved=true
+            form.compareBalance("11","1449,00")
+            check(!form.approved && !form.hasDifferences())
+            form.compareBalance("12","110")
+            form.approved=true
+            check(!form.readyToApply())
+            form.compareBalance("12","100")
+            check(!form.readyToApply())
+            form.approved=true
+            check(form.readyToApply())
+            form.compareBalance("12","10,0x")
+            check(form.hasDifferences())
+            form.compareBalance("12","")
+            check(!form.hasDifferences() && !form.readyToApply())
+            form.reset()
+            check(form.balances.isEmpty() && !form.approved)
+            check(db.journal().wallets().isEmpty())
+            db.replace(prepared.trial)
+            check(db.journal().ledger().balances==mapOf("pm-11" to 144900L,"pm-12" to 10000L))
+            val replay=db.migrate(context,sample,true,opts)
+            check(replay.trial.same && replay.cutoff.isEmpty() && replay.statements.isEmpty())
+        } finally {db.close()}
+    }
+
+    @Test fun matchingNamesKeepIdsAndSignedOpeningsSeparate()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val same=sample.replace("Поездки","дом").replace("10000.0","-12.50")
+                .replace("\"categories\":[","\"categories\":[{\"id\":3,\"type\":2,\"name\":\"кафе\",\"parentId\":1},")
+                .replaceFirst("\"categoryId\":2","\"categoryId\":3")
+            val trial=db.migrate(context,same,true,opts)
+            check(trial.statements.map {it.name.lowercase()}.distinct().size==2)
+            check(trial.statements.last().original=="дом" && trial.statements.last().name.startsWith("дом · №"))
+            check(trial.statements.first().matches("-8563.50"))
+            db.replace(trial.trial)
+            val ledger=db.journal().ledger()
+            val children=ledger.categories.filter {it.parent=="pm-1"}
+            check(children.size==2 && children.map {it.name.lowercase()}.distinct().size==2)
+            check(ledger.live.mapNotNull {it.revision.categoryId}.toSet()==setOf("pm-2","pm-3"))
+            check(ledger.balances["pm-11"]== -856350L && ledger.balances["pm-12"]==10000L)
+        } finally {db.close()}
+    }
+
+    @Test fun unpostedSourceRowsKeepTheirCutoffAndReasons()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val raw=sample.replaceFirst("\"available\":1","\"available\":0")
+            val trial=db.migrate(context,raw,true,opts.copy(day="2023-12-31"))
+            val rub=trial.statements.first()
+            check(rub.closing==1000000L && rub.posted==0 && rub.total==3)
+            check(rub.skipped.count {it.reason=="Неактивно"}==1)
+            check(rub.skipped.count {it.reason=="Позже даты среза"}==2)
+            check(trial.statements.last().skipped.size==2 && trial.statements.last().closing==0L)
+            check(trial.trial.next.table("Movement").rows.isEmpty())
         } finally {db.close()}
     }
 }

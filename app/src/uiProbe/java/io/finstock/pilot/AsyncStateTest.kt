@@ -82,4 +82,28 @@ class AsyncStateTest {
         ui.runOnIdle {check(frames.all {it==null});totals[1].complete("Итог 2")}
         expect("Итог 2")
     }
+
+    @Test fun walletCheckKeepsTheMismatchOnTheCorrectAccount() {
+        val form=MigrationForm()
+        val rows=listOf(
+            PmStatement("11","Счёт","RUB",false,10000L,emptyMap(),emptyList(),"Счёт"),
+            PmStatement("12","Резерв","USD",true,200L,emptyMap(),emptyList(),"Резерв")
+        )
+        ui.setContent {androidx.compose.foundation.layout.Column {WalletCheck(form,rows)}}
+        fun tap(label:String) {
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        tap("Сверить счета · совпало 0 из 2")
+        ui.onNode(hasSetTextAction()).performTextReplacement("99,99")
+        ui.onNodeWithText("FinancePM минус FinStock · -0,01 RUB").assertExists()
+        tap("Следующий счёт")
+        ui.onNodeWithText("Счёт 2 из 2 · ID 12").assertExists()
+        ui.onNode(hasSetTextAction()).performTextReplacement("2")
+        ui.onNodeWithText("Остатки совпали").assertExists()
+        tap("К первому расхождению")
+        ui.onNodeWithText("Счёт 1 из 2 · ID 11").assertExists()
+        ui.onNode(hasSetTextAction()).performTextReplacement("100")
+        ui.onNodeWithText("К первому расхождению").assertDoesNotExist()
+        ui.onNodeWithText("Свернуть счета · совпало 2 из 2").assertExists()
+    }
 }
