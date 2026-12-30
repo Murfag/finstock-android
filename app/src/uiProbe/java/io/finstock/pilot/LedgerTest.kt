@@ -367,6 +367,40 @@ class LedgerTest {
             check(totals(dao.wallets(),dao.ledger().live)["RUB"]==CashSummary(0,5000))
         }
     }
+    @Test fun twoCardsPartialPaymentsDeadlinesAndReversal()=runBlocking {
+        open("partial-credit").use {db->
+            val dao=db.journal()
+            val one=Wallet("a","Первая","RUB",-1200000,"2026-01-01",type=CREDIT)
+            val other=Wallet("b","Вторая","RUB",0,"2026-01-01",type=CREDIT)
+            dao.setup(Profile(),one,other)
+            val c=Contract("a",1,CREDIT,"b","2026-01-01","2026-01-31",minimumDue=500000,
+                due="2026-02-05",graceAmount=1200000,graceDate="2026-02-15")
+            dao.saveContract(c)
+            val key=c.cardProgress(dao.ledger()).next
+            dao.settle("a",1,key,c.due,300000,1000,"Частично")
+            check(runCatching {dao.settle("a",1,key,c.due,300000,1000,"Повтор")}.isFailure)
+            val afterFirst=c.cardProgress(dao.ledger())
+            check(afterFirst.left(c.minimumDue,c.due)==200000L && afterFirst.left(c.graceAmount,c.graceDate)==900000L)
+            dao.settle("a",1,afterFirst.next,"2026-02-06",200000,0,"")
+            val next=c.cardProgress(dao.ledger())
+            check(next.paid()==500000L && next.left(c.minimumDue,c.due)==200000L)
+            dao.settle("a",1,next.next,c.graceDate,700000,0,"Доплата")
+            val paid=dao.ledger()
+            val view=c.cardProgress(paid)
+            check(view.left(c.graceAmount,c.graceDate)==0L && view.left(c.minimumDue,c.due)==200000L)
+            check(paid.balances==mapOf("a" to 0L,"b" to -1201000L))
+            check(totals(paid.wallets,paid.live)["RUB"]==CashSummary(0L,1000L))
+            dao.commit(requireNotNull(paid.payment("a",key)).edit(),true)
+            val undone=c.cardProgress(dao.ledger())
+            check(undone.paid()==900000L && undone.next!=key && undone.left(c.graceAmount,c.graceDate)==300000L)
+            check(undone.left(c.minimumDue,"")==null)
+            val feb=c.copy(version=2,start="2026-02-01",end="2026-02-28",due="2026-03-05",graceDate="2026-03-15")
+            dao.saveContract(feb)
+            check(feb.cardProgress(dao.ledger()).rows.isEmpty())
+            check(c.cardProgress(dao.ledger()).paid()==900000L)
+        }
+    }
+
     @Test fun closeReturnsPrincipalOnceAndRestoresOnReversal() = runBlocking {
         open("close").use { db ->
             val dao=db.journal()

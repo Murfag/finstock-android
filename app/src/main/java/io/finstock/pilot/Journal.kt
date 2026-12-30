@@ -187,7 +187,11 @@ abstract class Journal {
         val principal=if(terms.type==LOAN) terms.schedule().first { it.date==period }.principal else amount
         val expected=when(terms.type) {
             LOAN -> terms.schedule().first { it.date==period }.interest
-            CREDIT -> { require(period==terms.end);terms.minimumDue ?: amount }
+            CREDIT -> {
+                val state=terms.cardProgress(book)
+                require(period==state.next && LocalDate.parse(day)>=LocalDate.parse(terms.start))
+                terms.minimumDue?.let {(it-state.paid()).coerceAtLeast(0L)} ?: amount
+            }
             else -> terms.projection(book).first { it.date==period }.expected
         }
         val value=if(terms.type==LOAN) interest else amount

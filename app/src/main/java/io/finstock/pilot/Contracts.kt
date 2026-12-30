@@ -93,3 +93,22 @@ fun Ledger.payment(wallet:String,period:String):Posted? {
     val payment=settlements.find { it.wallet==wallet && it.period==period } ?: return null
     return live.firstOrNull { it.revision.document==payment.document }
 }
+
+// end identifies the statement, not the date when money reached the card.
+// Preserve the original first-payment key and never reuse a voided slot.
+data class CardProgress(val next:String,val rows:List<Posted>) {
+    fun paid(by:String="")=rows.filter {by.isEmpty() || it.revision.day<=by}
+        .fold(0L) {sum,row->Math.addExact(sum,requireNotNull(row.received))}
+    fun left(amount:Long?,by:String):Long?=amount?.let {if(by.isEmpty()) null else (it-paid(by)).coerceAtLeast(0L)}
+}
+
+fun Contract.cardProgress(book:Ledger):CardProgress {
+    require(type==CREDIT)
+    val entries=book.settlements.filter {it.wallet==wallet && (it.period==end || it.period.startsWith(end+"/"))}
+    val ids=entries.map {it.document}.toSet()
+    val keys=entries.map {it.period}.toSet()
+    var next=end
+    var i=2
+    while(next in keys) next=end+"/"+i++
+    return CardProgress(next,book.live.filter {it.revision.document in ids && it.target==wallet})
+}

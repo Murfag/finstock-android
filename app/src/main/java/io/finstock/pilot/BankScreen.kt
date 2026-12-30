@@ -120,8 +120,9 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
             var amount by remember { mutableStateOf(if(payment.amount==0L) "" else display(payment.amount)) }
             var fee by remember { mutableStateOf(display(payment.fee)) }
             var note by remember { mutableStateOf("") }
-            Text(account.name+" · "+dateLabel(payment.period))
+            Text(account.name+" · "+dateLabel(payment.period.substringBefore("/")))
             Text("По плану "+display(payment.amount)+" "+account.currency)
+            if(contract.type==CREDIT) Text("Запишите только новый платёж по этой выписке. Проверьте сумму зачисления без комиссии по данным банка.")
             Field(day,"Дата по выписке") {day=it}
             Field(amount,if(contract.type==LOAN) "Основной долг" else "Фактическая сумма") {amount=it}
             if(contract.type==LOAN || contract.type==CREDIT) Field(fee,"Проценты и комиссия") {fee=it}
@@ -200,9 +201,24 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                             Text("Нужны данные договора")
                         c.minimumDue?.let {Text("Обязательный платёж "+display(it)+" · "+c.due.dateOrEmpty())}
                         c.graceAmount?.let {Text("Для сохранения льготы "+display(it)+" · "+c.graceDate.dateOrEmpty())}
-                        val paid=book.payment(wallet,c.end)
-                        if(paid==null) Button({pay=PayForm(c.end,c.minimumDue ?: 0)}) {Text("Внести платёж")}
-                        else Text("Подтверждено "+display(paid.received!!))
+                        val progress=c.cardProgress(book)
+                        Text("Зачислено по выписке · "+display(progress.paid())+" "+account.currency)
+                        progress.left(c.minimumDue,c.due)?.let {
+                            Text("Разница до обязательной суммы на дату платежа · "+display(it))
+                        }
+                        progress.left(c.graceAmount,c.graceDate)?.let {
+                            Text("Разница до суммы для льготы на её дату · "+display(it))
+                        }
+                        Text("Каждый срок сравнивается отдельно с платежами по выписке по эту дату включительно. Не складывайте разницы. Условия льготы сверьте с банком.")
+                        for(post in progress.rows) {
+                            val source=book.wallets.first {it.id==post.wallet}
+                            Text(dateLabel(post.revision.day)+" · "+source.name+" · "+display(requireNotNull(post.received))+
+                                if(post.fee==0L) "" else " · комиссия и проценты "+display(post.fee))
+                        }
+                        val pending=c.minimumDue?.let {(it-progress.paid()).coerceAtLeast(0L)} ?: 0L
+                        Button({pay=PayForm(progress.next,pending)}) {
+                            Text(if(progress.rows.isEmpty()) "Внести платёж" else "Ещё один платёж по выписке")
+                        }
                     }
                     LOAN -> {
                         Text("К погашению "+display((-balance).coerceAtLeast(0)))
