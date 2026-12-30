@@ -75,5 +75,6 @@ fi
 adb shell dumpsys package "$pkg" | grep -m1 versionName || true
 adb shell cmd locale set-app-locales "$pkg" --locales ru-RU || true
 adb shell cmd locale get-app-locales "$pkg" || true
+if [[ "$SCENARIO" == "settings" ]]; then bash "$lab/windows/build.sh" install; fi
 mkdir -p reference
 python3 "$lab/observe.py"

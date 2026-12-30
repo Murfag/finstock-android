@@ -1,4 +1,5 @@
 """Only synthetic, offline UI on a freshly created CI emulator."""
+import base64
 import json
 import os
 import re
@@ -19,7 +20,18 @@ def shell(*args):
 def snapshot(label):
     time.sleep(.55)
     for _ in range(6):
-        raw = subprocess.check_output(['adb', 'exec-out', 'uiautomator', 'dump', '/dev/tty'], timeout=35).decode()
+        raw = ''
+        if label in {'budget-types','budget-wallet','periods','operation-kinds','budget-monthly',
+                     'monthly','limit','pilot','budget-save','partial-limit','over-limit','budget-detail'}:
+            output = shell('am','instrument','-w','io.finstock.windowprobe/.WindowProbe')
+            hit = re.search(r'tree64=([A-Za-z0-9+/=]+)',output)
+            if hit:
+                raw = base64.b64decode(hit.group(1)).decode()
+            if '<node' not in raw:
+                print('Window probe fallback',label,flush=True)
+                raw = ''
+        if not raw:
+            raw = subprocess.check_output(['adb', 'exec-out', 'uiautomator', 'dump', '/dev/tty'], timeout=35).decode()
         if '</hierarchy>' in raw:
             root = ET.fromstring(raw[raw.index('<hierarchy'):raw.index('</hierarchy>') + 12])
             denial = next((e for e in root.iter('node') if e.get('package') in
@@ -199,7 +211,21 @@ def record(nodes,title,amount,category,empty=False):
     nodes = snapshot('sum')
     if find(nodes,'Категория'):
         nodes = action(nodes,'Категория','select-category')
-        nodes = action(nodes,category,'choose-category')
+        if isinstance(category, int):
+            parent = find(nodes,'Авто')
+            if not parent:
+                raise RuntimeError('No category group')
+            arrow = next(n for n in nodes if n['tap'] and n['point'][0]<200 and
+                         abs(n['point'][1] - parent['point'][1])<35)
+            before = {n['label'] for n in nodes}
+            nodes = tap(arrow,'expand-auto')
+            choices = [n for n in nodes if n['label'] and n['label'] not in before and
+                       n['point'][1] < (find(nodes,'Банк') or {'point':[0,1900]})['point'][1]]
+            if len(choices)<2:
+                raise RuntimeError('Missing two children')
+            nodes = tap(choices[category],'choose-child')
+        else:
+            nodes = action(nodes,category,'choose-category')
     return action(nodes, 'Сохранить', 'save-'+title)
 
 
@@ -601,7 +627,8 @@ def new_item(title):
     return nodes
 
 
-def debt_form(nodes):
+def debt_form(nodes, borrow=False):
+    kind = "Взять в долг" if borrow else "Дать в долг"
     wallet(nodes)
     nodes=new_item('Управление долгами')
     if find(nodes,'Создание долга'):
@@ -617,17 +644,17 @@ def debt_form(nodes):
         direction=next((p for p in nodes if p['id']=='type_arrear'),None)
         if direction:
             nodes=tap(direction,'direction')
-        nodes=action(nodes,'Дать в долг','give')
+        nodes=action(nodes,kind,'borrow' if borrow else 'give')
         submit=next((p for p in nodes if p['id']=='btn_check'),None)
-        if submit and find(nodes,'Pilot.*') and find(nodes,'500') and find(nodes,'Дать в долг'):
+        if submit and find(nodes,'Pilot.*') and find(nodes,'500') and find(nodes,kind):
             nodes=tap(submit,'debt-save')
             nodes=action(nodes,'Demo','debt-details')
     funds=action(restart(),'Кошельки','debt-balance')
-    if not find(funds,r'9\s*500[.,]00 ₽'):
-        raise RuntimeError('Loan did not reduce balance by 500')
+    if not find(funds,r'10\s*500[.,]00 ₽' if borrow else r'9\s*500[.,]00 ₽'):
+        raise RuntimeError('Unexpected balance after loan')
     nodes=action(restart(),'Управление долгами','loan-list')
     nodes=action(nodes,'Demo','loan-after-restart')
-    if not find(nodes,'Вам должны:') or not find(nodes,'500[.,]00 ₽'):
+    if not find(nodes,'Вы должны:?|Я должен:?' if borrow else 'Вам должны:') or not find(nodes,'500[.,]00 ₽'):
         raise RuntimeError('Missing loan after restart')
     nodes=action(nodes,'Погашение долга','repay')
     keyboard()
@@ -653,6 +680,25 @@ def debt_form(nodes):
     nodes=action(nodes,'Demo','remaining-debt')
     balance=action(restart(),'Кошельки','after-repayment-balance')
     action(restart(),'Денежные перемещения','loan-journal')
+    if borrow:
+        if not find(nodes,'300[.,]00 ₽') or not find(balance,r'10\s*300[.,]00 ₽'):
+            raise RuntimeError('Unexpected balance after partial repayment')
+        nodes=action(restart(),'Управление долгами','loan-reopen')
+        nodes=action(nodes,'Demo','borrowed')
+        nodes=action(nodes,'Погашение долга','close-form')
+        keyboard()
+        nodes=snapshot('close-ready')
+        button=next((p for p in nodes if p['id']=='btn_check'),None)
+        if not button or not find(nodes,'300([.,]0+)?') or not find(nodes,'Pilot'):
+            raise RuntimeError('Expected remaining amount in form')
+        tap(button,'close-accepted')
+        action(restart(),'Управление долгами','closed-list')
+        final=action(restart(),'Кошельки','closed-balance')
+        action(restart(),'Денежные перемещения','closed-journal')
+        save_export(open_export(True),'debt')
+        if not find(final,r'10\s*000[.,]00 ₽'):
+            raise RuntimeError('Repayment did not clear the balance')
+        return
     save_export(open_export(True),'debt')
     if not find(nodes,'300[.,]00 ₽') or not find(balance,r'9\s*700[.,]00 ₽'):
         raise RuntimeError('Partial repayment not confirmed')
@@ -671,6 +717,20 @@ def exchange_export(nodes):
         read_files('xls')
 
 
+def category_totals(nodes):
+    wallet(nodes)
+    record(restart(),'Расходы','300',0)
+    record(restart(),'Расходы','700',1)
+    action(restart(),'Кошельки','after-children')
+    nodes=action(restart(),'Отчеты','all-reports')
+    nodes=action(nodes,'Расходы по категориям','parent-total')
+    nodes=action(nodes,'Авто','children-total')
+    nodes=action(nodes,'Авто.*|Бензин|Заправка|Мойка','child-detail')
+    nodes=action(restart(),'Денежные перемещения','both-children')
+    if not find(nodes,r'300[.,]00 ₽') or not find(nodes,r'700[.,]00 ₽'):
+        raise RuntimeError('Missing child transactions')
+
+
 def budget_form(nodes):
     wallet(nodes)
     nodes=new_item('Бюджеты')
@@ -678,22 +738,23 @@ def budget_form(nodes):
     keyboard()
     nodes=snapshot('budget-fields')
     nodes=action(nodes,'Тип бюджета','budget-types')
-    nodes=action(nodes,'.*месяц.*|Ежемесячный','monthly')
+    nodes=action(nodes,'.*месяц.*|Ежемесячный|Месячный','monthly')
     keyboard()
     nodes=snapshot('budget-monthly')
-    if find(nodes,'Кошелек:?|По кошельку|Кошельки:?'):
-        nodes=action(nodes,'Кошелек:?|По кошельку|Кошельки:?','budget-wallet')
-        nodes=action(nodes,'Pilot','pilot')
+    if find(nodes,'Кошел[её]к:?|По кошельку|Кошельки:?|Выберите кошел[её]к'):
+        nodes=action(nodes,'Кошел[её]к:?|По кошельку|Кошельки:?|Выберите кошел[её]к','budget-wallet')
+        nodes=action(nodes,'Pilot.*','pilot')
     fields=[n for n in nodes if n['widget']=='EditText']
-    if len(fields)==2 and find(nodes,'Pilot.*') and find(nodes,'.*умма.*|.*имит.*'):
+    if len(fields)==2 and find(nodes,'Pilot.*'):
         fill(fields[1],'1000')
         nodes=snapshot('limit')
-        if find(nodes,'1000'):
+        if find(nodes,r'1\s*000([.,]0+)?'):
             action(nodes,'Сохранить','budget-save')
             record(restart(),'Расходы','600','Другое')
             action(restart(),'Бюджеты','partial-limit')
             record(restart(),'Расходы','500','Другое')
-            action(restart(),'Бюджеты','over-limit')
+            nodes=action(restart(),'Бюджеты','over-limit')
+            action(nodes,'Бюджет','budget-detail')
     nodes=new_item('Планирование')
     nodes=action(nodes,'Без повторения','periods')
     nodes=new_item('Шаблоны')
@@ -705,7 +766,8 @@ if __name__ == '__main__':
     if not home(initial):
         raise SystemExit('Home screen differs from the baseline. Inspect launch observations.')
     # Choose the current checkpoints on three independent, empty profiles.
-    suites={'forms':exchange_export,'backup':backup,'reports':debt_form,'settings':budget_form,
+    suites={'forms':category_totals,'reports':lambda n: debt_form(n, borrow=True),
+            'settings':budget_form,'exchange_export':exchange_export,'backup':backup,'debt':debt_form,
             'income_series':income_series,'transfer_series':transfer_series,
             'combined':forms,'report_matrix':reports,'expense':expense_cycle,'panels':panels}
     suites[os.environ['SCENARIO']](initial)

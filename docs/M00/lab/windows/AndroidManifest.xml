@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.finstock.windowprobe">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34"/>
+    <application android:allowBackup="false" android:label="FinStock window test" />
+    <instrumentation android:name=".WindowProbe" android:targetPackage="io.finstock.windowprobe" />
+</manifest>
