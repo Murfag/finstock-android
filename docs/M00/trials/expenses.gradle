@@ -1,0 +1,7 @@
+allprojects { project ->
+    project.plugins.withId("com.android.application") {
+        if (project.name == "myExpenses") {
+            project.android.sourceSets.test.kotlin.srcDir(new File(System.getenv("TRIAL_DIR"), "myexpenses"))
+        }
+    }
+}

@@ -1,0 +1,14 @@
+// For the pinned pilot checkout. Provide the Mockito 5.15.2 jar used by that test build.
+allprojects {
+    tasks.withType(Test).configureEach {
+        if (System.getenv('ROBO_DIR')) {
+            systemProperty 'robolectric.dependency.dir', System.getenv('ROBO_DIR')
+        }
+        jvmArgs "-javaagent:${System.getenv('MOCKITO_JAR')}"
+    }
+}
+allprojects { project ->
+    project.plugins.withId("com.android.application") {
+        project.android.sourceSets.test.java.srcDir(new File(System.getenv("TRIAL_DIR"), "mmex"))
+    }
+}

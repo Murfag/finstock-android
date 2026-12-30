@@ -1,0 +1,6 @@
+allprojects { project ->
+    project.plugins.withId("com.android.application") {
+        project.android.sourceSets.test.java.srcDir(new File(System.getenv("TRIAL_DIR"), "inventra"))
+        project.dependencies.add("testImplementation", "junit:junit:4.13.2")
+    }
+}

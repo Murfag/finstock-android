@@ -1,0 +1,189 @@
+androidx.activity:activity:1.9.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.activity:activity-compose:1.9.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.activity:activity-ktx:1.9.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.annotation:annotation:1.8.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.annotation:annotation-experimental:1.4.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.annotation:annotation-jvm:1.8.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.arch.core:core-common:2.2.0
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.arch.core:core-runtime:2.2.0
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.autofill:autofill:1.0.0
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.collection:collection:1.4.4
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.collection:collection-jvm:1.4.4
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.collection:collection-ktx:1.4.4
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.animation:animation:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.animation:animation-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.animation:animation-core:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.animation:animation-core-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.foundation:foundation:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.foundation:foundation-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.foundation:foundation-layout:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.foundation:foundation-layout-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.material:material-icons-core:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.material:material-icons-core-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.material:material-ripple:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.material:material-ripple-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.material3:material3:1.3.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.material3:material3-android:1.3.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.runtime:runtime:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.runtime:runtime-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.runtime:runtime-saveable:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.runtime:runtime-saveable-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.ui:ui:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.ui:ui-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.ui:ui-geometry:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.ui:ui-geometry-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.ui:ui-graphics:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.ui:ui-graphics-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.ui:ui-text:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.ui:ui-text-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.ui:ui-unit:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.ui:ui-unit-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.ui:ui-util:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.compose.ui:ui-util-android:1.7.6
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.concurrent:concurrent-futures:1.1.0
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.core:core:1.13.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.core:core-ktx:1.13.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.customview:customview-poolingcontainer:1.0.0
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.emoji2:emoji2:1.3.0
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.graphics:graphics-path:1.0.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.interpolator:interpolator:1.0.0
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-common:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-common-java8:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-common-jvm:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-livedata-core:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-process:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-runtime:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-runtime-android:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-runtime-compose:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-runtime-compose-android:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-runtime-ktx:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-runtime-ktx-android:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-viewmodel:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-viewmodel-android:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.lifecycle:lifecycle-viewmodel-savedstate:2.8.3
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.profileinstaller:profileinstaller:1.3.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.room:room-common:2.6.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.room:room-ktx:2.6.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.room:room-runtime:2.6.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.savedstate:savedstate:1.2.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.savedstate:savedstate-ktx:1.2.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.sqlite:sqlite:2.4.0
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.sqlite:sqlite-framework:2.4.0
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.startup:startup-runtime:1.1.1
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.tracing:tracing:1.0.0
+ - SPDX identifier 'Apache-2.0' allowed
+androidx.versionedparcelable:versionedparcelable:1.1.1
+ - SPDX identifier 'Apache-2.0' allowed
+com.fasterxml:aalto-xml:1.4.0
+ - SPDX identifier 'Apache-2.0' allowed
+com.github.rzymek:opczip:1.2.0
+ - SPDX identifier 'Apache-2.0' allowed
+com.google.guava:listenablefuture:1.0
+ - SPDX identifier 'Apache-2.0' allowed
+commons-codec:commons-codec:1.19.0
+ - SPDX identifier 'Apache-2.0' allowed
+commons-io:commons-io:2.20.0
+ - SPDX identifier 'Apache-2.0' allowed
+javax.xml.stream:stax-api:1.0-2
+ - ERROR: Unknown license URL 'http://www.gnu.org/licenses/gpl.txt' is NOT allowed
+ - ERROR: Unknown license URL 'http://www.sun.com/cddl/cddl.html' is NOT allowed
+org.apache.commons:commons-compress:1.28.0
+ - SPDX identifier 'Apache-2.0' allowed
+org.apache.commons:commons-lang3:3.18.0
+ - SPDX identifier 'Apache-2.0' allowed
+org.codehaus.woodstox:stax2-api:4.3.0
+ - ERROR: SPDX identifier 'BSD-2-Clause' is NOT allowed
+org.dhatim:fastexcel:0.20.4
+ - SPDX identifier 'Apache-2.0' allowed
+org.dhatim:fastexcel-reader:0.20.4
+ - SPDX identifier 'Apache-2.0' allowed
+org.jetbrains:annotations:23.0.0
+ - SPDX identifier 'Apache-2.0' allowed
+org.jetbrains.kotlin:kotlin-stdlib:2.0.21
+ - SPDX identifier 'Apache-2.0' allowed
+org.jetbrains.kotlin:kotlin-stdlib-common:2.0.21
+ - SPDX identifier 'Apache-2.0' allowed
+org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22
+ - SPDX identifier 'Apache-2.0' allowed
+org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22
+ - SPDX identifier 'Apache-2.0' allowed
+org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3
+ - SPDX identifier 'Apache-2.0' allowed
+org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3
+ - SPDX identifier 'Apache-2.0' allowed
+org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.7.3
+ - SPDX identifier 'Apache-2.0' allowed
