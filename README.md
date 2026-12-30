@@ -1,16 +1,16 @@
 # FinStock для Android
 
-**M15 · Испытания. Только для испытаний с вымышленными данными.** Android 14 и новее. Текущая версия **0.15.72-m15**. [Руководство](docs/M15/Guide.md) · [Установка и ограничения](docs/M15/README.md).
+**M15 · Испытания. Только для испытаний с вымышленными данными.** Android 14 и новее. Текущая версия **0.15.74-m15**. [Руководство](docs/M15/Guide.md) · [Установка и ограничения](docs/M15/README.md).
 
 Выбрана собственная модульная основа на Kotlin, Jetpack Compose и Room. [Обоснование решения](docs/M00/Decision.md) включает сравнение с My Expenses, Money Manager Ex и Inventra. Полный состав продукта остаётся в плане 1.1.
 
 [Пример отчёта Excel](docs/M15/FinStock-example-0.15.48.xlsx) · [Проверка переноса строк PDF](docs/M15/FinStock-layout-0.15.51.pdf) · [Протокол автотестов](docs/M15/Verification.md) · [Сверка перед вводом](docs/M15/Owner-checks.md)
 
-В [контрольной книге](docs/M00/FinStock-M00-progress.xlsx) технически выполнено 79 из 98 задач. Ещё [19 задач в работе](docs/M15/README.md#статус-01572), включая испытания с владельцем. Все 58 требований и 17 сценариев ещё требуют окончательной приёмки.
+В [контрольной книге](docs/M00/FinStock-M00-progress.xlsx) технически выполнено 79 из 98 задач. Ещё [19 задач в работе](docs/M15/README.md#статус-01574), включая испытания с владельцем. Все 58 требований и 17 сценариев ещё требуют окончательной приёмки.
 
-[Тестовый APK 0.15.72 в архиве](https://github.com/Murfag/finstock-android/actions/runs/52775263434/artifacts/18250263709) · [Прогон на Android 14 и 16](https://github.com/Murfag/finstock-android/actions/runs/52775263434). Архив доступен семь дней. До установки проверьте подпись по протоколу M15.
+[Тестовый APK 0.15.74 в архиве](https://github.com/Murfag/finstock-android/actions/runs/52781790675/artifacts/18252538959) · [Прогон на Android 14 и 16](https://github.com/Murfag/finstock-android/actions/runs/52781790675). Архив доступен семь дней. До установки проверьте подпись по протоколу M15.
 
-[Три книги Excel и три PDF](https://github.com/Murfag/finstock-android/actions/runs/52775263434/artifacts/18252792359) для [контрольного примера](docs/M12/README.md#пример-двух-изделий). В архиве используются только тестовые данные. Срок хранения — семь дней.
+[Три книги Excel и три PDF](https://github.com/Murfag/finstock-android/actions/runs/52781790675/artifacts/18255855860) для [контрольного примера](docs/M12/README.md#пример-двух-изделий). В архиве используются только тестовые данные. Срок хранения — семь дней.
 
 [Состав выпуска и решения по инструментам](docs/M15/Components.md) · [Инструкция для подписи](docs/M15/Signing.md)
 
