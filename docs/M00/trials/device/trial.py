@@ -1,0 +1,86 @@
+"""Tests for pinned candidates. Only run inside a fresh, offline GitHub-hosted AVD."""
+import os
+from pathlib import Path
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lab"))
+import observe as ui
+
+project = os.environ["PROJECT"]
+ui.PKG, activity = {
+    "inventra": ("com.inventra.app", "com.inventra.app.MainActivity"),
+    "mmex": ("com.money.manager.ex", "com.money.manager.ex.home.MainActivity"),
+    "myexpenses": ("org.totschnig.myexpenses.debug", "org.totschnig.myexpenses.activity.SplashActivity"),
+}[project]
+
+
+def launch(label):
+    if (os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or
+            ui.shell("getprop", "ro.kernel.qemu") != "1" or
+            ui.shell("settings", "get", "global", "airplane_mode_on") != "1"):
+        raise RuntimeError("Only a clean offline test emulator is allowed")
+    ui.shell("am", "force-stop", ui.PKG)
+    ui.shell("am", "start", "-W", "-n", ui.PKG+"/"+activity)
+    time.sleep(3)
+    return ui.snapshot(label)
+
+
+def select(nodes, title, step):
+    n = ui.find(nodes, title)
+    if not n and any(v["scroll"] for v in nodes):
+        ui.shell("input", "swipe", 550, 1700, 550, 580, 400)
+        nodes = ui.snapshot(step+"-scroll")
+        n = ui.find(nodes, title)
+    if not n:
+        raise RuntimeError("Missing "+step)
+    return ui.tap(n, step)
+
+
+def inventory(nodes):
+    nodes = select(nodes, "Products", "items")
+    nodes = select(nodes, "Add Product", "product-form")
+    field = next(n for n in nodes if n["widget"] == "EditText")
+    ui.fill(field, "Film")
+    nodes = ui.snapshot("name")
+    if not ui.find(nodes, "Film"):
+        raise RuntimeError("Check product name")
+    nodes = select(nodes, "Add Product", "saved")
+    for price in ["180", "210"]:
+        nodes = select(nodes, "Stock In", "receipt-"+price)
+        edits = [n for n in nodes if n["widget"] == "EditText"]
+        if not ui.find(nodes, "Film"):
+            raise RuntimeError("No matching item")
+        # Prefer the edit box closest to each field caption. Product is read only.
+        for caption, value in [(r"Quantity \*", "10"), (r"Cost per Unit \*", price)]:
+            label = ui.find(nodes, caption)
+            if not label:
+                raise RuntimeError("No "+caption)
+            edit = min(edits, key=lambda n: abs(n["point"][1]-label["point"][1]))
+            ui.fill(edit, value)
+        nodes = ui.snapshot("preview-"+price)
+        if not ui.find(nodes, price) or not ui.find(nodes, "10"):
+            raise RuntimeError("Review quantity and cost")
+        nodes = select(nodes, "Confirm Stock In", "posted-"+price)
+    nodes = select(launch("reopen"), "Products", "stock-after-restart")
+    if not (ui.find(nodes, "Film") and ui.find(nodes, r".*195[.,]00.*") and
+            ui.find(nodes, r"20(\.0+)? .*")):
+        raise RuntimeError("No proof of the average cost after restart")
+    select(nodes, "Inventory", "inventory")
+
+
+def finance(nodes):
+    # Stop on anything requiring consent, storage permissions or remote accounts.
+    for i in range(7):
+        button = ui.find(nodes, "Skip|Get started|Start fresh|Start from scratch|Next|Continue|"
+                               "Create new database|New database|Create a new database|Done|Finish|"
+                               "Start with an empty database|Create my first account|Create account")
+        if not button or not button["enabled"]:
+            break
+        nodes = ui.tap(button, "intro-"+str(i))
+    launch("reopen")
+
+
+if __name__ == "__main__":
+    initial = launch("first-launch")
+    (inventory if project == "inventra" else finance)(initial)

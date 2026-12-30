@@ -1,0 +1,38 @@
+name: Offline candidate trials
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/candidates.yml', 'docs/M00/trials/device/**']
+permissions:
+  contents: read
+jobs:
+  device:
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [inventra, mmex, myexpenses]
+    env:
+      PROJECT: ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build pinned upstream project
+        run: bash docs/M00/trials/device/build.sh
+      - name: Exercise local UI without network or accounts
+        run: bash docs/M00/trials/device/test.sh
+      - name: Keep only test observations
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reference-${{ matrix.project }}
+          path: reference/journey.json
+          retention-days: 2
+          if-no-files-found: warn
