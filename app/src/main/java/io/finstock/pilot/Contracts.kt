@@ -91,6 +91,33 @@ fun Contract.projection(book:Ledger):List<ModelPeriod> {
     }
 }
 
+internal class BeforeAgreement(val first:String):IllegalArgumentException()
+
+internal fun Contract.checkPostingDay(day:String) {
+    if(LocalDate.parse(day)<LocalDate.parse(start)) throw BeforeAgreement(start)
+}
+
+// Compare with the scheduled period, not with the last day of a card statement.
+// Minimum and grace deadlines are independent. No assumptions about bank holidays.
+internal fun Contract.timing(period:String,day:String):List<String> {
+    if(day<start) return listOf("Дата раньше начала договора · "+dateLabel(start))
+    if(type==CREDIT) return buildList {
+        if(due.isNotBlank() && day>due) add("После срока обязательного платежа · "+dateLabel(due))
+        if(graceDate.isNotBlank() && day>graceDate) add("После срока для льготы · "+dateLabel(graceDate))
+    }
+    if(period==day || period=="CLOSE") return emptyList()
+    val delta=LocalDate.parse(day).toEpochDay()-LocalDate.parse(period).toEpochDay()
+    val basis=if(type==LOAN) "даты по графику" else "конца периода"
+    val days=kotlin.math.abs(delta)
+    val unit=when {
+        days%100 in 11L..14L -> "дней"
+        days%10==1L -> "день"
+        days%10 in 2L..4L -> "дня"
+        else -> "дней"
+    }
+    return listOf((if(delta>0) "Позже " else "Раньше ")+basis+" на "+days+" "+unit)
+}
+
 fun Ledger.payment(wallet:String,period:String):Posted? {
     val payment=settlements.find { it.wallet==wallet && it.period==period } ?: return null
     return live.firstOrNull { it.revision.document==payment.document }

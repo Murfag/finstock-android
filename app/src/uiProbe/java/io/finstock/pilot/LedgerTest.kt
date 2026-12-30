@@ -461,6 +461,52 @@ class LedgerTest {
         }
     }
 
+    @Test fun statementTimingUsesTheLinkedAgreementAndRealPostingDay()=runBlocking {
+        open("timing").use {db->
+            val dao=db.journal()
+            val old="2024-01-01"
+            dao.setup(Profile(),Wallet("a","Карта","RUB",-50000,old),Wallet("b","Деньги","RUB",100000,old))
+            val jan=Contract("a",1,CREDIT,"b","2024-01-10","2024-01-31",minimumDue=50000,
+                due="2024-02-05",graceAmount=50000,graceDate="2024-02-15")
+            dao.saveContract(jan)
+            check(jan.timing(jan.end,jan.due).isEmpty())
+            check(jan.timing(jan.end,jan.graceDate).size==1)
+            check(jan.timing(jan.end,"2024-02-16").size==2)
+            dao.settle("a",1,jan.end,"2024-02-06",50000,0,"")
+            check(jan.cardProgress(dao.ledger()).left(50000,jan.due)==50000L)
+            val feb=jan.copy(version=2,start="2024-02-01",end="2024-02-29",due="2024-03-05",graceDate="2024-03-15")
+            dao.saveContract(feb)
+            val snapshot=dao.ledger()
+            val edit=requireNotNull(snapshot.payment("a",jan.end)).edit()
+            check(runCatching {dao.commit(edit.copy(day="2024-01-09"))}.exceptionOrNull() is BeforeAgreement)
+            check(dao.ledger()==snapshot)
+            check(dao.commit(edit.copy(day="2024-01-30")))
+            val corrected=dao.ledger()
+            check(corrected.balances==snapshot.balances && corrected.live.size==1)
+            check(jan.cardProgress(corrected).left(50000,jan.due)==0L && feb.cardProgress(corrected).paid()==0L)
+            dao.addWallet(Wallet("d","Вклад","RUB",3650000,old))
+            val deposit=Contract("d",1,DEPOSIT,"b","2024-02-28","2024-02-29",
+                terms="28.02.2024 29.02.2024 10",calendar=365,capitalise=true)
+            dao.saveContract(deposit)
+            val before=dao.ledger()
+            check(runCatching {dao.settle("d",1,deposit.end,"2024-02-27",2000,0,"")}.exceptionOrNull() is BeforeAgreement)
+            check(dao.ledger()==before)
+            check(deposit.timing(deposit.end,"2024-03-01")==listOf("Позже конца периода на 1 день"))
+            dao.settle("d",1,deposit.end,"2024-03-01",2000,0,"")
+            val paid=dao.ledger()
+            check(deposit.depositView(paid,deposit.end).confirmed==0L)
+            check(deposit.projection(paid).single().paidDay=="2024-03-01")
+            check(paid.balances["d"]==3652000L)
+            val loan=Contract("l",1,LOAN,"b","2024-02-01","2024-03-31",terms="01.03.2024 200 5")
+            dao.addWallet(Wallet("l","Кредит","RUB",-20000,old))
+            dao.saveContract(loan)
+            check(runCatching {dao.settle("l",1,"2024-03-01","2024-01-31",20000,500,"")}.exceptionOrNull() is BeforeAgreement)
+            check(loan.timing("2024-03-01","2024-02-28")==listOf("Раньше даты по графику на 2 дня"))
+            dao.settle("l",1,"2024-03-01","2024-02-28",20000,500,"")
+            check(dao.ledger().balances["l"]==0L)
+        }
+    }
+
     @Test fun closeReturnsPrincipalOnceAndRestoresOnReversal() = runBlocking {
         open("close").use { db ->
             val dao=db.journal()

@@ -124,11 +124,14 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
             Text("По плану "+display(payment.amount)+" "+account.currency)
             if(contract.type==CREDIT) Text("Запишите только новый платёж по этой выписке. Проверьте сумму зачисления без комиссии по данным банка.")
             Field(day,"Дата по выписке") {day=it}
+            val posting=runCatching {parseDate(day)}.getOrNull()
+            if(posting!=null) for(hint in contract.timing(payment.period,posting))
+                Text(hint,color=if(posting<contract.start) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             Field(amount,if(contract.type==LOAN) "Основной долг" else "Фактическая сумма") {amount=it}
             if(contract.type==LOAN || contract.type==CREDIT) Field(fee,"Проценты и комиссия") {fee=it}
             Field(note,"Пояснение при расхождении") {note=it}
             Button({run {dao.settle(wallet,contract.version,payment.period,parseDate(day),minor(amount),fee.optionalMoney() ?: 0L,note)}},
-                enabled=!busy) {Text("Подтвердить по выписке")}
+                enabled=!busy && posting!=null && posting>=contract.start) {Text("Подтвердить по выписке")}
         } else if(edit && other.isNotEmpty()) {
             ContractEditor(account,other,contract) {row-> run {dao.saveContract(row)} }
         } else if(versions) {
@@ -176,6 +179,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                                 Text(dateLabel(p.date)+" · план "+display(p.expected))
                                 if(p.actual!=null) {
                                     Text("Факт "+display(p.actual)+" · "+dateLabel(p.paidDay!!))
+                                    for(hint in c.timing(p.date,requireNotNull(p.paidDay))) Text(hint)
                                     if(p.recalculated!=p.expected) {
                                         Text("По текущим условиям и движениям · "+display(p.recalculated)+" "+account.currency)
                                         Text("План при сверке отличался. Проверьте выписку. Фактическое зачисление сохранено.")
@@ -221,6 +225,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                             val source=book.wallets.first {it.id==post.wallet}
                             Text(dateLabel(post.revision.day)+" · "+source.name+" · "+display(requireNotNull(post.received))+
                                 if(post.fee==0L) "" else " · комиссия и проценты "+display(post.fee))
+                            for(hint in c.timing(c.end,post.revision.day)) Text(hint)
                         }
                         val pending=c.minimumDue?.let {(it-progress.paid()).coerceAtLeast(0L)} ?: 0L
                         Button({pay=PayForm(progress.next,pending)}) {
@@ -235,7 +240,10 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                             Text(dateLabel(p.date)+" · долг "+display(p.principal)+" · проценты "+display(p.interest))
                             val paid=book.payment(wallet,p.date)
                             if(paid==null) TextButton({pay=PayForm(p.date,p.principal,p.interest)}) {Text("Погасить")}
-                            else Text("Внесено "+display(paid.received!!)+" и "+display(paid.fee))
+                            else {
+                                Text(dateLabel(paid.revision.day)+" · внесено "+display(paid.received!!)+" и "+display(paid.fee))
+                                for(hint in c.timing(p.date,paid.revision.day)) Text(hint)
+                            }
                         }
                     }
                 }

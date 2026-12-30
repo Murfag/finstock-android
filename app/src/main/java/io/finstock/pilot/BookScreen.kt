@@ -81,6 +81,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
                 } else dao.discard(draft.action)
                 done()
             } catch (e: CancellationException) { throw e }
+            catch (e: BeforeAgreement) { error="Дата раньше начала договора · "+dateLabel(e.first) }
             catch (_: IllegalArgumentException) { error="Заполните поля. Проверьте сумму, категорию и дату открытия счёта." }
             catch (_: IllegalStateException) { error="Операция изменилась или связана с другим документом. Проверьте историю." }
             catch (e: Exception) { error=e.storageMessage("Запись не сохранена. Проверьте свободное место.") }

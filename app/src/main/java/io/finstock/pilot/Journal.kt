@@ -192,13 +192,14 @@ abstract class Journal {
         val book=ledger()
         val terms=book.contracts.first { it.wallet==wallet }
         check(terms.version==version && book.payment(wallet,period)==null)
+        terms.checkPostingDay(day)
         val credit=terms.type==CREDIT || terms.type==LOAN
         val principal=if(terms.type==LOAN) terms.schedule().first { it.date==period }.principal else amount
         val expected=when(terms.type) {
             LOAN -> terms.schedule().first { it.date==period }.interest
             CREDIT -> {
                 val state=terms.cardProgress(book)
-                require(period==state.next && LocalDate.parse(day)>=LocalDate.parse(terms.start))
+                require(period==state.next)
                 terms.minimumDue?.let {(it-state.paid()).coerceAtLeast(0L)} ?: amount
             }
             else -> terms.projection(book).first { it.date==period }.expected
@@ -436,7 +437,9 @@ abstract class Journal {
             require(!cancel)
             addDocument(Document(row.document))
         } else {
-            if(!cancel && settlements().any { it.document==row.document }) {
+            if(!cancel) settlements().firstOrNull {it.document==row.document}?.let {payment->
+                // A new statement may have arrived since this payment was recorded.
+                contracts().first {it.wallet==payment.wallet && it.version==payment.version}.checkPostingDay(row.day)
                 check(prior.wallet==proposed.wallet && prior.target==proposed.target && prior.revision.kind==row.kind)
                 check((prior.amount==debit && prior.fee==fee) || row.note.isNotBlank())
             }
