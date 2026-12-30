@@ -14,9 +14,9 @@ fun DepositPanel(c:Contract,book:Ledger,account:Wallet,target:Wallet,busy:Boolea
     val today=now.coerceIn(c.start,c.end)
     var asOf by remember(c) {mutableStateOf(dateLabel(today))}
     Field(asOf,"Прогноз на дату") {asOf=it}
-    val forecast by produceState<Pair<String,DepositView?>?>(null,c,book,asOf) {
+    val forecast by rememberLoad<Pair<String,DepositView?>>(c,book,asOf) {
         val requested=asOf
-        value=requested to withContext(Dispatchers.Default) {
+        requested to withContext(Dispatchers.Default) {
             runCatching {c.depositView(book,parseDate(requested))}.getOrNull()
         }
     }

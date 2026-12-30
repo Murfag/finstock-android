@@ -197,8 +197,8 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         Field(from,"Отчёт с") {from=it}
         Field(to,"По") {to=it}
         Choice("Оценка",method,methods,{it}) {method=it}
-        val clients by produceState<Map<String,String>?>(null,db,visible,trial) {
-            if(visible) value=db.tradeDao().parties().filter {it.customer}.associate {it.id to it.name}
+        val clients by rememberLoad<Map<String,String>>(db,visible,trial) {
+            if(visible) db.tradeDao().parties().filter {it.customer}.associate {it.id to it.name} else emptyMap()
         }
         val names=clients.orEmpty()
         if(names.isNotEmpty()) Choice("Клиент для отчёта",client,listOf("")+names.keys,

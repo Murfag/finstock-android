@@ -271,6 +271,13 @@ class TransferDbTest {
         check(runCatching {read("<data>".toByteArray()+byteArrayOf(-1)+"</data>".toByteArray())}.isFailure)
     }
 
+    @Test fun exchangePreservesEmptyStringsAndLiteralMarkers() {
+        val fields=listOf(null, "", "∅", "∅∅", "∅1", "⌀", " ", "∅∅∅", "0", "=1+2", null)
+        val table=TableData("Sample",fields.indices.map {"x"+it},listOf(fields))
+        val data=Snapshot(listOf(table),"2026-03-01")
+        check(Exchange.read(Exchange.write(data))==data)
+    }
+
     @Test fun independentEditors() {
         fun fixture(name:String):Snapshot {
             val file=java.io.File("src/test/resources/editor/"+name+".xlsx")
@@ -286,13 +293,15 @@ class TransferDbTest {
         val source=java.io.File(base+".source.xlsx")
         if(!source.exists()) return
         val expected=Exchange.read(source.readBytes())
-        for(format in listOf("openpyxl","shared")) {
+        val formats = mutableListOf("openpyxl","shared")
+        if(java.io.File(base+".calc.xlsx").exists()) formats.add("calc")
+        for(format in formats) {
             val actual=Exchange.read(java.io.File(base+"."+format+".xlsx").readBytes())
             check(actual==expected) {actual.sheets.zip(expected.sheets).filter {it.first!=it.second}.map {it.first.name}.toString()}
         }
     }
 
-    @Test fun migrateEncryptedVersions12To15()=runBlocking {
+    @Test fun migrateEncryptedVersions12To16()=runBlocking {
         fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         val snapshot=fresh().withDatabase { db->
             val j=db.journal()
@@ -301,11 +310,11 @@ class TransferDbTest {
             db.tradeDao().saveParty(Party("client","Проверка",note="Длинная запись ".repeat(120)))
             db.exportAll()
         }
-        for(version in listOf(12,13,14,15)) {
+        for(version in listOf(12,13,14,15,16)) {
         val prior=snapshot.sheets.filterNot {
             (version<15 && it.name in listOf("TaxScope","TaxBinding")) ||
                 (version<=13 && it.name=="SupplierShare") || (version==12 && it.name=="SourceRow")
-        }.map {t->if(t.name=="TradeLink") t.copy(columns=t.columns.dropLast(1),rows=t.rows.map {it.dropLast(1)}) else t}
+        }.map {t->if(version<16 && t.name=="TradeLink") t.copy(columns=t.columns.dropLast(1),rows=t.rows.map {it.dropLast(1)}) else t}
         val workbook=Exchange.write(snapshot.copy(sheets=prior))
         val old=java.io.ByteArrayOutputStream()
         java.util.zip.ZipOutputStream(old).use {zip->
@@ -313,8 +322,9 @@ class TransferDbTest {
                 while(true) {
                     val entry=source.nextEntry ?: break
                     zip.putNextEntry(java.util.zip.ZipEntry(entry.name))
-                    if(entry.name=="xl/worksheets/sheet1.xml")
-                        zip.write(source.readBytes().decodeToString().replace("FinStock-16.1","FinStock-$version.1").toByteArray())
+                    if(entry.name.startsWith("xl/worksheets/"))
+                        zip.write(source.readBytes().decodeToString().replace("FinStock-16.2","FinStock-$version.1")
+                            .replace(">∅</t>","></t>").toByteArray())
                     else source.copyTo(zip)
                     zip.closeEntry()
                 }

@@ -28,9 +28,8 @@ internal fun chartTotals(groups:List<Pair<String,List<Figure>>>,order:String):Li
 @Composable
 internal fun GroupChart(label:String,groups:List<Pair<String,List<Figure>>>,order:String,select:(List<Figure>)->Unit) {
     key(label,order) {
-        val result by produceState<List<GroupTotal>?>(null,groups) {
-            value=null
-            value=withContext(Dispatchers.Default) {chartTotals(groups,order)}
+        val result by rememberLoad<List<GroupTotal>>(groups,order) {
+            withContext(Dispatchers.Default) {chartTotals(groups,order)}
         }
         val items=result
         if(items==null) LinearProgressIndicator() else ChartRows(items,select)
@@ -63,7 +62,7 @@ private fun ChartRows(items:List<GroupTotal>,select:(List<Figure>)->Unit) {
 }
 
 @Composable
-internal fun ChartOrder():String {
+internal fun chartOrder():String {
     var order by rememberSaveable {mutableStateOf("Как в отчёте")}
     Choice("Сортировка",order,listOf("Как в отчёте","По сумме","По названию"),{it}) {order=it}
     return order

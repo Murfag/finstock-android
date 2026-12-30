@@ -271,7 +271,7 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
 
 @Composable
 private fun StageEditor(dao:WorkshopDao,s:Stock,d:ShopData,c:Completion,submit:(StageReview)->Unit) {
-    val inputs by produceState<List<Usage>?>(null,c) {value=dao.used(c.id)}
+    val inputs by rememberLoad<List<Usage>>(dao,c) {dao.used(c.id)}
     val used=inputs ?: return
     val outputs=d.outputs.filter {it.action==c.id}
     val items=remember(s) {s.items.associateBy {it.id}}

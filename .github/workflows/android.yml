@@ -97,6 +97,7 @@ jobs:
       - name: Check release build without publishing or signing
         if: success() || failure()
         run: |
-          ./gradlew --no-daemon :app:assembleRelease
+          ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
+          PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH" python3 docs/M15/check_manifest.py app/build/outputs/apk/release/app-release-unsigned.apk
           python3 tools/check_release.py --revision "$GITHUB_SHA"
 

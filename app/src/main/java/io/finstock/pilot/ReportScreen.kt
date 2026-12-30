@@ -216,9 +216,8 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     Text("Остатки на "+last,style=MaterialTheme.typography.titleMedium)
                     Text("Суммы в валюте счёта и их учётная стоимость. Остатки включают начальные суммы и долги по картам.")
                     if(client.isNotBlank()) Text("Здесь показаны все кошельки. Выбор клиента действует на сделки и доходность.")
-                    val periods by produceState<List<WalletPeriod>?>(null,a,range) {
-                        value=null
-                        value=withContext(Dispatchers.Default) {a.book.walletPeriods(range)}
+                    val periods by rememberLoad<List<WalletPeriod>>(a,range) {
+                        withContext(Dispatchers.Default) {a.book.walletPeriods(range)}
                     }
                     val accounts=periods
                     if(accounts==null) {LinearProgressIndicator();return@Sheet}
@@ -237,11 +236,11 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     }
                     HorizontalDivider()
                     Choice("Группировка",group,listOf("Категория","Кошелёк","Месяц","День","Метка"),{it}) {group=it}
-                    val order=ChartOrder()
+                    val order=chartOrder()
                     if(group=="Метка") Text("Одна операция может входить в несколько меток. Общий итог учитывает её один раз.")
                     key(range,group) {
-                        val grouped by produceState<CashGroups?>(null,wallets) {
-                            value=withContext(Dispatchers.Default) {groupCash(wallets,group)}
+                        val grouped by rememberLoad<CashGroups>(wallets,group) {
+                            withContext(Dispatchers.Default) {groupCash(wallets,group)}
                         }
                         val sections=listOf("Расходы","Поступления","Свои переводы · отправлено","Свои переводы · получено")
                         val result=grouped
@@ -257,7 +256,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 "Склад"-> {
                     metric("Стоимость на "+last,r.inventory)
                     Text("Откройте позицию для просмотра партий и движений на конец периода.")
-                    val order=ChartOrder()
+                    val order=chartOrder()
                     val stocks=remember(r) {r.inventory.map {it.title to listOf(it)}}
                     GroupChart("Склад",stocks,order) {lines->details=r.inventory;doc=lines.single()}
                 }
@@ -283,12 +282,11 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 "Клиенты"-> {
                     Choice("Сгруппировать по",clientsBy,listOf("Клиент","Город","Канал"),{it}) {clientsBy=it}
                     Text("Отгрузки и услуги учитываются на дату исполнения без возмещения доставки. Оплаты включают авансы.")
-                    val groups by produceState<List<ClientFigures>?>(null,r,clientsBy) {
-                        value=null
-                        value=withContext(Dispatchers.Default) {a.clientsFor(range,client,clientsBy,r.revenue)}
+                    val groups by rememberLoad<List<ClientFigures>>(a,range,client,r,clientsBy) {
+                        withContext(Dispatchers.Default) {a.clientsFor(range,client,clientsBy,r.revenue)}
                     }
                     if(groups==null) LinearProgressIndicator()
-                    val order=ChartOrder()
+                    val order=chartOrder()
                     Text("Передано за период",style=MaterialTheme.typography.titleMedium)
                     val delivered=remember(groups) {groups.orEmpty().filter {it.delivered.isNotEmpty()}.map {it.name to it.delivered}}
                     if(groups!=null) GroupChart("Передано · "+clientsBy,delivered,order,::selectRows)
@@ -312,10 +310,9 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 "Доходность"-> {
                     Choice("Сравнить",compareBy,listOf("Деятельность","Товар или услуга","Заказ"),{it}) {compareBy=it}
                     Text("По дате признания прибыли, до общих расходов. В расчёт за час входят только сделки с указанным временем.")
-                    val sort=ChartOrder()
-                    val groups by produceState<List<WorkResult>?>(null,r,compareBy,sort) {
-                        value=null
-                        value=withContext(Dispatchers.Default) {
+                    val sort=chartOrder()
+                    val groups by rememberLoad<List<WorkResult>>(a,r,compareBy,sort) {
+                        withContext(Dispatchers.Default) {
                             val all=a.compareWork(r,compareBy)
                             if(sort=="По сумме") all.sortedByDescending {it.earned.sumKnown()} else all
                         }
@@ -355,9 +352,8 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 "Долги"-> {
                     if(a.book.wallets.any {it.isLoanSettlement}) {
                         Text("Займы из FinancePM на "+last,style=MaterialTheme.typography.titleMedium)
-                        val loans by produceState<List<WalletPeriod>?>(null,a,last) {
-                            value=null
-                            value=withContext(Dispatchers.Default) {a.book.walletPeriods(last..last).loanAccounts()}
+                        val loans by rememberLoad<List<WalletPeriod>>(a,last) {
+                            withContext(Dispatchers.Default) {a.book.walletPeriods(last..last).loanAccounts()}
                         }
                         val cut=loans
                         if(cut==null) LinearProgressIndicator()
@@ -378,7 +374,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         "За отправку клиентам" to a.carrierDues,
                         "Авансы поставщикам" to a.supplierAdvances
                     )}
-                    GroupChart("Долги",balances,ChartOrder(),::selectRows)
+                    GroupChart("Долги",balances,chartOrder(),::selectRows)
                 }
             }
         }

@@ -63,6 +63,26 @@ def review(tree):
         raise ValueError("Component or required permission changed")
 
 
+def review_rules(tree):
+    domains = {"root", "file", "database", "sharedpref", "external",
+               "device_root", "device_file", "device_database", "device_sharedpref"}
+    seen = {}
+    group = None
+    elements = re.findall(r"^\s*E: (\S+)", tree, re.M)
+    if elements != ["data-extraction-rules", "cloud-backup"] + ["exclude"] * 9 + ["device-transfer"] + ["exclude"] * 9:
+        raise ValueError("Unexpected extraction structure")
+    for line in tree.splitlines():
+        element = re.match(r"^  E: (\S+)", line)
+        if element:
+            group = element[1]
+            seen[group] = set()
+        attr = re.match(r'^      A: domain="([^"]+)"', line)
+        if attr:
+            seen[group].add(attr[1])
+    if seen != {"cloud-backup": domains, "device-transfer": domains} or len(re.findall(r'^      A: path="\."', tree, re.M)) != 18:
+        raise ValueError("Review extraction exclusions")
+
+
 def check(path):
     def dump(*args):
         return subprocess.check_output(["aapt", "dump", *args], text=True, encoding="utf-8", timeout=60)
@@ -70,6 +90,22 @@ def check(path):
         raise ValueError("Unexpected package")
     tree = dump("xmltree", path, "AndroidManifest.xml")
     review(tree)
+    app = next(attrs for name, attrs in sections(tree) if name == "application")
+    ref = app.get("dataExtractionRules", "").removeprefix("@")
+    resources = dump("--values", "resources", path)
+    names = re.findall(r' resource ' + re.escape(ref + " " + APP + ":xml/private_data:") +
+                       r'[^\n]*\n\s+\(string(?:8|16)\) "(res/[^"]+\.xml)"', resources)
+    if len(names) != 1:
+        raise ValueError("Missing or ambiguous extraction policy")
+    rules = dump("xmltree", path, names[0])
+    review_rules(rules)
+    for altered in (rules.replace('domain="database"', 'domain="file"', 1),
+                    rules.replace('path="."', 'path="weekly"', 1), rules.replace("E: exclude", "E: include", 1)):
+        try:
+            review_rules(altered)
+        except ValueError:
+            continue
+        raise AssertionError("Extraction negative control was not detected")
     # Negative controls modify in-memory text only. Never edit or install the APK.
     mutations = [
         tree.replace("android.permission.DUMP", "other.permission"),
@@ -86,7 +122,7 @@ def check(path):
         except ValueError:
             continue
         raise AssertionError("Manifest negative control was not detected")
-    print(f"{len(POLICY)} components, {len(USES)} permissions, {len(mutations)} negative controls verified")
+    print(f"{len(POLICY)} components, {len(USES)} permissions, 18 exclusions, {len(mutations)+3} negative controls verified")
 
 
 if __name__ == "__main__":

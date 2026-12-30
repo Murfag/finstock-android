@@ -140,7 +140,7 @@ class MailPlan(val app:PilotApplication) {
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
     }
     fun label(file:File)=mailLabel(prefs.getString(name(file.nameWithoutExtension),null),prefs.getString("config",null))
-    private fun saveStatus(value:String) {prefs.edit().putString(STATUS,value).commit()}
+    private fun saveStatus(value:String) {prefs.edit().putString(STATUS,value).apply()}
     private fun name(week:String)="copy_"+week
     private fun requestSend() {
         val job=JobInfo.Builder(DISPATCH,ComponentName(app,BackupJob::class.java))
@@ -160,8 +160,8 @@ class MailPlan(val app:PilotApplication) {
     fun disable() {
         jobs.cancel(WEEKLY)
         jobs.cancel(DISPATCH)
-        prefs.edit().remove(SECRET).remove(ACCOUNT).remove(RECIPIENT).remove("config")
-            .putBoolean(ENABLED,false).putString(STATUS,"Расписание выключено").commit()
+        check(prefs.edit().remove(SECRET).remove(ACCOUNT).remove(RECIPIENT).remove("config")
+            .putBoolean(ENABLED,false).putString(STATUS,"Расписание выключено").commit())
     }
     fun files()=dir.listFiles().orEmpty().filter {it.extension=="fsb"}.sortedByDescending {it.name}
     suspend fun create() {

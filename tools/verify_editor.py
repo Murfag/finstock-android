@@ -51,7 +51,7 @@ def rewrite(path):
     book = openpyxl.load_workbook(path)
     base = path.with_suffix("")
     try:
-        if len(book.sheetnames) != 52 or book["Описание"]["A1"].value != "FinStock-16.1":
+        if len(book.sheetnames) != 52 or book["Описание"]["A1"].value not in {"FinStock-16.1", "FinStock-16.2"}:
             raise ValueError("Wrong fixture or schema")
         with xlsxwriter.Workbook(str(base) + ".shared.xlsx") as out:
             for sheet in book:

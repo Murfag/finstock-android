@@ -55,5 +55,5 @@ R02	k01ThroughK08	Сделки 4 000 ₽, аренда 800 ₽, обязател
 R03	extendedJournalExceedsPreviousExchangeLimit	Журнал 12 600 операций и обмен книгой	Чтение и запись большого журнала без потерь
 D01	optInLoansRequireCompleteLinksAndNeverEnterIncome	Синтетический JSON с двумя займами	После возврата на карте 9 700 ₽, к получению 300 ₽
 D02	separateNotesMessagesLengthsSettingsAndUncertainStockBeforeApplying	Неоднозначная запись из блокнота	Справка и спорные строки не зачислены на склад автоматически
-D03	migrateEncryptedVersions12To15	Предыдущие схемы и актуальная книга	Старая копия читается и переносится в действующую схему
+D03	migrateEncryptedVersions12To16	Предыдущие схемы и актуальная книга	Старая копия читается и переносится в действующую схему
 D04	formerQueueIsNeverDisplayedAsActive	Смена локальной очереди резервных копий	Старая очередь не отображается действующей

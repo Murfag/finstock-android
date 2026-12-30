@@ -26,7 +26,17 @@ object Exchange {
     private const val MAIN="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     private const val REL="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     private const val PACK="http://schemas.openxmlformats.org/package/2006/relationships"
-    private const val FORMAT="FinStock-16.1"
+    private const val FORMAT="FinStock-16.2"
+
+    // Some editors drop inline strings of length zero on save. An absent
+    // cell means SQL NULL, so reserve a visible marker in exchange rows.
+    // Escape literal markers too. Report labels and headers stay unchanged.
+    private fun encodeText(text:String):String =
+        if(text.all {it=='∅'}) "∅"+text else text
+
+    private fun decodeText(text:String?):String? =
+        if(!text.isNullOrEmpty() && text.all {it=='∅'}) text.drop(1) else text
+
     private fun column(i:Int):String=if(i<26) ('A'+i).toString() else column(i/26-1)+column(i%26)
     private fun safe(s:String):String {
         require(s.length<=32767 && s.none {it<' ' && it !in "\r\n\t"})
@@ -87,7 +97,7 @@ object Exchange {
                             if(value==null) append("""<c r="$ref"/>""")
                             else if(report && i>0 && n>1 && t.columns[j]=="Сумма, ₽" && value.matches(Regex("-?[0-9]{1,12}[.][0-9]{2}")))
                                 append("""<c r="$ref" s="3" t="n"><v>$value</v></c>""")
-                            else append("""<c r="$ref"$textStyle t="inlineStr"><is><t xml:space="preserve">${safe(value)}</t></is></c>""")
+                            else append("""<c r="$ref"$textStyle t="inlineStr"><is><t xml:space="preserve">${safe(if(!report && i>0 && n>1) encodeText(value) else value)}</t></is></c>""")
                         }
                         append("</row>")
                         if(length>=32768) flushChunk()
@@ -285,7 +295,8 @@ object Exchange {
         val previous=info.firstOrNull()?.firstOrNull()=="FinStock-13.1"
         val fourteen=info.firstOrNull()?.firstOrNull()=="FinStock-14.1"
         val fifteen=info.firstOrNull()?.firstOrNull()=="FinStock-15.1"
-        if(!legacy && !previous && !fourteen && !fifteen && info.firstOrNull()?.firstOrNull()!=FORMAT) throw ImportIssue("Нужна полная книга FinStock "+FORMAT)
+        val encoded=info.firstOrNull()?.firstOrNull()==FORMAT
+        if(!legacy && !previous && !fourteen && !fifteen && !encoded && info.firstOrNull()?.firstOrNull()!="FinStock-16.1") throw ImportIssue("Нужна полная книга FinStock "+FORMAT)
         validateWorkbook(files,listOf("Описание")+info.drop(1).map {requireNotNull(it[1])})
         val day=LocalDate.parse(info.first()[1]).toString()
         var left=MAX_CELLS+4096
@@ -303,7 +314,9 @@ object Exchange {
                 val entries=rows(sheetParser(zip),name,left,strings)
                 if(entries.isEmpty() || entries.size-1!=line[2]?.toIntOrNull()) throw ImportIssue(name+" · неверное число строк")
                 left-=entries.sumOf {it.size}
-                loaded[path]=TableData(name,entries.first().map {requireNotNull(it)},entries.drop(1))
+                val body=entries.drop(1)
+                loaded[path]=TableData(name,entries.first().map {requireNotNull(it)},
+                    if(encoded) body.map {row->row.map(::decodeText)} else body)
             }
         }
         val tables=index.keys.map {key->
