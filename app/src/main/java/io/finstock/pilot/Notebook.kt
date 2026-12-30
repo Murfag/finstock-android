@@ -29,6 +29,49 @@ const val ARCHIVE="История выпуска"
 const val REVIEW="На сверку"
 const val GUIDE="Справочно"
 
+private val made=Regex("""(\d+)\s*шт\.?\s*($NUM)\s*см""",RegexOption.IGNORE_CASE)
+private val mass=Regex("""($NUM)\s*кг""",RegexOption.IGNORE_CASE)
+private val scrap=Regex("""(?iu)остаток|ост\.""")
+private val reference=Regex("""(?iu)отрез|припой|скорость|намотка|м/кг|°""")
+private val separators=Regex("""[+;(),.\s]""")
+
+private fun outputHistory(line:Int,source:String,t:String,day:String,product:String):NoteRow {
+    val body=dimensions.replaceFirst(t,"").trim()
+    if(body.isBlank()) return NoteRow(line,source,GUIDE,day,product,issue="Параметры выпуска")
+    val parts=made.findAll(body).toList()
+    val masses=mass.findAll(body).toList()
+    val tail=scrap.containsMatchIn(body)
+    val leftover=separators.replace(scrap.replace(mass.replace(made.replace(body,""),""),""),"")
+    val why=when {
+        day.isBlank()->"Нужна дата выпуска"
+        product.isBlank()->"Нет подтверждённых размеров материала"
+        tail->"Сверьте расход и остаток отдельно"
+        masses.size!=1->"Уточните массу каждого рулона и его выход"
+        parts.isEmpty()->"Не указан фактический выпуск"
+        leftover.isNotEmpty()->"Проверьте знак, единицы и дополнительные данные"
+        else->null
+    }
+    fun review(message:String)=NoteRow(line,source,REVIEW,day,product,issue=message+" · без движений")
+    if(why!=null) return review(why)
+    return runCatching {
+        val kg=number(masses.single().groupValues[1],4)
+        require(kg.signum()>0 && masses.single().range.first<parts.first().range.first)
+        var qty=0L
+        var span=java.math.BigDecimal.ZERO
+        val sizes=parts.map {part->
+            val count=part.groupValues[1].toInt()
+            val cm=number(part.groupValues[2])
+            require(count>0 && cm.signum()>0)
+            qty+=count
+            span+=cm*count.toBigDecimal()
+            "$count шт × "+cm.label()+" см"
+        }
+        val text=listOf(product,kg.label()+" кг",sizes.joinToString(" + "),"Всего $qty шт",
+            span.movePointLeft(2).label()+" м без припусков","Без движений").joinToString(" · ")
+        NoteRow(line,source,ARCHIVE,day,product,issue=text)
+    }.getOrElse {review("Некорректная масса, длина или количество")}
+}
+
 fun notebook(raw:String,year:Int?):List<NoteRow> {
     require(raw.length<=500000 && year?.let {it in 1900..2200}!=false)
     val result=mutableListOf<NoteRow>()
@@ -52,12 +95,16 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
             continue
         }
         if(history) {
-            if(spec!=null) product=spec.value
-            val odd=day.isBlank() || t.contains("остат",true) || t.contains("ост.",true) || t.contains(Regex("""[-−]\s*\d+\s*шт"""))
-            result.add(NoteRow(pos,source,if(odd) REVIEW else ARCHIVE,day,product,issue=if(odd) "Дата, расход или остаток требуют сверки" else "Без движений"))
+            if(reference.containsMatchIn(t) || (heading.containsMatchIn(t) && t.none(Char::isDigit))) {
+                product=""
+                result.add(NoteRow(pos,source,GUIDE,issue="Справочная запись"))
+            } else {
+                if(spec!=null) product=spec.value
+                result.add(outputHistory(pos,source,t,day,product))
+            }
             continue
         }
-        if(t.contains("м/кг",true) || t.contains("отрез",true) || t.matches(Regex("""\d+\s*мк(?:м)?:?"""))) guide=true
+        if(spec==null && t.contains("м/кг",true) || t.contains("отрез",true) || t.matches(Regex("""\d+\s*мк(?:м)?:?"""))) guide=true
         if(guide || t.startsWith("✅")) {result.add(NoteRow(pos,source,GUIDE));continue}
         if(spec==null) {
             val label=heading.containsMatchIn(t) && t.none(Char::isDigit)
@@ -67,13 +114,15 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         }
         val name=t.take(spec.range.first).trim().ifBlank {group}
         val price=asking.find(t,spec.range.last+1)
-        if(price==null) {result.add(NoteRow(pos,source,REVIEW,issue="Нет цены или состава"));continue}
-        val rest=t.substring(price.range.last+1).trim().trimStart(' ','-')
+        if(price==null || t.substring(spec.range.last+1,price.range.first).trim(' ','-').isNotEmpty()) {result.add(NoteRow(pos,source,REVIEW,issue="Нет цены или состава"));continue}
+        val rest=t.substring(price.range.last+1).trim().removePrefix("- ").trim()
         val found=reel.findAll(rest).toList()
         val remains=reel.replace(rest,"").trim(' ','.',';',':','*',',')
-        val ok=number(spec.groupValues[1]).signum()>0 && number(spec.groupValues[2]).signum()>0 && found.isNotEmpty() && remains.isEmpty() && !Regex("""\d\s+\d""").containsMatchIn(rest) &&
+        val ok=runCatching {number(price.groupValues[1],2).signum()>0 && number(spec.groupValues[1]).signum()>0 && number(spec.groupValues[2]).signum()>0 && found.isNotEmpty() && remains.isEmpty() &&
+            found.zipWithNext().all { (a,b)->rest.substring(a.range.last+1,b.range.first).any {it in ";:"} || a.value.trim().endsWith(")") || a.value.trim().endsWith("кг",true) && b.value.contains("кг",true) } && !Regex("""\d\s+\d""").containsMatchIn(rest) &&
             (name.contains("ПНД",true) || name.contains("ПВД",true)) && rest.contains("кг",true) &&
             found.all {r->runCatching {number(r.groupValues[1],4).signum()>0 && (r.groupValues[2].isBlank() || number(r.groupValues[2]).signum()>0)}.getOrDefault(false)}
+        }.getOrDefault(false)
         val values=if(ok) found.map {RollInput(it.groupValues[1],it.groupValues[2])} else emptyList()
         result.add(NoteRow(pos,source,if(ok) PRESENT else REVIEW,product=name,width=spec.groupValues[1],gauge=spec.groupValues[2],
             price=price.groupValues[1],rolls=values,issue=if(ok) "" else "Уточните материал, веса и длины"))

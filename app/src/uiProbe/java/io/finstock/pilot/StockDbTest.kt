@@ -57,4 +57,28 @@ class StockDbTest {
             check(stock.snapshot(products).active().none { it.item.id==roll })
         } finally {db.close()}
     }
+
+    @Test fun keepTheSourceAndDiscrepancyOnTheIndividualRoll()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val cat=db.catalogDao()
+            cat.seed()
+            cat.createVariant(Variant("v","film",1,"Рукав","295","кг"),mapOf("material" to "ПНД","width" to "18","gauge" to "20"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Склад"))
+            val length=rollLength("10,8",null,false,"1400","101","","","",false)
+            suspend fun add(line:Intake)=dao.receive("a","v","s","2026-03-01","Первая",START_STOCK,listOf(line))
+            val input=Intake("10,8",measurement=length,parameters="101 м/кг")
+            check(runCatching {add(input)}.isFailure && dao.items().isEmpty())
+            val verified=input.copy(note="Метраж по замеру")
+            val id=add(verified).single()
+            check(runCatching {add(verified.copy(measurement=length.copy(method="Другая методика")))}.isFailure)
+            val actual=dao.items().single()
+            check(actual.id==id && actual.measured=="1400" && actual.estimated=="1090,8")
+            check(actual.method==length.method && actual.parameters=="101 м/кг" && actual.note==verified.note)
+            check((number(actual.measured)-number(actual.estimated)).label()=="309,2")
+            val original=db.exportAll()
+            val copied=Exchange.read(Exchange.write(original))
+            check(copied.table("StockItem")==original.table("StockItem"))
+        }
+    }
 }

@@ -128,7 +128,7 @@ abstract class StockDao {
                 val old=item(m.item)
                 m.day==day && m.reason==reason && m.reference==reference && old.variant==variantId &&
                     old.place==place && old.batch==batch && old.original==line.value && old.cost==line.cost &&
-                    old.parameters==line.parameters && old.note==line.note &&
+                    old.parameters==line.parameters && old.note==line.note && old.method==line.measurement?.method.orEmpty() &&
                     old.measured==line.measurement?.measured?.label().orEmpty() &&
                     old.estimated==line.measurement?.estimate?.label().orEmpty()
             })
