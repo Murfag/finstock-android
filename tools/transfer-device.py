@@ -183,14 +183,8 @@ def main():
         # test teardown, without clearing the database or authentication state.
         print("PASS API 36: K01-K08 restored from API 34, Excel equality and on-disk verification")
         adb("shell", "am", "force-stop", package)
-        adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
-        adb("shell", "wm", "dismiss-keyguard")
+        print("PASS API 36: Android queue, simulated retry and unchanged money and inventory")
         ui.start()
-        time.sleep(2)
-        focus = adb("shell", "dumpsys", "window")
-        if any("mCurrentFocus" in line and "nexuslauncher" in line for line in focus.splitlines()):
-            print("System launcher retained focus, repeating launch")
-            ui.start()
         ui.credentials(True)
         ui.text("9544,50 ₽")
         ui.text("Наличные   10,00 USD")

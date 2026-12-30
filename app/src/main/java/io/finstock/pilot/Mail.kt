@@ -80,6 +80,51 @@ internal fun mailLabel(slot:String?,config:String?):String=when {
     else -> "Нет подтверждения. Сохраните файл отдельно."
 }
 
+// Keep access tokens inside one short-lived connection. The queue only
+// persists the file, the schedule generation and its delivery outcome.
+internal interface MailSession {
+    suspend fun post(body:ByteArray,beforeWrite:()->Unit):Pair<Int,String?>
+    fun invalidate()
+}
+
+private fun gmail(app:PilotApplication,sender:String):MailSession? {
+    val auth=AccountManager.get(app)
+    val token=try {
+        auth.getAuthToken(Account(sender,"com.google"),SEND_SCOPE,null,false,null,null)
+            .result.getString(AccountManager.KEY_AUTHTOKEN)
+    } catch(e:java.io.IOException) {throw e}
+      catch(_:android.accounts.AccountsException) {null}
+      catch(_:SecurityException) {null}
+    if(token.isNullOrBlank()) return null
+    return object:MailSession {
+        override fun invalidate() {auth.invalidateAuthToken("com.google",token)}
+        override suspend fun post(body:ByteArray,beforeWrite:()->Unit):Pair<Int,String?> {
+            val http=URL("https://gmail.googleapis.com/gmail/v1/users/me/messages/send").openConnection() as HttpsURLConnection
+            try {
+                http.connectTimeout=15000
+                http.readTimeout=45000
+                http.instanceFollowRedirects=false
+                http.requestMethod="POST"
+                http.setRequestProperty("Authorization","Bearer "+token)
+                http.setRequestProperty("Content-Type","application/json")
+                http.doOutput=true
+                http.setFixedLengthStreamingMode(body.size)
+                http.connect()
+                currentCoroutineContext().ensureActive()
+                beforeWrite()
+                http.outputStream.use {it.write(body)}
+                val status=http.responseCode
+                val id=if(status in 200..299) try {
+                    JSONObject(http.inputStream.use {it.bounded(65536)}.decodeToString()).opt("id") as? String
+                } catch(_:org.json.JSONException) {null}
+                  catch(_:ImportIssue) {null}
+                else null
+                return status to id
+            } finally {http.disconnect()}
+        }
+    }
+}
+
 class MailPlan(val app:PilotApplication) {
     private val prefs=app.getSharedPreferences("schedule",Context.MODE_PRIVATE)
     private val jobs=app.getSystemService(JobScheduler::class.java)
@@ -144,65 +189,64 @@ class MailPlan(val app:PilotApplication) {
             if(recipient.isNotBlank() && files().any {prefs.getString(name(it.nameWithoutExtension),"")=="queue:"+config}) requestSend()
         } finally {mutex.unlock()}
     }
-    suspend fun deliver():Boolean {
+    suspend fun deliver():Boolean=deliverUsing {gmail(app,it)}
+
+    internal suspend fun deliverUsing(connect:(String)->MailSession?):Boolean {
         mutex.lock()
         try {
             val config=prefs.getString("config",null) ?: return false
-            if(!active || recipient.isBlank()) return false
+            fun current()=active && config==prefs.getString("config",null)
             val address=recipient
-            val auth=AccountManager.get(app)
-            val account=Account(sender,"com.google")
-            val token=runCatching {auth.getAuthToken(account,SEND_SCOPE,null,false,null,null).result.getString(AccountManager.KEY_AUTHTOKEN)}.getOrNull()
-            if(!active || config!=prefs.getString("config",null)) return false
-            if(token.isNullOrBlank()) {saveStatus("Нет доступа Gmail. Проверьте подключение аккаунта.");return false}
-            for(file in files()) {
+            val account=sender
+            if(!current() || address.isBlank()) return false
+            val pending=files().filter {prefs.getString(name(it.nameWithoutExtension),"")=="queue:"+config}
+            if(pending.isEmpty()) return false
+            val session=try {connect(account)} catch(_:java.io.IOException) {
+                if(!current()) return false
+                saveStatus("Нет соединения. Ожидается повтор.")
+                return true
+            }
+            if(!current()) return false
+            if(session==null) {saveStatus("Нет доступа Gmail. Проверьте подключение аккаунта.");return false}
+            for(file in pending) {
                 val week=file.nameWithoutExtension
                 val slot=name(week)
-                if(prefs.getString(slot,"")!="queue:"+config) continue
+                if(!current()) return false
                 require(file.length() in 1L..MAX_FILE.toLong())
                 val bytes=file.readBytes()
                 FullBackup.open(bytes,unwrap(requireNotNull(prefs.getString(SECRET,null))))
                 val body=emailPayload(address,week,bytes)
-                if(!active || config!=prefs.getString("config",null)) return false
-                val http=URL("https://gmail.googleapis.com/gmail/v1/users/me/messages/send").openConnection() as HttpsURLConnection
+                if(!current()) return false
+                val job=currentCoroutineContext()
                 try {
-                    http.connectTimeout=15000
-                    http.readTimeout=45000
-                    http.instanceFollowRedirects=false
-                    http.requestMethod="POST"
-                    http.setRequestProperty("Authorization","Bearer "+token)
-                    http.setRequestProperty("Content-Type","application/json")
-                    http.doOutput=true
-                    http.setFixedLengthStreamingMode(body.size)
-                    http.connect()
-                    if(!active || config!=prefs.getString("config",null)) return false
-                    check(prefs.edit().putString(slot,"uncertain").putString(STATUS,"Результат не подтверждён. Перед повтором проверьте почту.").commit())
-                    currentCoroutineContext().ensureActive()
-                    if(!active || config!=prefs.getString("config",null)) return false
-                    http.outputStream.use {it.write(body)}
-                    val status=http.responseCode
-                    val id=if(status in 200..299) try {
-                        JSONObject(http.inputStream.use {it.bounded(65536)}.decodeToString()).opt("id") as? String
-                    } catch(_:org.json.JSONException) {null} else null
+                    val (status,id)=session.post(body) {
+                        job.ensureActive()
+                        if(!current()) throw ScheduleChanged()
+                        check(prefs.edit().putString(slot,"uncertain").putString(STATUS,"Результат не подтверждён. Перед повтором проверьте почту.").commit())
+                        job.ensureActive()
+                        if(!current()) throw ScheduleChanged()
+                    }
                     val result=mailOutcome(status,id,config)
-                    val current=active && config==prefs.getString("config",null)
                     val edit=prefs.edit().putString(slot,result)
-                    if(current) {
+                    if(current()) {
                         if(result.startsWith("sent:")) edit.putString("accepted","Gmail принял "+LocalDateTime.now().withNano(0))
                         edit.putString(STATUS,if(status==429) "Ограничение Gmail, повтор позднее" else mailLabel(result,config))
                     }
                     check(edit.commit())
-                    if(status==401) runCatching {auth.invalidateAuthToken("com.google",token)}
-                    if(!current || !result.startsWith("sent:")) return current && result=="queue:"+config
-                } catch(_:java.io.IOException) {
-                    if(!active || config!=prefs.getString("config",null) || prefs.getString(slot,"")=="uncertain") return false
+                    if(status==401) runCatching {session.invalidate()}
+                    if(!current() || !result.startsWith("sent:")) return current() && result=="queue:"+config
+                } catch(_:ScheduleChanged) {return false}
+                  catch(_:java.io.IOException) {
+                    if(!current() || prefs.getString(slot,"")=="uncertain") return false
                     saveStatus("Нет соединения. Ожидается повтор.")
                     return true
-                } finally {http.disconnect()}
+                }
             }
             return false
         } finally {mutex.unlock()}
     }
+    private class ScheduleChanged:Exception()
+
 }
 class BackupJob:JobService() {
     private val pending=mutableMapOf<Int,Job>()

@@ -201,6 +201,8 @@ class TransferInstrumentation : Instrumentation() {
                     check(!dao.restoreEmpty(fresh))
                     check(runCatching { dao.restoreEmpty(fresh.drop(1)) }.isFailure)
                     check(dao.snapshot() == example)
+                    offlineQueue(ctx.applicationContext as PilotApplication)
+                    check(dao.snapshot()==example)
                     check(file.delete() && keyFile.delete())
                     db.close()
                     val reopened = Room.databaseBuilder(ctx, PilotDb::class.java, "pilot.db").build()
@@ -216,4 +218,69 @@ class TransferInstrumentation : Instrumentation() {
         success.exceptionOrNull()?.let { android.util.Log.e("FinStockTest", "Synthetic transfer failed", it) }
         finish(if (success.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
     }
+}
+
+// Disposable offline emulator. Use the Android queue and keystore, but never
+// request a Google token or use the network for this synthetic profile.
+private suspend fun offlineQueue(app:PilotApplication) {
+    check(app.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork==null)
+    val db=app.db
+    val plan=MailPlan(app)
+    val code=JournalBackup.recoveryCode()
+    val destination="copy@example.invalid"
+    val sender="user@example.invalid"
+    check(!plan.active && plan.files().isEmpty())
+    val initial=db.exportAll()
+    plan.enable(code,destination,sender)
+    try {
+        plan.create()
+        val file=plan.files().single()
+        val prior=file.readBytes()
+        check(plan.label(file)=="В очереди на отправку")
+        check(FullBackup.open(prior,code).sheets==initial.sheets)
+        val scheduled=app.getSystemService(android.app.job.JobScheduler::class.java).allPendingJobs
+        check(scheduled.any {it.service.className==BackupJob::class.java.name && it.requiredNetwork!=null})
+        val journal=db.journal()
+        val expense=Draft(kind=0,wallet="card",amount="5",label="В пути",day="2026-12-30")
+        check(journal.commit(expense))
+        val catalog=db.catalogDao()
+        catalog.seed()
+        val products=catalog.catalog()
+        val film=products.latest.first {it.id=="film"}
+        val values=products.template(film).resolve(mapOf("material" to "ПВД","width" to "15","gauge" to "80"),products.units)
+        catalog.createVariant(Variant("queue-film","film",film.version,"Плёнка","295","кг"),values)
+        val stock=db.stockDao()
+        stock.savePlace(Place("queue-store","Тестовый склад"))
+        stock.receive("queue-qty","queue-film","queue-store",expense.day,"",START_STOCK,listOf(Intake("5,73")))
+        val after=db.exportAll()
+        check(after.sheets!=initial.sheets)
+        check(plan.deliverUsing {throw java.io.IOException()})
+        check(plan.label(file)=="В очереди на отправку")
+        var requests=0
+        val remote=object:MailSession {
+            override fun invalidate() {error("Unexpected authentication failure")}
+            override suspend fun post(body:ByteArray,beforeWrite:()->Unit):Pair<Int,String?> {
+                beforeWrite()
+                val raw=org.json.JSONObject(body.decodeToString()).getString("raw")
+                val mime=java.util.Base64.getUrlDecoder().decode(raw).decodeToString()
+                check(mime.startsWith("To: "+destination+"\r\n") && !mime.contains(code))
+                val bytes=java.util.Base64.getMimeDecoder().decode(mime.substringAfter("\r\n\r\n"))
+                check(bytes.contentEquals(prior))
+                return when(++requests) {
+                    1->429 to null
+                    2->200 to "receipt"
+                    else->error("Duplicate delivery")
+                }
+            }
+        }
+        check(plan.deliverUsing {check(it==sender);remote})
+        check(plan.label(file)=="В очереди на отправку")
+        val restart=MailPlan(app)
+        check(!restart.deliverUsing {check(it==sender);remote})
+        check(!restart.deliverUsing {error("Already accepted")})
+        check(requests==2 && restart.label(file).startsWith("Принято сервером"))
+        check(db.exportAll().sheets==after.sheets)
+        check(stock.snapshot(catalog.catalog()).active().single().quantity.label()=="5,73")
+        check(journal.commit(journal.history(expense.document).first().edit(),cancel=true))
+    } finally {plan.disable()}
 }
