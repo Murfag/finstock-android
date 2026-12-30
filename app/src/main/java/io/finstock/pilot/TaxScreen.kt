@@ -148,6 +148,13 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                     Text(dateLabel(h.start)+" — "+dateLabel(h.end)+" · срок "+dateLabel(h.due))
                     Text("Начислено "+display(h.total)+" ₽ · оплачено "+display(s.paid(h.id))+" ₽")
                     if(s.stale(h)) Text("Исходные операции изменились. Проверьте сумму перед подтверждением.")
+                    val totals=s.summary(h)
+                    Text("Выбранные операции · ₽",style=MaterialTheme.typography.titleMedium)
+                    Text("Включено доходов "+display(totals.income)+" · расходов "+display(totals.expenses))
+                    Text("Исключено по основаниям "+display(totals.excluded))
+                    if(totals.unresolved.isNotEmpty()) Text("Итоги неполные. Изменены или отменены операции · "+totals.unresolved.size)
+                    if(totals.overlaps.isNotEmpty()) Text("Включены и в другие обязательства · "+totals.overlaps.size+". Сверьте распределение.")
+                    Text("Сводка показывает введённые суммы. Начисление задаётся вручную по документу.")
                     Button({page="pay"}) {Text("Оплатить или привязать расход")}
                     OutlinedButton({page="edit"}) {Text("Уточнить начисление")}
                     for(p in s.payments.filter {it.bill==h.id}) Text(dateLabel(s.cash.getValue(p.document).revision.day)+" · "+display(p.amount)+" ₽")
@@ -155,19 +162,31 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                         HorizontalDivider()
                         Text("Версия "+x.version+" · "+dateLabel(x.changed)+" · "+x.rule)
                         Text(x.source+" · "+display(x.amount)+" ₽ · итог "+display(x.total)+" ₽ · "+x.reason)
-                        for(r in s.sources(x)) Text((if(r.included) "Включено " else "Исключено ")+display(r.amount)+" ₽ · "+r.reason+" · "+r.document.take(6))
+                        for(r in s.sources(x)) {
+                            val original=s.cash[r.document]
+                            val label=if(original==null || original.revision.version!=r.revision) "Версия изменена или отменена"
+                                else dateLabel(original.revision.day)+" · "+original.revision.label
+                            Text(label+" · версия "+r.revision)
+                            Text((if(r.included) "Включено " else "Исключено ")+display(r.amount)+" ₽ · "+r.reason+" · "+r.document.take(6))
+                            if(h.version==x.version && r.document in totals.overlaps) Text("Есть и в другом обязательстве")
+                        }
                     }
                 }
                 else-> {
                     Text("Налоги и взносы",style=MaterialTheme.typography.headlineSmall)
                     Button({page="edit"}) {Text("Добавить обязательство")}
-                    for(x in s.latest) {
-                        val due=s.due(x)
-                        TextButton({selected=x.id;page="detail"}) {
-                            Text(dateLabel(x.due)+" · "+(if(x.business) "ИП" else "Личное")+" · "+x.name+" · "+
-                                (if(due<0) "переплата " else "долг ")+display(kotlin.math.abs(due))+" ₽")
+                    Text("Календарь по введённым срокам",style=MaterialTheme.typography.titleMedium)
+                    for((period,bills) in s.deadlines(java.time.LocalDate.now().toString())) {
+                        HorizontalDivider()
+                        Text(period,style=MaterialTheme.typography.titleMedium)
+                        for(x in bills) {
+                            val due=s.due(x)
+                            TextButton({selected=x.id;page="detail"}) {
+                                Text(dateLabel(x.due)+" · "+(if(x.business) "ИП" else "Личное")+" · "+x.name+" · "+
+                                    (if(due<0) "переплата " else "долг ")+display(kotlin.math.abs(due))+" ₽")
+                            }
+                            if(s.stale(x) || !x.confirmed) Text("Требуется сверка")
                         }
-                        if(s.stale(x) || !x.confirmed) Text("Требуется сверка")
                     }
                 }
             }

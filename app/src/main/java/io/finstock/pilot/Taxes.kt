@@ -81,3 +81,51 @@ class TaxBook(private val db:PilotDb) {
         db.taxDao().bind(parts.map {(id,amount)->TaxPayment(doc,id,amount)})
     }
 }
+
+// A reconciliation of manually selected transactions, not a statutory formula.
+data class BasisSummary(val income:Long,val expenses:Long,val excluded:Long,val unresolved:Set<String>,val overlaps:Set<String>)
+
+fun Taxes.summary(h:TaxBill):BasisSummary {
+    val unresolved=mutableSetOf<String>()
+    val overlaps=mutableSetOf<String>()
+    val otherBills=latest.filter {it.id!=h.id && it.business==h.business}.associate {it.id to it.version}
+    val elsewhere=basis.filter {it.included && otherBills[it.bill]==it.version}.map {it.document}.toSet()
+    var income=0L
+    var expense=0L
+    var excluded=0L
+    for(item in sources(h)) {
+        val row=cash[item.document]
+        if(row==null || row.revision.version!=item.revision) {
+            unresolved+=item.document
+            continue
+        }
+        if(!item.included) {
+            excluded=Math.addExact(excluded,item.amount)
+            continue
+        }
+        if(item.document in elsewhere) overlaps+=item.document
+        if(row.revision.kind==1) income=Math.addExact(income,item.amount)
+        else expense=Math.addExact(expense,item.amount)
+    }
+    return BasisSummary(income,expense,excluded,unresolved,overlaps)
+}
+
+fun Taxes.deadlines(today:String):List<Pair<String,List<TaxBill>>> {
+    LocalDate.parse(today)
+    return latest.groupBy {bill->
+        val left=due(bill)
+        when {
+            left<0->"Переплата"
+            left==0L->"Оплачено"
+            bill.due<today->"Срок прошёл"
+            bill.due==today->"Сегодня"
+            else->bill.due.take(7)
+        }
+    }.toList().sortedBy { (label,rows)->when(label) {
+        "Срок прошёл"->"0"
+        "Сегодня"->"1"
+        "Оплачено"->"3"
+        "Переплата"->"4"
+        else->"2"+rows.first().due
+    }}
+}

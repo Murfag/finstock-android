@@ -39,4 +39,35 @@ class TaxDbTest {
             check(db.taxes().due(second)==-50000L)
         } finally {db.close()}
     }
+
+    @Test fun personalWalletDualUseAndChangedSourceRequireReview()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val day="2026-03-01"
+            val j=db.journal()
+            j.setup(Profile(),Wallet("card","Личная","RUB",1000000,day,false))
+            val cost=Draft(kind=0,wallet="card",day=day,business=true,amount="900",label="Доставка")
+            val cash=Draft(kind=1,wallet="card",day=day,business=true,amount="1200",label="Зачисление")
+            j.commit(cost)
+            j.commit(cash)
+            val h=TaxBill("a",1,true,regimes[0],"Пример",day,day,"2026-03-15","Товары",1000,source="По документу")
+            val expense=TaxBasis("a",1,cost.document,1,90000,false,"Вне расчёта")
+            val income=TaxBasis("a",1,cash.document,1,120000,true,"По выписке")
+            val t=TaxBook(db)
+            t.record(h,listOf(expense,income))
+            val next=h.copy(id="b",regime=regimes[1],due="2026-04-04")
+            t.record(next,listOf(income.copy(bill="b")))
+            val state=db.taxes()
+            val summary=state.summary(h)
+            check(summary.expenses==0L && summary.excluded==90000L && summary.income==120000L)
+            check(summary.overlaps==setOf(cash.document) && summary.unresolved.isEmpty())
+            check(state.deadlines("2026-03-15").map {it.first}==listOf("Сегодня","2026-04"))
+            check(state.deadlines("2026-03-16").first().first=="Срок прошёл")
+            check(db.analytics().report(day,day,methods.first()).common.single().value==90000L)
+            val old=j.ledger().live.single {it.revision.document==cash.document}
+            j.commit(old.edit().copy(amount="1500"))
+            val revised=db.taxes()
+            check(revised.stale(h) && revised.summary(h).unresolved==setOf(cash.document))
+            check(revised.summary(h).income==0L && revised.sources(h).contains(income))
+        }
+    }
 }

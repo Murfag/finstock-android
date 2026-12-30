@@ -79,7 +79,12 @@ def main():
         raise RuntimeError("Requires a disposable API 34 CI emulator")
     if PACKAGE in adb("shell", "pm", "list", "packages", PACKAGE):
         raise RuntimeError("Refusing to use a pre-existing profile")
-    adb("install", "-t", "app/build/outputs/apk/debug/app-debug.apk")
+    latest = "app/build/outputs/apk/debug/app-debug.apk"
+    upgrade = os.getenv("FINSTOCK_UPGRADE") == "1"
+    if upgrade and os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("Only a disposable hosted runner can exercise package replacement")
+    apk = os.path.join(os.environ["RUNNER_TEMP"], "finstock-room12.apk") if upgrade else latest
+    adb("install", "-t", apk)
     try:
         start()
         credentials(True)
@@ -94,6 +99,12 @@ def main():
         text("-125,50 ₽")
         text("Test")
         adb("shell", "am", "force-stop", PACKAGE)
+        if upgrade:
+            if "versionCode=18 " not in adb("shell", "dumpsys", "package", PACKAGE):
+                raise RuntimeError("Missing version 18 before replacement")
+            status = adb("install", "-r", "-t", latest, timeout=90)
+            if "Success" not in status or "versionCode=18 " in adb("shell", "dumpsys", "package", PACKAGE):
+                raise RuntimeError("Expected an upgrade without resetting application storage")
         start()
         text("Введите PIN")
         if any("9874" in item["text"] or item["text"] == "Test" for item in screen()):
@@ -106,7 +117,10 @@ def main():
         tap(text("Удалить"))
         text("10000,00 ₽")
         text("Пока записей нет.")
-        print("PASS API 34: expense -> force-stop -> re-open -> remove")
+        if upgrade:
+            print("PASS API 34: update from 0.13.1 (Room 12), same PIN, expense, balance, reversal")
+        else:
+            print("PASS API 34: expense -> force-stop -> re-open -> remove")
     except Exception:
         print("UI test failed. Screen details withheld.")
         raise
