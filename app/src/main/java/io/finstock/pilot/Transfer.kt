@@ -270,6 +270,8 @@ private suspend fun PilotDb.verifyState() {
             checkImport(voided==0 || (voided==1 && version>1L && cancelled.put(doc,version)==null),
                 at+" · voided · неверная отмена")
             val day=c.getString(10)
+            checkImport(day.length==10 && runCatching {LocalDate.parse(day).toString()==day}.getOrDefault(false),
+                at+" · day · неверная календарная дата")
             val from=wallets[c.getString(4)]
             checkImport(from!=null && day>=from.since,at+" · day · проверьте дату открытия счёта списания или поступления")
             val kind=c.getInt(1)
@@ -296,7 +298,9 @@ private suspend fun PilotDb.verifyState() {
         if(r.target!=null) require(r.wallet!=r.target && requireNotNull(r.received)>0)
     }
     val category=Directory(book.categories)
-    book.categories.forEach {category.branch(it.id)}
+    for(item in book.categories) checkImport(
+        runCatching {category.validate(item)}.isSuccess,
+        "Category · проверьте название, вид и родительскую категорию · "+item.id.take(16))
     verifyImportedStock(s,sql)
     verifyImportedPurchases(s,sql)
     checkProduction(s)
@@ -318,10 +322,7 @@ private suspend fun PilotDb.verifyState() {
     try {s.checkTradeLinks(tax.payments.map {it.document}.toSet())} catch (_:Exception) {
         throw ImportIssue("TradeLink · проверьте документ, счёт, назначение и сумму платежей")
     }
-    for((doc,parts) in tax.payments.groupBy {it.document}) {
-        require(parts.all {p->p.amount>0 && tax.latest.any {it.id==p.bill}})
-        require(parts.fold(0L) {a,p->Math.addExact(a,p.amount)} == -tax.cash.getValue(doc).amount)
-    }
+    verifyBankAndTax(tax)
 }
 
 private class Rollback(val preview:TransferPreview):RuntimeException()

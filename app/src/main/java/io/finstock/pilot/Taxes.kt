@@ -36,24 +36,32 @@ abstract class TaxDao {
     @Insert abstract suspend fun bind(rows:List<TaxPayment>)
 }
 suspend fun PilotDb.taxes()=withTransaction {Taxes(taxDao().bills(),taxDao().basis(),taxDao().payments(),journal().ledger())}
+internal fun validateTaxBill(row:TaxBill,previous:TaxBill?) {
+    require(row.version==(previous?.version ?: 0)+1 && row.name.isNotBlank() && row.regime in regimes)
+    require(row.rule=="Ручной ввод" && row.amount>=0 && row.total>=0)
+    require(row.regime==regimes.last() || row.business==(row.regime!=regimes[3]))
+    require(row.source.isNotBlank() && (previous==null || previous.business==row.business))
+    if(row.adjustment!=null || previous!=null) require(row.reason.isNotBlank())
+    require(LocalDate.parse(row.start)<=LocalDate.parse(row.end))
+    LocalDate.parse(row.due)
+    LocalDate.parse(row.changed)
+}
+
+internal fun validateTaxBasis(row:TaxBill,item:TaxBasis,tx:Posted,book:Ledger) {
+    require(!tx.revision.voided && tx.revision.document==item.document)
+    require(item.bill==row.id && row.version==item.version && item.reason.isNotBlank())
+    require(tx.revision.version==item.revision && tx.revision.kind!=2 && tx.revision.day in row.start..row.end)
+    require(item.amount in 0..kotlin.math.abs(tx.amount) && (!item.included || item.amount>0))
+    require(book.wallets.any {it.id==tx.wallet && it.currency=="RUB"})
+}
+
 class TaxBook(private val db:PilotDb) {
     suspend fun record(row:TaxBill,items:List<TaxBasis>)=db.withTransaction {
         val state=db.taxes()
         val previous=state.latest.find {it.id==row.id}
-        require(row.version==(previous?.version ?: 0)+1 && row.name.isNotBlank() && row.regime in regimes)
-        require(row.rule=="Ручной ввод" && row.amount>=0 && row.total>=0)
-        require(row.regime==regimes.last() || row.business==(row.regime!=regimes[3]))
-        require(row.source.isNotBlank() && (previous==null || previous.business==row.business))
-        if(row.adjustment!=null || previous!=null) require(row.reason.isNotBlank())
-        require(LocalDate.parse(row.start)<=LocalDate.parse(row.end))
-        LocalDate.parse(row.due)
-        LocalDate.parse(row.changed)
+        validateTaxBill(row,previous)
         for(item in items) {
-            require(item.bill==row.id && row.version==item.version && item.reason.isNotBlank())
-            val tx=state.cash.getValue(item.document)
-            require(tx.revision.version==item.revision && tx.revision.kind!=2 && tx.revision.day in row.start..row.end)
-            require(item.amount in 0..kotlin.math.abs(tx.amount) && (!item.included || item.amount>0))
-            require(state.book.wallets.any {it.id==tx.wallet && it.currency=="RUB"})
+            validateTaxBasis(row,item,state.cash.getValue(item.document),state.book)
         }
         db.taxDao().add(row)
         db.taxDao().evidence(items)

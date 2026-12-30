@@ -118,6 +118,54 @@ class TransferDbTest {
             check(runCatching {target.replace(twice)}.isFailure)
         } finally {db.close();target.close()}
     }
+    @Test fun bankAndTaxHistoryReferencesSurviveCorrectionsButRejectForgedLinks()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val j=db.journal()
+            val first="2026-01-30"
+            val day="2026-01-31"
+            j.setup(Profile(),Wallet("card","Карта","RUB",100000L,first),Wallet("s","Вклад","RUB",3650000L,first))
+            j.saveContract(Contract("s",1,DEPOSIT,"card",first,day,"30.01.2026 31.01.2026 10",calendar=365))
+            j.settle("s",1,day,day,2000,0,"")
+            val original=j.ledger().payment("s",day)!!
+            val taxes=TaxBook(db)
+            val h=TaxBill("tax",1,false,regimes[3],"Выписка",first,day,day,"",100L,source="Пример")
+            val item=TaxBasis(h.id,1,original.revision.document,1,2000L,true,"Выписка")
+            taxes.record(h,listOf(item))
+            taxes.record(h.copy(version=2,reason="Исправление",adjustment=110),listOf(item.copy(version=2)))
+            taxes.pay(SettlementInput("Налог",day,110,"card"),mapOf("tax" to 110L))
+            check(j.commit(original.edit().copy(amount="19",note="Уточнение")))
+            check(db.taxes().stale(h))
+            j.closeDeposit("s",1,day)
+            j.saveCategory(Category("a",0,"Дом"))
+            j.saveCategory(Category("b",0,"Свет","a"))
+            val snapshot=db.exportAll()
+            check(db.inspect(snapshot).same)
+            suspend fun reject(name:String,column:String,value:String,number:Int=0) {
+                val damaged=snapshot.copy(sheets=snapshot.sheets.map {t ->
+                    if(t.name!=name) t else t.copy(rows=t.rows.mapIndexed {n,row->
+                        if(n!=number) row else row.toMutableList().apply {set(t.columns.indexOf(column),value)}
+                    })
+                })
+                val error=runCatching {db.inspect(damaged)}.exceptionOrNull()
+                check(error is ImportIssue && name in error.detail) {"$name $column · $error"}
+                check(snapshot==db.exportAll())
+            }
+            reject("Contract","version","3")
+            reject("Contract","terms","30.01.2026 30.01.2026 10")
+            reject("Settlement","version","3")
+            reject("Settlement","actual","88")
+            reject("Settlement","day","2026-02-01")
+            reject("TaxBill","source","")
+            reject("TaxBill","due","2026-02-30")
+            reject("TaxBill","rule","Другой расчёт")
+            reject("TaxBasis","revision","7")
+            reject("TaxBasis","amount","2001")
+            reject("TaxPayment","amount","111")
+            reject("Category","kind","1",1)
+            reject("Revision","day","2026-02-30")
+        }
+    }
+
     @Test fun brokenTransferAndCrossSheetConflicts()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val journal=db.journal()

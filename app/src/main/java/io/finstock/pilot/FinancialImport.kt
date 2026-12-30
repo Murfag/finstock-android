@@ -1,0 +1,85 @@
+package io.finstock.pilot
+
+// Historical references point to the revision that was current at the time.
+// Corrections and cancellations in the journal must survive a round trip.
+internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes) {
+    val book=tax.book
+    val current=book.rows.associateBy {it.revision.document}
+    val revisions=mutableMapOf<String,Map<Int,Posted>>()
+    suspend fun historical(id:String,version:Int):Posted {
+        val row=current.getValue(id)
+        if(row.revision.version==version) return row
+        return revisions.getOrPut(id) {journal().history(id).associateBy {it.revision.version}}.getValue(version)
+    }
+    val contracts=book.contracts.associateBy {it.wallet to it.version}
+    // Validate the old rate calendars independently of later withdrawals and closures.
+    val empty=Ledger(book.wallets.map {it.copy(archived=false,opening=0)},emptyList(),null)
+    val dates=mutableMapOf<Pair<String,Int>,Set<String>>()
+    for(c in book.contracts) verifyReference("Contract",c.wallet,c.version) {
+        c.validate(empty)
+        if(c.version>1) {
+            val old=contracts.getValue(c.wallet to c.version-1)
+            require(old.type==c.type && (c.type==CREDIT || old.start==c.start))
+        }
+    }
+    for(p in book.settlements) {
+        val first=try {historical(p.document,1)} catch(_:NoSuchElementException) {
+            throw ImportIssue("Settlement · не найдена исходная операция")
+        }
+        verifyReference("Settlement",p.wallet,p.version) {
+            val key=p.wallet to p.version
+            val c=contracts.getValue(key)
+            val latest=current.getValue(p.document)
+            require(latest.wallet==first.wallet && latest.target==first.target && latest.revision.kind==first.revision.kind)
+            require(p.day==first.revision.day && !first.revision.voided && p.actual>=0 && p.forecast>=0)
+            require(p.reason.length<=256 && (p.actual==p.forecast || p.reason.isNotBlank()))
+            when {
+                p.period=="CLOSE" -> {
+                    require(c.type in listOf(SAVINGS,DEPOSIT) && p.day>=c.end && p.forecast==p.actual)
+                    require(first.wallet==p.wallet && first.target==c.other && first.received==p.actual)
+                }
+                c.type==LOAN -> {
+                    val scheduled=c.schedule().single {it.date==p.period}
+                    require(first.wallet==c.other && first.target==c.wallet && first.received==scheduled.principal)
+                    require(p.forecast==scheduled.interest && p.actual==first.fee)
+                }
+                c.type==CREDIT -> {
+                    val slot=p.period.removePrefix(c.end+"/").toIntOrNull()
+                    require(p.period==c.end || (slot!=null && slot>=2 && p.period==c.end+"/"+slot))
+                    require(first.wallet==c.other && first.target==c.wallet && first.received==p.actual)
+                }
+                else -> {
+                    require(p.period in dates.getOrPut(key) {c.projection(empty).map {it.date}.toSet()})
+                    require(first.revision.kind==1 && first.wallet==(if(c.capitalise) c.wallet else c.other))
+                    require(first.amount==p.actual)
+                }
+            }
+        }
+    }
+    val bills=tax.history.associateBy {it.id to it.version}
+    for(h in tax.history) verifyReference("TaxBill",h.id,h.version) {
+        require(h.version>=1)
+        validateTaxBill(h,bills[h.id to h.version-1])
+    }
+    for(item in tax.basis) verifyReference("TaxBasis",item.bill,item.version) {
+        val h=bills.getValue(item.bill to item.version)
+        validateTaxBasis(h,item,historical(item.document,item.revision),book)
+    }
+    val latest=tax.latest.associateBy {it.id}
+    val currencies=book.wallets.associate {it.id to it.currency}
+    for((doc,parts) in tax.payments.groupBy {it.document}) verifyReference("TaxPayment",doc,1) {
+        val row=tax.cash.getValue(doc)
+        require(currencies[row.wallet]=="RUB" && row.revision.kind==0)
+        require(parts.all {it.amount>0 && latest.getValue(it.bill).business==row.revision.business})
+        require(parts.fold(0L) {a,p->Math.addExact(a,p.amount)} == Math.negateExact(row.amount))
+        require(book.settlements.none {it.document==doc})
+    }
+    for(h in latest.values) verifyReference("TaxPayment",h.id,h.version) {tax.due(h)}
+}
+
+private inline fun verifyReference(table:String,id:String,version:Int,validate:()->Unit) {
+    try {validate()} catch(e:Exception) {
+        if(e is kotlinx.coroutines.CancellationException) throw e
+        throw ImportIssue(table+" · "+id.take(12)+" · версия "+version+" · проверьте условия, даты, суммы и связи с операциями")
+    }
+}
