@@ -1,0 +1,43 @@
+name: FinancePM offline reference
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/financepm.yml', 'docs/M00/lab/**']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check published signatures and run offline UI scenarios
+        run: bash docs/M00/lab/reference.sh
+      - name: Collect only synthetic UI observations
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reference-observations
+          path: reference/*.json
+          retention-days: 2
+          if-no-files-found: warn
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check independently with ClamAV
+        run: |
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          python3 docs/M00/lab/fetch.py "$RUNNER_TEMP/checked"
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends clamav clamav-freshclam
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --quiet
+          clamscan --version
+          clamscan --max-scansize=512M --max-filesize=96M "$RUNNER_TEMP"/checked/*.apk
