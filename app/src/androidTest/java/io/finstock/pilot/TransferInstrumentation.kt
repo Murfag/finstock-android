@@ -51,6 +51,19 @@ class TransferInstrumentation : Instrumentation() {
                         check(journal.ledger().valuation.costs[spend.document]?.rub==83000L)
                         check(journal.ledger().balances["card"]==488500L)
                         check(journal.ledger().impact(journal.history(fx.document).first().edit(),true).size==1)
+                        val catalog=isolated.catalogDao()
+                        catalog.seed()
+                        catalog.seed()
+                        val products=catalog.catalog()
+                        check(products.latest.size==9)
+                        val film=products.latest.first { it.id=="film" }
+                        val draft=products.template(film).resolve(mapOf("material" to "ПВД","width" to "23,5","gauge" to "80"),products.units)
+                        check(draft["width"]=="23,5")
+                        val goal=Goal("g","Цель",fx.day.take(7),"USD",20000)
+                        journal.saveGoal(goal)
+                        journal.contribute("entry",goal.id,"",0,fx.document)
+                        val saved=journal.ledger()
+                        check(saved.plans.progress(goal,saved).single().second==10000L && saved.live.size==4)
                     } finally { isolated.close() }
                 }
                 if (dao.profile()==null) dao.setup(Profile(),legacyWallets.first(),legacyWallets.last())

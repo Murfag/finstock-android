@@ -51,7 +51,9 @@ class JournalScreenTest {
                 ui.onAllNodesWithText(value).fetchSemanticsNodes().size == 1
             }
         } catch (e: ComposeTimeoutException) {
-            throw AssertionError("Missing expected synthetic label: $value", e)
+            val views=listOf("Не удалось загрузить каталог.","Загружаем каталог…","Каталог","Проверьте обязательные поля","Сохранить шаблон","Проверьте названия полей","Новая позиция","Назад","Войти")
+                .filter { ui.onAllNodesWithText(it,substring=true).fetchSemanticsNodes().isNotEmpty() }
+            throw AssertionError("Missing expected synthetic label: $value. Found $views", e)
         }
         ui.onNodeWithText(value).assertIsDisplayed()
     }
@@ -277,5 +279,33 @@ class JournalScreenTest {
         click("Операции")
         awaitText("Найдено · 1")
         awaitText("Запчасти")
+    }
+    @Test fun customProductWithoutCode() {
+        click("Каталог")
+        click("+ Тип")
+        type(0,"Шнур")
+        fun action(label:String) {
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        for(name in listOf("Материал","Цвет","Длина")) {
+            action("Добавить поле")
+            type(0,name)
+            if(name=="Длина") {
+                action("Значение · Текст")
+                action("Число")
+                action("Единица · Нет")
+                action("м")
+            }
+            action("Применить поле")
+        }
+        action("Предпросмотр")
+        action("Сохранить шаблон")
+        awaitText("Тип · Шнур")
+        click("Новая позиция")
+        type(1,"Хлопок");type(2,"Синий");type(3,"2,5")
+        action("Сохранить позицию")
+        awaitText("Найдено · 1")
+        click("Шнур")
+        awaitText("Длина · 2,5 м")
     }
 }

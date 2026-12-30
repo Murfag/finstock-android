@@ -415,10 +415,12 @@ val legacyWallets = listOf(Wallet("card","Карта","RUB",1000000,"0001-01-01"
     Wallet("cash","Наличные","USD",0,"0001-01-01"))
 
 @Database(entities = [Entry::class, Profile::class, Wallet::class, Document::class, Revision::class,
-    Movement::class, Dependency::class, Outbound::class, Draft::class, Category::class, SpendingLimit::class, Goal::class, Contribution::class, Contract::class, Settlement::class], version = 5,
-    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class),AutoMigration(from=2,to=3),AutoMigration(from=3,to=4),AutoMigration(from=4,to=5)])
+    Movement::class, Dependency::class, Outbound::class, Draft::class, Category::class, SpendingLimit::class, Goal::class, Contribution::class, Contract::class, Settlement::class,
+    Measure::class,ItemType::class,Property::class,Variant::class,Attribute::class], version = 6,
+    autoMigrations = [AutoMigration(from=1, to=2, spec=UpgradeJournal::class),AutoMigration(from=2,to=3),AutoMigration(from=3,to=4),AutoMigration(from=4,to=5),AutoMigration(from=5,to=6)])
 abstract class PilotDb : RoomDatabase() {
     abstract fun journal(): Journal
+    abstract fun catalogDao(): CatalogDao
 }
 
 class UpgradeJournal : androidx.room.migration.AutoMigrationSpec {

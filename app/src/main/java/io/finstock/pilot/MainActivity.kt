@@ -174,6 +174,7 @@ private fun Home(app: PilotApplication, owner: CoroutineScope, changePin: () -> 
     var state by remember { mutableStateOf<Ledger?>(null) }
     var error by remember { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
+    var catalog by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     // Keep Room's Flow collection outside Compose's frame clock. Its lifetime is
     // limited to an unlocked home screen, including after an Activity restart.
@@ -197,6 +198,7 @@ private fun Home(app: PilotApplication, owner: CoroutineScope, changePin: () -> 
             Button({ error=""; retry++ }) { Text("Повторить") }
         }
         ledger==null -> Sheet { Text("Загружаем журнал…") }
+        catalog -> CatalogScreen(app.db) { catalog=false }
         adding -> WalletForm(ledger.wallets.isEmpty(),dao) { adding=false }
         ledger.wallets.isEmpty() -> Sheet {
             Text("FinStock",style=MaterialTheme.typography.headlineMedium)
@@ -219,6 +221,6 @@ private fun Home(app: PilotApplication, owner: CoroutineScope, changePin: () -> 
             OutlinedButton({legacy(true)},enabled=!running) { Text("Восстановить копию M00") }
             TextButton({legacy(false)},enabled=!running) { Text("Пример M00") }
         }
-        else -> BookScreen(dao, app.writer, ledger, { adding=true }, changePin, backup, lock)
+        else -> BookScreen(dao, app.writer, ledger, { adding=true }, changePin, backup, lock, { catalog=true })
     }
 }

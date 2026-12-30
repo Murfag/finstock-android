@@ -29,6 +29,9 @@ def find(description, match, index=0):
         if len(nodes) > index:
             return nodes[index]
         time.sleep(0.7)
+    window = adb("shell", "dumpsys", "window")
+    print("Application focused:", any("mCurrentFocus" in row and PACKAGE in row for row in window.splitlines()))
+    print("Application node count:", len(screen()))
     raise RuntimeError("Not found: " + description)
 
 

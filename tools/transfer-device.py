@@ -82,10 +82,26 @@ def main():
             (area / name).write_bytes(blob)
         print("PASS API 34: encrypted journal exported")
     else:
+        # Instrumentation closes and reopens Room. Start a new process after
+        # test teardown, without clearing the database or authentication state.
+        print("PASS API 36: restore and on-disk verification")
+        adb("shell", "am", "force-stop", package)
+        adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        adb("shell", "wm", "dismiss-keyguard")
         ui.start()
+        time.sleep(2)
+        focus = adb("shell", "dumpsys", "window")
+        if any("mCurrentFocus" in line and "nexuslauncher" in line for line in focus.splitlines()):
+            print("System launcher retained focus, repeating launch")
+            ui.start()
         ui.credentials(True)
         ui.text("9544,50 ₽")
         ui.text("Наличные   10,00 USD")
+        # Small screens can show only two rows below the wallet summary.
+        for _ in range(3):
+            if any(row.get("text") == "Пример" for row in ui.screen()):
+                break
+            adb("shell", "input", "swipe", "420", "900", "420", "350", "400")
         ui.text("Пример")
         print("PASS API 36: wrong key, truncation, recovery, replay, conflict, reopen and balances")
 

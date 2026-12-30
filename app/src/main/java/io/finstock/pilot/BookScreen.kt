@@ -157,7 +157,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
 
 @Composable
 fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () -> Unit,
-               changePin: () -> Unit, backup: () -> Unit, lock: () -> Unit) {
+               changePin: () -> Unit, backup: () -> Unit, lock: () -> Unit, catalog: () -> Unit) {
     val scope=journalScope()
     val wallets=ledger.wallets
     val available=wallets.filterNot { it.archived }
@@ -267,6 +267,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,
                 verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                 Text("FinStock",style=MaterialTheme.typography.headlineSmall)
+                TextButton(catalog) { Text("Каталог") }
                 if(legacy) TextButton(backup) { Text("Копия") }
                 TextButton({settings=true}) { Text("Настройки") }
             }
