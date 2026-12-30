@@ -112,7 +112,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     val edit=migration!=null && !form.pm && !migration.trial.same
     Text("Контрольная ведомость",style=MaterialTheme.typography.titleLarge)
     if(migration!=null) {
-        Text("Проверена запись полной книги · "+migration.workbookBytes+" байт")
+        Text("Полная книга записана в памяти и прочитана без расхождений · "+migration.workbookBytes+" байт")
         Text("Ячеек данных · "+migration.cells+" из "+MAX_CELLS+" · доступно "+(MAX_CELLS-migration.cells))
         if(migration.cells>=MAX_CELLS*9/10)
             Text("Для новых операций осталось мало места в книге. Перед переносом сохраните исходные файлы.",color=MaterialTheme.colorScheme.error)

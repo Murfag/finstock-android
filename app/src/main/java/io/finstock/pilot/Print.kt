@@ -91,6 +91,8 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         if(r.taxes.isNotEmpty()) table("Состав начислений ИП",a.tax.chargeComponents(r.taxes))
         val payments=a.tax.businessPayments(first..last)
         if(payments.isNotEmpty()) table("Платежи по налогам ИП",payments)
+        val balances=a.tax.positions(first,last).flatMap {it.lines(first)}
+        if(balances.isNotEmpty()) table("Сверка налогов ИП",balances)
         val quantities=a.sales.stock.on(last).filter {it.quantity.signum()>0}.groupBy {it.item.variant to it.item.place}
         val variants=a.sales.stock.catalog.variants.associateBy {it.id}
         table("Остатки",r.inventory.map {line->

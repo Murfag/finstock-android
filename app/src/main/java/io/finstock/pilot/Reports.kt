@@ -149,8 +149,11 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         }
     }
     val supplierAdvances by lazy {
+        val shares=sales.trade.data.shares.groupBy {it.document}
         sales.trade.data.links.filter {it.role==SUPPLIER_CASH}.mapNotNull {l->
-            val remaining=sales.trade.remaining(l.document)
+            val remaining=shares[l.document].orEmpty().fold(l.creditRub(sales.cash.getValue(l.document))) {n,part->
+                Math.subtractExact(n,part.amount)
+            }
             if(remaining==0L) null else Figure(sales.cash.getValue(l.document).revision.day,
                 sales.trade.name(l.party)+" · аванс "+l.document.take(8),remaining,l.document)
         }
@@ -158,10 +161,12 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
     val supplierDues by lazy {
         val trade=sales.trade.data
         val paid=trade.links.groupBy {it.bill to it.role}
+        val assigned=trade.shares.groupBy {it.bill to it.role}
         trade.latest.flatMap {h->
             val invoice=trade.invoice(h)
             listOf("Товар","Доставка").mapNotNull {k->
-                val total=paid[h.id to k].orEmpty().fold(trade.assigned(h.id,k)) {n,l->
+                val credit=assigned[h.id to k].orEmpty().fold(0L) {n,part->Math.addExact(n,part.amount)}
+                val total=paid[h.id to k].orEmpty().fold(credit) {n,l->
                     Math.addExact(n,l.creditRub(sales.cash.getValue(l.document)))
                 }
                 val due=Math.subtractExact(invoice.amount(k),total)

@@ -287,7 +287,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         if(trial==null && form.archive.isEmpty()) {
             HorizontalDivider()
             Text("Проверка на этом телефоне",style=MaterialTheme.typography.titleLarge)
-            Text("Берутся все клиенты, даты и метод оценки выше. Копия восстанавливается во временной базе без сохранения файла и отправки. Проверка может занять несколько минут.")
+            Text("Проверяются все клиенты за выбранный период. Сначала применяется выбранная оценка, затем две остальные. Копия восстанавливается во временной базе без сохранения файла и отправки. Проверка может занять несколько минут.")
             OutlinedButton({task {
                 val first=parseDate(from)
                 val last=parseDate(to)

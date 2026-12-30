@@ -243,6 +243,7 @@ class ReportDbTest {
                 check(report.table("Труд · Деятельность").rows.isNotEmpty())
                 check(report.table("Остатки").rows.single()[1]!!.contains("кг"))
                 val filtered=statementRows(a,day,date,method,"client")
+                check(filtered.sheets.none {it.name=="Сверка налогов ИП"})
                 check(filtered.table("Прибыль по месяцам").rows.single()==
                     listOf(date,"Результат сделок",display(102000L+diff).replace(',','.'),""))
                 check(filtered.table("Расчёт сделок").rows==breakdown)

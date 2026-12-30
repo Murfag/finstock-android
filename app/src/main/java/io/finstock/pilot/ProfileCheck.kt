@@ -11,7 +11,7 @@ import kotlinx.coroutines.withContext
 internal data class ProfileCheck(
     val rows:Int,val cells:Int,val bytes:Int,val operations:Int,val detailRows:Int,
     val loadMs:Long,val fullMs:Long,val changeMs:Long,val detailMs:Long,
-    val backupMs:Long,val recoveryMs:Long
+    val backupMs:Long,val recoveryMs:Long,val alternativesMs:Map<String,Long>
 ) {
     fun summary(first:String,last:String,method:String)=listOf(
         "Пробное восстановление прошло",
@@ -22,6 +22,8 @@ internal data class ProfileCheck(
         "Размер защищённой копии · "+bytes+" байт из "+MAX_FILE,
         "Чтение базы · "+loadMs+" мс",
         "Отчёт за период · "+fullMs+" мс",
+        alternativesMs.entries.joinToString("\n") { (name,ms)->"Смена оценки · "+name+" · "+ms+" мс" },
+        "Сверены все три метода оценки, прибыль по месяцам и расчёты с контрагентами и по налогам ИП.",
         "Переход к последнему дню · "+changeMs+" мс",
         "Расшифровка счетов · "+detailMs+" мс",
         "Создание копии в памяти · "+backupMs+" мс",
@@ -44,6 +46,12 @@ internal suspend fun PilotDb.checkProfile(context:Context,first:String,last:Stri
         val periodStart=System.nanoTime()
         val period=source.report(first,last,method)
         val fullMs=since(periodStart)
+        val timings=linkedMapOf<String,Long>()
+        val alternatives=methods.filterNot {it==method}.associateWith {other->
+            ensureActive()
+            val begin=System.nanoTime()
+            source.report(first,last,other).also {timings[other]=since(begin)}
+        }
         val lastStart=System.nanoTime()
         val day=source.report(last,last,method)
         val changeMs=since(lastStart)
@@ -70,7 +78,20 @@ internal suspend fun PilotDb.checkProfile(context:Context,first:String,last:Stri
             if(fresh.book.balances!=source.book.balances || fresh.report(last,last,method)!=day ||
                 fresh.report(first,last,method)!=period || fresh.book.walletPeriods(first..last)!=accounts)
                 throw ImportIssue("Есть расхождение в отчётах или остатках. Текущий профиль сохранён.")
+            for((name,expected) in alternatives+(method to period)) {
+                ensureActive()
+                val actual=fresh.report(first,last,name)
+                if(actual!=expected || actual.monthlyExport(last,false)!=expected.monthlyExport(last,false))
+                    throw ImportIssue("Расхождение при оценке «"+name+"». Текущий профиль сохранён.")
+            }
+            if(source.tax.positions(first,last)!=fresh.tax.positions(first,last) ||
+                source.supplierDues!=fresh.supplierDues || source.carrierDues!=fresh.carrierDues ||
+                source.buyerAdvances!=fresh.buyerAdvances || source.supplierAdvances!=fresh.supplierAdvances ||
+                source.results.mapValues {it.value.due}!=fresh.results.mapValues {it.value.due})
+                throw ImportIssue("Расхождение в обязательствах или авансах. Текущий профиль сохранён.")
         } finally {scratch.close()}
+        if(exportAll().sheets!=snapshot.sheets)
+            throw ImportIssue("Профиль изменился во время проверки. Повторите сверку для новых данных.")
         ProfileCheck(snapshot.size(),snapshot.sheets.sumOf {it.columns.size*it.rows.size},backup.size,
-            source.book.live.size,count,loadMs,fullMs,changeMs,detailMs,backupMs,since(restoreStart))
+            source.book.live.size,count,loadMs,fullMs,changeMs,detailMs,backupMs,since(restoreStart),timings)
     }

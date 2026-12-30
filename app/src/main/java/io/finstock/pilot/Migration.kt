@@ -111,16 +111,24 @@ suspend fun PilotDb.controlTotals():List<String> = withTransaction {
                 add(p.name+" · "+lines.size+" экз. · "+lines.sumOf {it.quantity}.label()+" "+unit+" · без стоимости "+lines.count {it.remainingCost==null})
             }
         }
+        val invoices=sales.trade.data.latest.associateBy {it.id}
+        val suppliers=stats.supplierDues.groupBy {line->
+            val invoice=invoices.getValue(line.document)
+            if(line.purchaseRole=="Товар") invoice.supplier else invoice.carrier ?: invoice.supplier
+        }
+        val customers=sales.data.deals.groupBy {it.customer}
         for(p in sales.trade.data.directory) {
-            val due=sales.data.deals.filter {it.customer==p.id}.sumOf {sales.result(it).due}
-            val owed=sales.trade.data.latest.sumOf {bill->
-                val invoice=sales.trade.data.invoice(bill)
-                val goods=if(bill.supplier==p.id) invoice.amount("Товар")-sales.trade.data.paid(bill.id,"Товар",book) else 0L
-                val shipping=if((bill.carrier ?: bill.supplier)==p.id) invoice.amount("Доставка")-sales.trade.data.paid(bill.id,"Доставка",book) else 0L
-                goods+shipping
-            }
-            if(owed!=0L) add("Долг поставщику "+p.name+" · "+display(owed)+" RUB")
-            if(due!=0L) add("Долг клиента "+p.name+" · "+display(due)+" RUB")
+            val due=customers[p.id].orEmpty().sumOf {stats.results.getValue(it.id).due.toBigInteger()}
+            val owed=suppliers[p.id].orEmpty().sumOf {requireNotNull(it.value).toBigInteger()}
+            if(owed.signum()!=0) add("Долг поставщику "+p.name+" · "+owed.pmMoney()+" RUB")
+            if(due.signum()!=0) add("Долг клиента "+p.name+" · "+due.pmMoney()+" RUB")
+        }
+        for(bill in stats.tax.latest) {
+            val due=stats.tax.due(bill)
+            val review=!bill.confirmed || stats.tax.stale(bill)
+            if(due!=0L || review) add("Обязательство · "+(if(bill.business) "ИП" else "Личное")+" · "+bill.name+
+                " · "+bill.id+" · срок "+dateLabel(bill.due)+" · "+taxBalanceLabel(due)+
+                (if(review) " · требует сверки" else ""))
         }
         addAll(sales.cutoverDetails(active,sources))
     }
@@ -153,11 +161,14 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         val next=sandbox.exportAll()
         // Check the actual portable format before offering to accept this snapshot.
         val workbookBytes=try {
-            Exchange.write(next).size
+            val bytes=Exchange.write(next)
+            if(Exchange.read(bytes)!=next)
+                throw ImportIssue("После чтения полной книги данные отличаются. Перенос не применён.")
+            bytes.size
         } catch(e:ImportIssue) {
             throw e
         } catch(e:IllegalArgumentException) {
-            throw ImportIssue("Не удалось собрать полную книгу. Проверьте длину полей и объём данных. Перенос не применён.")
+            throw ImportIssue("Не удалось записать и прочитать полную книгу. Проверьте длину полей и объём данных. Перенос не применён.")
         }
         val preview=sandbox.inspect(next,current)
         if(exportAll().sheets!=current.sheets) throw ImportIssue("Данные изменились во время сверки")

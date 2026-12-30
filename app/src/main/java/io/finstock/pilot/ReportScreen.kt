@@ -104,6 +104,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     val clientRows=remember(model,mode,applied) {ReportLoad<List<ClientFigures>>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
     val profitRows=remember(comparison) {ReportLoad<List<GroupTotal>>()}
+    val taxRows=remember(model,applied) {ReportLoad<List<TaxPosition>>()}
     val rows=details
     holder.SaveableStateProvider(when {doc!=null->"entry";rows!=null->"list";else->"report-"+mode}) {
         Sheet {
@@ -131,7 +132,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         ReportOrigin.LOSS -> s.shop.stages.find {it.id==doc && it.totalLoss}?.let {c->
                             StageDetails(a,c,applied[2],parseDate(applied[1]))
                         }
-                        ReportOrigin.TAX -> TaxReportDetails(a.tax,current,parseDate(applied[1]))
+                        ReportOrigin.TAX -> TaxReportDetails(a.tax,current,parseDate(applied[1]),parseDate(applied[0]))
                     }
                 }
                 return@Sheet
@@ -387,6 +388,25 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     }
                 }
                 "Долги"-> {
+                    val positions by taxRows.read(range) {
+                        withContext(Dispatchers.Default) {a.tax.positions(range.start,range.endInclusive)}
+                    }
+                    val taxes=positions
+                    if(taxes==null) LinearProgressIndicator()
+                    else if(taxes.isNotEmpty()) {
+                        Text("Налоги ИП на "+last,style=MaterialTheme.typography.titleMedium)
+                        Text("По последней версии начислений. Авансы и переплаты не уменьшают долг по другим обязательствам.")
+                        @Composable fun balance(label:String,match:(TaxPosition)->Boolean) {
+                            val lines=taxes.filter(match).map {it.figure()}
+                            if(lines.isNotEmpty()) metric(label,lines,runCatching {lines.sumKnown()}.getOrNull())
+                        }
+                        balance("К оплате") {it.closing>0}
+                        balance("Из них просрочено") {it.overdue}
+                        balance("Переплата") {!it.advance && it.closing<0}
+                        balance("Авансы по налогам") {it.advance && it.closing<0}
+                        balance("Закрыто за период") {it.closing==0L}
+                        HorizontalDivider()
+                    }
                     if(a.book.wallets.any {it.isLoanSettlement}) {
                         Text("Займы из FinancePM на "+last,style=MaterialTheme.typography.titleMedium)
                         val loans by accountRows.read(last) {
