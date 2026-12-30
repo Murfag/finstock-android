@@ -163,7 +163,7 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
     fun back() {
         if(busy) return
         error=""
-        if(page!="view") page="view" else if(selected.isNotEmpty()) selected="" else close()
+        if(page!="view") page="view" else if(selected.isNotEmpty() && selected!=initial) selected="" else close()
     }
     BackHandler {back()}
     key(selected,page,data) {

@@ -25,6 +25,7 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
     var busy by remember { mutableStateOf(false) }
     var descending by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf("") }
+    var opened by remember { mutableStateOf<StockDocument?>(null) }
     var zero by remember { mutableStateOf(false) }
     var all by remember { mutableStateOf(false) }
     val clipboard=LocalClipboardManager.current
@@ -64,6 +65,25 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
             focus.isNotEmpty() -> {focus="";selection=emptySet()}
             else -> close()
         }
+    }
+    val source=opened
+    if(source!=null) {
+        fun returnToHistory() {
+            opened=null
+            busy=true
+            selection=emptySet()
+            scope.launch {
+                try {reload();problem=""}
+                catch(_:Exception) {state=null;problem="Не удалось обновить остатки. Откройте склад заново."}
+                finally {busy=false}
+            }
+        }
+        when {
+            source.bill!=null -> TradeScreen(db,initialBill=source.bill) {returnToHistory()}
+            source.production!=null -> WorkshopScreen(db,source.production) {returnToHistory()}
+            source.sale!=null -> SalesScreen(db,source.sale) {returnToHistory()}
+        }
+        return
     }
     BackHandler {back()}
     key(mode,focus) {
@@ -126,6 +146,12 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                 }
                 if(row.parameters.isNotEmpty()) Text(row.parameters)
                 if(row.note.isNotEmpty()) Text(row.note)
+                var links by remember(history,book) {mutableStateOf(emptyMap<String,StockDocument>())}
+                LaunchedEffect(history,book) {
+                    try {links=dao.documents(history).associateBy {it.movement}}
+                    catch(_:kotlinx.coroutines.CancellationException) {return@LaunchedEffect}
+                    catch(_:Exception) {problem="Не удалось открыть список документов"}
+                }
                 val events=book.moves.filter { it.item==history }.asReversed()
                 val latest=events.first()
                 if(latest.reason in listOf(SHIP,USE) && "/" !in latest.action) {
@@ -143,6 +169,9 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                     Text(dateLabel(m.day)+" · "+m.reason)
                     Text(m.before+" → "+m.after+" · "+(m.amount?.let { display(it)+" ₽" } ?: "Стоимость неизвестна"))
                     Text(m.reference.ifBlank { m.action },style=MaterialTheme.typography.bodySmall)
+                    links[m.id]?.let {link->
+                        TextButton({opened=link},enabled=!busy) {Text(link.caption)}
+                    }
                 }
                 return@Sheet
             }

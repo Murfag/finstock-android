@@ -340,6 +340,32 @@ class JournalScreenTest {
         ui.onNodeWithText("Раздел · Склад").assertExists()
         ui.onNodeWithText(item).assertExists()
     }
+    @Test fun receiptFromStockReturnsToSameUnitHistory() {
+        val db=(ui.activity.application as PilotApplication).db
+        val id=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","film",1,"Лента","25","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            db.stockDao().savePlace(Place("s","Ангар"))
+            db.tradeDao().saveParty(Party("p","Поставщик ленты"))
+            Purchases(db).receive(Purchase("receipt",1,"p",null,"s",java.time.LocalDate.now().toString(),0),
+                listOf(PurchasePart("v",listOf("10"),12000L,batch="Тест")))
+            db.stockDao().items().single().id
+        }
+        fun tap(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Склад")
+        tap("Лента")
+        tap("История · "+id.take(8))
+        tap("Открыть закупку")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("Поставщик ленты").fetchSemanticsNodes().isNotEmpty()}
+        tap("Назад")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("№ "+id).fetchSemanticsNodes().size==1}
+        ui.onNodeWithText("Партия · Тест").assertExists()
+    }
+
     @Test fun selectWholeUnitsAndReviewBeforeDelivery() {
         val db=(ui.activity.application as PilotApplication).db
         val ids=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {

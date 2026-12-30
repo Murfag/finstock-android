@@ -58,7 +58,9 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
             "client"->{client="";go("list")}
             "party"->go(if(client.isBlank()) "list" else "client")
             "goods"->go(if(order.isBlank()) "client" else "order")
-            "deal"->{picks=emptyList();deal="";go(if(order.isBlank()) "client" else "order")}
+            "deal"->if(initial.isNotEmpty() && initial==deal) close() else {
+                picks=emptyList();deal="";go(if(order.isBlank()) "client" else "order")
+            }
             "order"->{order="";go("client")}
             "delivery","time","receipt","notice","freight"->go(if(deal.isBlank()) "client" else "deal")
             else->{deal="";go("client")}

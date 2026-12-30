@@ -77,8 +77,28 @@ const val RECEIPT="Приход"
 const val SHIP="Отгрузка"
 const val USE="На производство"
 
+data class StockDocument(val movement:String,val bill:String?,val production:String?,val sale:String?) {
+    val caption get()=when {
+        bill!=null -> "Открыть закупку"
+        production!=null -> "Открыть производство"
+        sale!=null -> "Открыть сделку"
+        else -> ""
+    }
+}
+
 @Dao
 abstract class StockDao {
+    @Query("""SELECT m.id AS movement,p.id AS bill,c.batch AS production,h.deal AS sale
+        FROM StockMove m
+        LEFT JOIN Purchase p ON m.reference=p.id AND p.version=1 AND m.reason='Приход'
+            AND substr(m.action,1,length(p.id)+1)=p.id || '/'
+        LEFT JOIN Completion c ON m.reference=c.id AND (
+            (m.reason='Выпуск' AND substr(m.action,1,5)='make/') OR
+            (m.reason='На производство' AND substr(m.action,1,4)='use/'))
+        LEFT JOIN Handover h ON m.reference=h.id AND m.action='delivery/' || h.id
+        WHERE m.item=:item AND (p.id IS NOT NULL OR c.id IS NOT NULL OR h.id IS NOT NULL)
+        ORDER BY m.day,m.rowid""")
+    abstract suspend fun documents(item:String):List<StockDocument>
     @Query("SELECT * FROM Place ORDER BY `primary` DESC,name") abstract suspend fun places():List<Place>
     @Query("SELECT * FROM StockItem ORDER BY rowid") abstract suspend fun items():List<StockItem>
     @Query("SELECT * FROM StockMove ORDER BY day,rowid") abstract suspend fun moves():List<StockMove>

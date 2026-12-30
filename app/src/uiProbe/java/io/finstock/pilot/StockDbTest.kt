@@ -13,6 +13,36 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class StockDbTest {
+    @Test fun movementsAndBalancesMatchBySiteAndDate()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val catalog=db.catalogDao()
+            catalog.seed()
+            catalog.createVariant(Variant("v","tape",1,"Скотч","20","шт"),emptyMap())
+            val dao=db.stockDao()
+            val one="2026-03-01"
+            val two="2026-03-02"
+            val three="2026-03-03"
+            dao.savePlace(Place("s","Склад"))
+            dao.savePlace(Place("h","Дом"))
+            val s=dao.receive("a","v","s",one,"",START_STOCK,listOf(Intake("100",10000L))).single()
+            val h=dao.receive("b","v","h",two,"",START_STOCK,listOf(Intake("20",2000L))).single()
+            dao.issue("issue","s",two,USE,mapOf(s to "30"),"Свободный текст")
+            dao.issue("ship","h",three,SHIP,mapOf(h to "15"),"Ручное выбытие")
+            check(dao.documents(s).isEmpty() && dao.documents(h).isEmpty())
+            val book=dao.snapshot(catalog.catalog())
+            for((day,expected) in listOf(one to listOf(100L,0L),two to listOf(70L,20L),three to listOf(70L,5L))) {
+                for((i,site) in listOf("s","h").withIndex()) {
+                    val sum=book.on(day).filter {it.item.place==site}.sumOf {it.quantity.longValueExact()}
+                    val changes=book.moves.filter {it.place==site && it.day<=day}.sumOf {
+                        number(it.after).longValueExact()-number(it.before).longValueExact()
+                    }
+                    check(sum==expected[i] && sum==changes)
+                }
+            }
+        } finally {db.close()}
+    }
+
     @Test fun identicalRollsPartialConsumptionAndRacingShipment()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {

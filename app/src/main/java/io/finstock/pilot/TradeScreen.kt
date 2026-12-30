@@ -48,6 +48,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
         problem=""
         when(mode) {
             "list"->close()
+            "invoice"->if(initialBill.isNotEmpty() && bill==initialBill) close() else mode="list"
             "payment","update"->mode="invoice"
             "party"->mode="contacts"
             else->mode="list"

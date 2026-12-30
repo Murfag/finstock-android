@@ -14,6 +14,16 @@ suspend fun acceptance(context:Context,device:Boolean) {
         check(a.book.balances==mapOf("business" to 4950000L,"personal" to 1150000L))
         check(a.book.balances.values.sum()-6000000L==100000L)
         check(a.sales.stock.active().single().remainingCost==200000L)
+        val dao=db.stockDao()
+        val rolls=dao.items().filter {it.variant=="v"}
+        val bags=dao.items().filter {it.variant!="v"}
+        val used=dao.documents(rolls.first().id)
+        check(used.map {it.bill ?: it.production}==listOf("b","batch"))
+        check(dao.documents(rolls.last().id).single().bill=="b")
+        for(item in bags) {
+            val docs=dao.documents(item.id)
+            check(docs.map {it.production ?: it.sale}==listOf("batch","d"))
+        }
         check(a.sales.data.credits.size==2 && a.results.values.single().due==0L)
         for(method in methods) {
             val r=a.report(first,last,method)
