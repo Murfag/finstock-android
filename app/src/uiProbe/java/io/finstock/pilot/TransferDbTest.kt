@@ -13,6 +13,44 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TransferDbTest {
+    @Test fun oldAlarmsAreRetiredOnlyAfterSuccessfulReplacement()=runBlocking {
+        fun open()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val src=open()
+        val dst=open()
+        try {
+            val now=java.time.LocalDateTime.now()
+            suspend fun fill(db:PilotDb,items:List<Pair<String,Int>>) {
+                db.journal().setup(Profile(),legacyWallets[0],legacyWallets[1])
+                db.catalogDao().seed()
+                db.tradeDao().saveParty(Party("client","Проверка",customer=true))
+                val sales=Sales(db)
+                for((id,days) in items) {
+                    val d=Deal(id,"client","2026-03-01",service="Работа")
+                    sales.create(d,listOf(Sold(id,"service","1","2500","услуга")))
+                    sales.setNotice(DueNotice(id,now.plusDays(days.toLong()).toString(),"Тест",id=="closed"))
+                }
+            }
+            fill(dst,listOf("old" to 3,"move" to 2))
+            fill(src,listOf("past" to -1,"closed" to 4,"move" to 5,"next" to 6))
+            val trial=dst.inspect(src.exportAll())
+            val calls=mutableListOf<DueNotice>()
+            dst.tradeDao().saveParty(Party("other","Новый"))
+            check(runCatching {dst.restoreWithNotices(trial) {calls.add(it)}}.isFailure)
+            check(calls.isEmpty())
+            val fresh=dst.inspect(trial.next)
+            val errors=dst.restoreWithNotices(fresh) {
+                calls.add(it)
+                if(it.deal=="move") error("Synthetic alarm failure")
+            }
+            check(errors==1 && calls.size==5)
+            check(calls.filter {it.closed}.map {it.deal}.toSet()==setOf("old","past","closed"))
+            check(calls.single {it.deal=="move"}.due==now.plusDays(5).toString())
+            check(dst.exportAll().sheets==trial.next.sheets)
+            val same=dst.inspect(trial.next)
+            check(dst.restoreWithNotices(same) {calls.add(it)}==0 && calls.size==5)
+        } finally {src.close();dst.close()}
+    }
+
     @Test fun transferAllAndRollback()=runBlocking {
         fun open()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         val db=open()

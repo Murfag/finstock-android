@@ -27,6 +27,27 @@ fun schedule(context:Context,n:DueNotice) {
     if(!n.closed) alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,n.epoch(),alarm)
 }
 
+// The transaction must commit before Android sees any changes.
+internal suspend fun PilotDb.restoreWithNotices(
+    trial:TransferPreview, apply:(DueNotice)->Unit
+):Int {
+    val old=salesDao().notices()
+    replace(trial)
+    if(trial.same) return 0
+    val current=salesDao().notices()
+    val now=System.currentTimeMillis()
+    var failures=0
+    val notices=old.associateBy {it.deal}+current.associateBy {it.deal}
+    val future=current.filter { !it.closed && it.epoch()>now }.map {it.deal}.toSet()
+    for((id,n) in notices) {
+        try {
+            apply(if(id in future) n else n.copy(closed=true))
+        } catch(e:CancellationException) {throw e}
+        catch(_:RuntimeException) {failures++}
+    }
+    return failures
+}
+
 class DueReceiver:BroadcastReceiver() {
     override fun onReceive(context:Context,intent:Intent) {
         val token=goAsync()

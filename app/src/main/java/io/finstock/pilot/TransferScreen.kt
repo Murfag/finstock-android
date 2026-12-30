@@ -156,10 +156,12 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                 Button({
                     task {
                         if(MailPlan(app).active) throw ImportIssue("Перед заменой отключите еженедельные копии")
-                        db.replace(trial)
+                        val issues=withContext(Dispatchers.IO+NonCancellable) {
+                            db.restoreWithNotices(trial) {schedule(app,it)}
+                        }
                         preview=null;previous=null;form.reset()
-                        db.salesDao().notices().filterNot {it.closed}.forEach {schedule(context,it)}
-                        "Загружено записей · "+trial.next.size()
+                        "Загружено записей · "+trial.next.size()+
+                            if(issues==0) "" else ". Проверьте напоминания. Не удалось обновить в Android · "+issues
                     }
                 },enabled=!scheduled && replace && safe && (form.result==null || form.approved)) {Text("Подтвердить замену")}
             }

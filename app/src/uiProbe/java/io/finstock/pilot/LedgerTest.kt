@@ -23,6 +23,51 @@ class LedgerTest {
     private fun exchange() = Draft(kind=2, wallet="card", target="cash", amount="8300",received="100")
     private val start = mapOf("card" to 1000000L,"cash" to 0L)
 
+    @Test fun tagsSpanBranchesAndRespectDatesWalletAndDirection()=runBlocking {
+        open("tags").use {db->
+            val dao=db.journal()
+            dao.start()
+            for((i,group) in listOf("Питание","Одежда","Здоровье").withIndex()) {
+                dao.saveCategory(Category("root$i",0,group))
+                dao.saveCategory(Category("leaf$i",0,listOf("Хлеб","Обувь","Аптека")[i],"root$i"))
+                dao.commit(Draft(wallet="card",kind=0,categoryId="leaf$i",amount=listOf("45","510","200")[i],
+                    tags=listOf("Тест, Друг","тест","Дом; ТЕСТ")[i],day="2026-01-0"+(i+1)))
+            }
+            dao.commit(Draft(wallet="card",kind=0,categoryId="leaf0",amount="30",tags="тесты",day="2026-01-02"))
+            dao.commit(Draft(wallet="card",kind=1,label="Доход",amount="800",tags="тест",day="2026-01-03"))
+            val ledger=dao.ledger()
+            val m=MoneyFilter(kind=0,tags=" тест ",wallet="card")
+            check(m.select(ledger).map {it.amount}==listOf(-20000L,-51000L,-4500L))
+            check(m.copy(byAmount=true,ascending=true).select(ledger).map {it.amount}==listOf(-4500L,-20000L,-51000L))
+            check(m.copy(min=4500,max=20000,ascending=true).select(ledger).map {it.amount}==listOf(-4500L,-20000L))
+            check(m.copy(since="2026-01-02",until="2026-01-02").select(ledger).single().amount==-51000L)
+            check(m.copy(wallet="cash").select(ledger).isEmpty())
+            check(m.copy(category="root2").select(ledger).single().revision.categoryId=="leaf2")
+            check(totals(ledger.wallets,m.copy(kind=null).select(ledger))["RUB"]==CashSummary(80000L,75500L))
+        }
+    }
+
+    @Test fun independentWalletTypesAndCrossCurrencyFee()=runBlocking {
+        open("units").use {db->
+            val dao=db.journal()
+            dao.start()
+            for((i,type) in walletTypes.withIndex())
+                dao.addWallet(Wallet("w$i","Тест $type","RUB",100L+i,"2026-01-01",business=i==2,type=type))
+            dao.addWallet(Wallet("eur","Евро","EUR",0,"2026-01-01"))
+            dao.commit(exchange().copy(day="2026-01-02"))
+            val eur=Draft(kind=2,wallet="cash",target="eur",amount="50",received="40",fee="1",day="2026-01-03")
+            dao.commit(eur)
+            val result=dao.ledger()
+            walletTypes.indices.forEach {check(result.balances["w$it"]==100L+it)}
+            check(result.balances["cash"]==4900L && result.balances["eur"]==4000L)
+            check(result.valuation.state["eur"]==CurrencyState(4000L,415000L))
+            check(result.valuation.costs.getValue(eur.document).fee==8300L)
+            check(MoneyFilter(wallet="eur",min=4000,max=4000).select(result).single().wallet=="cash")
+            check(MoneyFilter(wallet="eur",min=5000).select(result).isEmpty())
+            check(totals(result.wallets,result.live)["USD"]==CashSummary(0L,100L))
+        }
+    }
+
     @Test fun upgradeV1AndCompareCleanInstall() = runBlocking {
         context.openOrCreateDatabase("old",0,null).use { sql ->
             sql.execSQL("CREATE TABLE Entry(id TEXT NOT NULL PRIMARY KEY,day TEXT NOT NULL,category TEXT NOT NULL,rub INTEGER NOT NULL,usd INTEGER NOT NULL,kind INTEGER NOT NULL)")
