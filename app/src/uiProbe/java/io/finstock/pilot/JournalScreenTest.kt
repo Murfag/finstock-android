@@ -815,4 +815,55 @@ class JournalScreenTest {
             check(first.cardProgress(ledger).paid()==32500L && second.cardProgress(ledger).paid()==0L)
         }
     }
+
+    @Test fun importedLoanReportUsesTheSelectedClosingDayOnScreenAndInExcel() {
+        val app=ui.activity.application as PilotApplication
+        val db=app.db
+        val name=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val clean=androidx.room.Room.inMemoryDatabaseBuilder(app,PilotDb::class.java).build()
+            try {
+                val options=Cutover("2026-12-30",2026,"Склад","Europe/Moscow",emptyMap())
+                val review=clean.migrate(app,financeLoanSample,true,options)
+                val loans=review.archive.filter {it.type==LOAN_REVIEW}.map {it.line}.toSet()
+                check(loans.size==2)
+                val trial=clean.migrate(app,financeLoanSample,true,options.copy(loans=loans))
+                db.replace(db.inspect(trial.trial.next))
+            } finally {clean.close()}
+            val a=db.analytics()
+            val from="2024-01-01"
+            val before=statementRows(a,from,from,methods.first())
+            val after=statementRows(a,from,"2024-01-02",methods.first())
+            check(before.table("Займы · я должен").rows.single()[2]=="700.00")
+            check(after.table("Займы · я должен").rows.isEmpty())
+            a.book.wallets.first {it.id=="loan-in"}.name
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Долги")
+        find("Мне должны · 300,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("01.01.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("01.01.2024")
+        tap("Рассчитать")
+        tap("Я должен · 700,00 ₽")
+        tap("01.01.2024 · "+name+" · 700,00 ₽")
+        find("Расчёты с даты открытия. Плюс увеличивает сумму к получению или уменьшает долг.")
+        tap("Назад")
+        find("Расшифровка · 700,00 ₽")
+        tap("Назад")
+        find("Займы из FinancePM на 01.01.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("02.01.2024")
+        tap("Рассчитать")
+        find("Займы из FinancePM на 02.01.2024")
+        find("Я должен · 0,00 ₽")
+        find("Мне должны · 300,00 ₽")
+        find("Закрыто или без остатка · 1")
+    }
 }

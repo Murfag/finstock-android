@@ -379,8 +379,11 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 "Долги"-> {
                     if(a.book.wallets.any {it.isLoanSettlement}) {
                         Text("Займы из FinancePM на "+last,style=MaterialTheme.typography.titleMedium)
-                        val loans by accountRows.read(last) {
-                            withContext(Dispatchers.Default) {a.book.walletPeriods(last..last).loanAccounts()}
+                        // The visible field is DD.MM.YYYY. Ledger boundaries and source
+                        // drill-downs must use the parsed date, just like the workbook.
+                        val cutoff=range.endInclusive
+                        val loans by accountRows.read(cutoff) {
+                            withContext(Dispatchers.Default) {a.book.walletPeriods(cutoff..cutoff).loanAccounts()}
                         }
                         val cut=loans
                         if(cut==null) LinearProgressIndicator()
