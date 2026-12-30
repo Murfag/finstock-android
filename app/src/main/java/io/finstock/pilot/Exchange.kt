@@ -272,7 +272,7 @@ object Exchange {
                 val path=zip.nextEntry?.name ?: break
                 val sheet=sheetName.matches(path)
                 require(names.size<100 && names.add(path) && (sheet || path in listOf(
-                    "docProps/app.xml","docProps/core.xml","xl/styles.xml","xl/theme/theme1.xml","xl/sharedStrings.xml",
+                    "docProps/app.xml","docProps/core.xml","docProps/custom.xml","xl/styles.xml","xl/theme/theme1.xml","xl/sharedStrings.xml",
                     "[Content_Types].xml","_rels/.rels","xl/workbook.xml","xl/_rels/workbook.xml.rels")))
                 if(sheet && path!="xl/worksheets/sheet1.xml") {
                     sheets.add(path)
@@ -292,7 +292,7 @@ object Exchange {
         }
         val description=files.remove("xl/worksheets/sheet1.xml") ?: throw ImportIssue("Нет описания")
         val strings=files.remove("xl/sharedStrings.xml")?.let(::sharedStrings).orEmpty()
-        for(name in listOf("docProps/app.xml","docProps/core.xml","xl/styles.xml","xl/theme/theme1.xml")) files.remove(name)
+        for(name in listOf("docProps/app.xml","docProps/core.xml","docProps/custom.xml","xl/styles.xml","xl/theme/theme1.xml")) files.remove(name)
         val info=rows(parser(description),"Описание",1024,strings)
         val legacy=info.firstOrNull()?.firstOrNull()=="FinStock-12.1"
         val previous=info.firstOrNull()?.firstOrNull()=="FinStock-13.1"
