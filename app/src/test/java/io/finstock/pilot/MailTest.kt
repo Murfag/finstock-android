@@ -36,4 +36,18 @@ class MailTest {
         check(mime.contains("Content-Disposition: attachment") && mime.contains("2027-01-04.fsb"))
         check(Base64.getMimeDecoder().decode(mime.substringAfter("\r\n\r\n")).contentEquals(content))
     }
+
+    @Test fun explicitRetryBelongsToOneScheduleAndOneAttempt() {
+        for(state in listOf("denied","uncertain")) {
+            check(retryAllowed(state,"first","first","a"))
+            check(!retryAllowed(state,"first","second","a"))
+            check(!retryAllowed(state,"first",null,"a"))
+            check(!retryAllowed(state,null,"first","a"))
+            check(!retryAllowed(state,"first","first",""))
+            check(!retryAllowed(state,"first","first",null))
+        }
+        for(state in listOf("sent:x","sent:","queue:first","local","damaged","tooLarge",null))
+            check(!retryAllowed(state,"first","first","a"))
+        check(mailLabel("damaged","first").contains("Отправка остановлена"))
+    }
 }

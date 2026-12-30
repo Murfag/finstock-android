@@ -68,7 +68,17 @@ internal fun mailOutcome(status:Int,id:String?,config:String):String=when {
     else -> "uncertain"
 }
 
+internal data class RetryTicket(val week:String,val config:String,val attempt:String,
+                               val state:String,val account:String,val address:String)
+
+internal fun retryAllowed(state:String?,owner:String?,config:String?,attempt:String?):Boolean =
+    state in listOf("denied","uncertain") && !owner.isNullOrBlank() && owner==config && !attempt.isNullOrBlank()
+
+private fun fingerprint(bytes:ByteArray):String =
+    Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+
 internal fun mailLabel(slot:String?,config:String?):String=when {
+    slot=="damaged" -> "Файл не прошёл проверку. Отправка остановлена. Создайте отдельную полную копию."
     slot=="local" -> "Только на устройстве"
     slot=="uncertain" -> "Отправка не подтверждена. Проверьте ящик, автоматического повтора не будет."
     slot=="denied" -> "Gmail отклонил доступ. Копия осталась на устройстве."
@@ -140,6 +150,51 @@ class MailPlan(val app:PilotApplication) {
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
     }
     fun label(file:File)=mailLabel(prefs.getString(name(file.nameWithoutExtension),null),prefs.getString("config",null))
+    internal fun retryTicket(file:File):RetryTicket? {
+        val week=file.nameWithoutExtension
+        if(!active || recipient.isBlank() || file!=File(dir,"$week.fsb") ||
+            !Regex("""\d{4}-\d{2}-\d{2}""").matches(week)) return null
+        val slot=name(week)
+        val state=prefs.getString(slot,null)
+        val config=prefs.getString("config",null)
+        val attempt=prefs.getString("attempt_$week",null)
+        if(!retryAllowed(state,prefs.getString("owner_$week",null),config,attempt)) return null
+        return RetryTicket(week,requireNotNull(config),requireNotNull(attempt),requireNotNull(state),sender,recipient)
+    }
+
+    private class InvalidArchive:Exception()
+    private fun verifiedFile(file:File,code:String):ByteArray {
+        if(!file.isFile || file.length() !in 1L..MAX_FILE.toLong()) throw InvalidArchive()
+        val bytes=file.inputStream().use {it.bounded()}
+        val expected=prefs.getString("digest_"+file.nameWithoutExtension,null)
+        if(expected!=null && fingerprint(bytes)!=expected) throw InvalidArchive()
+        try {FullBackup.open(bytes,code)}
+        catch(e:CancellationException) {throw e}
+        catch(_:Exception) {throw InvalidArchive()}
+        return bytes
+    }
+
+    // Only the explicit confirmation on the mail screen can move an ambiguous
+    // attempt back to the queue. An old dialog cannot replay a later attempt.
+    internal suspend fun retry(ticket:RetryTicket) {
+        mutex.lock()
+        try {
+            val file=File(dir,ticket.week+".fsb")
+            check(retryTicket(file)==ticket)
+            val code=unwrap(requireNotNull(prefs.getString(SECRET,null)))
+            try {verifiedFile(file,code)}
+            catch(e:Exception) {
+                if(e is CancellationException) throw e
+                throw ImportIssue("Не удалось проверить файл. Отправка не начата. Сохраните новую полную копию.")
+            }
+            currentCoroutineContext().ensureActive()
+            check(retryTicket(file)==ticket)
+            check(prefs.edit().putString(name(ticket.week),"queue:"+ticket.config)
+                .remove("attempt_"+ticket.week).putString(STATUS,"Повтор разрешён. Ожидается сеть.").commit())
+            requestSend()
+        } finally {mutex.unlock()}
+    }
+
     private fun saveStatus(value:String) {prefs.edit().putString(STATUS,value).apply()}
     private fun name(week:String)="copy_"+week
     private fun requestSend() {
@@ -181,10 +236,24 @@ class MailPlan(val app:PilotApplication) {
                 saveWeekly(file,bytes)
                 if(config!=prefs.getString("config",null)) return
                 check(prefs.edit().putString(slot,if(recipient.isBlank()) "local" else "queue:"+config)
+                    .putString("owner_$week",config).putString("digest_$week",fingerprint(bytes))
                     .putString("created","Копия "+LocalDateTime.now().withNano(0)+" · "+bytes.size+" байт").commit())
                 saveStatus(if(recipient.isBlank()) "Хранится на устройстве" else "Ожидает сеть")
             }
-            if(recipient.isNotBlank() && files().any {prefs.getString(name(it.nameWithoutExtension),"")=="queue:"+config}) requestSend()
+            else {
+                val file=File(dir,"$week.fsb")
+                val same=prefs.getString("owner_$week",null)==config
+                val intact=if(same) {
+                    val code=unwrap(requireNotNull(prefs.getString(SECRET,null)))
+                    try {verifiedFile(file,code);true} catch(_:InvalidArchive) {false}
+                } else file.isFile && file.length() in 1L..MAX_FILE.toLong()
+                if(!intact && config==prefs.getString("config",null)) {
+                    val edit=prefs.edit().putString(STATUS,"Копия этой недели отсутствует или повреждена. Сохраните новую полную копию отдельно.")
+                    if(prefs.getString(slot,null)=="queue:"+config) edit.putString(slot,"damaged")
+                    check(edit.commit())
+                }
+            }
+            if(recipient.isNotBlank() && prefs.all.any {(k,v)->k.startsWith("copy_") && v=="queue:"+config}) requestSend()
         } finally {mutex.unlock()}
     }
     suspend fun deliver():Boolean=deliverUsing {gmail(app,it)}
@@ -197,7 +266,11 @@ class MailPlan(val app:PilotApplication) {
             val address=recipient
             val account=sender
             if(!current() || address.isBlank()) return false
-            val pending=files().filter {prefs.getString(name(it.nameWithoutExtension),"")=="queue:"+config}
+            val pending=prefs.all.entries.mapNotNull { (k,v)->
+                if(k.startsWith("copy_") && v=="queue:"+config &&
+                    k.removePrefix("copy_").matches(Regex("""\d{4}-\d{2}-\d{2}""")))
+                    File(dir,k.removePrefix("copy_")+".fsb") else null
+            }.sortedByDescending {it.name}
             if(pending.isEmpty()) return false
             val session=try {connect(account)} catch(_:java.io.IOException) {
                 if(!current()) return false
@@ -205,14 +278,28 @@ class MailPlan(val app:PilotApplication) {
                 return true
             }
             if(!current()) return false
-            if(session==null) {saveStatus("Нет доступа Gmail. Проверьте подключение аккаунта.");return false}
+            if(session==null) {
+                val edit=prefs.edit().putString(STATUS,"Нет доступа Gmail. Подключите прежний аккаунт и подтвердите повтор.")
+                for(file in pending) {
+                    val week=file.nameWithoutExtension
+                    edit.putString(name(week),"denied").putString("owner_$week",config).putString("attempt_$week",uid())
+                }
+                check(edit.commit())
+                return false
+            }
+            val code=unwrap(requireNotNull(prefs.getString(SECRET,null)))
+            var unreadable=false
             for(file in pending) {
                 val week=file.nameWithoutExtension
                 val slot=name(week)
                 if(!current()) return false
-                require(file.length() in 1L..MAX_FILE.toLong())
-                val bytes=file.readBytes()
-                FullBackup.open(bytes,unwrap(requireNotNull(prefs.getString(SECRET,null))))
+                val bytes=try {verifiedFile(file,code)}
+                    catch(_:java.io.IOException) {unreadable=true;continue}
+                    catch(_:InvalidArchive) {
+                        if(!current()) return false
+                        check(prefs.edit().putString(slot,"damaged").putString(STATUS,mailLabel("damaged",config)).commit())
+                        continue
+                    }
                 val body=emailPayload(address,week,bytes)
                 if(!current()) return false
                 val job=currentCoroutineContext()
@@ -220,7 +307,8 @@ class MailPlan(val app:PilotApplication) {
                     val (status,id)=session.post(body) {
                         job.ensureActive()
                         if(!current()) throw ScheduleChanged()
-                        check(prefs.edit().putString(slot,"uncertain").putString(STATUS,"Результат не подтверждён. Перед повтором проверьте почту.").commit())
+                        check(prefs.edit().putString(slot,"uncertain").putString("owner_$week",config)
+                            .putString("attempt_$week",uid()).putString(STATUS,"Результат не подтверждён. Перед повтором проверьте почту.").commit())
                         job.ensureActive()
                         if(!current()) throw ScheduleChanged()
                     }
@@ -239,6 +327,10 @@ class MailPlan(val app:PilotApplication) {
                     saveStatus("Нет соединения. Ожидается повтор.")
                     return true
                 }
+            }
+            if(unreadable && current()) {
+                saveStatus("Файл временно недоступен. Чтение будет повторено.")
+                return true
             }
             return false
         } finally {mutex.unlock()}

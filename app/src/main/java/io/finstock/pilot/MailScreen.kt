@@ -40,22 +40,25 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
         }
         onDispose {plan.forget(change)}
     }
+    var confirmation by remember(visible) {mutableStateOf<RetryTicket?>(null)}
+    fun authorize(name:String) {
+        busy=true
+        consent=false
+        sender=""
+        val account=Account(name,"com.google")
+        try {
+            AccountManager.get(activity).getAuthToken(account,SEND_SCOPE,null,activity,{future->
+                busy=false
+                val ok=runCatching { !future.result.getString(AccountManager.KEY_AUTHTOKEN).isNullOrBlank() &&
+                    future.result.getString(AccountManager.KEY_ACCOUNT_NAME)==name }.getOrDefault(false)
+                sender=if(ok) name else ""
+                status=if(ok) "Доступ на отправку подтверждён" else "Не удалось подключить Gmail. Доступны локальные копии."
+            },null)
+        } catch(_:Exception){busy=false;status="Нет доступа к службе аккаунтов"}
+    }
     val choose=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {result->
         val name=result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-        if(result.resultCode==Activity.RESULT_OK && !name.isNullOrBlank()) {
-            busy=true
-            consent=false
-            sender=""
-            val account=Account(name,"com.google")
-            try {
-                AccountManager.get(activity).getAuthToken(account,SEND_SCOPE,null,activity,{future->
-                    busy=false
-                    val ok=runCatching { !future.result.getString(AccountManager.KEY_AUTHTOKEN).isNullOrBlank() }.getOrDefault(false)
-                    sender=if(ok) name else ""
-                    status=if(ok) "Доступ на отправку подтверждён" else "Не удалось подключить Gmail. Доступны локальные копии."
-                },null)
-            } catch(_:Exception){busy=false;status="Нет доступа к службе аккаунтов"}
-        }
+        if(result.resultCode==Activity.RESULT_OK && !name.isNullOrBlank()) authorize(name)
     }
     fun task(block:suspend ()->Unit) {
         if(busy) return
@@ -63,11 +66,30 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
         scope.launch {
             try {withContext(Dispatchers.IO) {block()};status=plan.summary}
             catch(e:CancellationException){throw e}
+            catch(e:ImportIssue){status=e.detail}
             catch(e:Exception){status=e.storageMessage("Проверьте доступ, размер копии и свободное место")}
             finally {busy=false;active=plan.active;files=snapshot()}
         }
     }
     if(!visible) return
+    confirmation?.let {ticket->
+        AlertDialog(
+            onDismissRequest={confirmation=null},
+            title={Text("Повторить отправку?")},
+            text={
+                Text("Копия за неделю "+ticket.week+"\nОт "+ticket.account+"\nКому "+ticket.address+
+                    "\n\nПроверьте входящие и отправленные письма. Если первый запрос уже принят, повтор создаст второе письмо. Ключ в письмо не входит.")
+            },
+            confirmButton={
+                TextButton({
+                    confirmation=null
+                    sender=""
+                    task {plan.retry(ticket)}
+                },enabled=!busy) {Text("Проверил почту, повторить")}
+            },
+            dismissButton={TextButton({confirmation=null}) {Text("Отмена")}}
+        )
+    }
     Text("Раз в неделю",style=MaterialTheme.typography.titleLarge)
     Text(status)
     if(active) {
@@ -91,6 +113,7 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
             val to=if(online) email else ""
             val account=if(online) sender else ""
             consent=false
+            sender=""
             task {plan.enable(code,to,account);plan.create()}
         },enabled=stored && code.isNotBlank() && !busy && (!online || (consent && validMail(email) && email==repeat && sender.isNotBlank()))) {
             Text(if(plan.currentWeekExists) "Включить со следующей недели" else if(online) "Включить и отправить копию" else "Включить локальные копии")
@@ -101,5 +124,13 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
         HorizontalDivider()
         TextButton({export(f)},enabled=!busy) {Text("Выгрузить "+f.name+" · "+f.length()+" байт")}
         Text(label)
+        val ticket=plan.retryTicket(f)
+        if(ticket!=null) {
+            if(ticket.state=="denied" && sender!=ticket.account) {
+                OutlinedButton({authorize(ticket.account)},enabled=!busy) {Text("Подключить прежний аккаунт Gmail")}
+            } else {
+                OutlinedButton({confirmation=ticket},enabled=!busy) {Text("Проверить и повторить отправку")}
+            }
+        }
     }
 }

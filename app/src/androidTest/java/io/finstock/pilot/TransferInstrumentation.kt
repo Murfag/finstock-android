@@ -290,6 +290,56 @@ private suspend fun offlineQueue(app:PilotApplication) {
         check(after.sheets!=initial.sheets)
         check(plan.deliverUsing {throw java.io.IOException()})
         check(plan.label(file)=="В очереди на отправку")
+        // No real Google account or network. A lost token and an ambiguous
+        // response must both survive a fresh MailPlan without auto-sending.
+        check(!plan.deliverUsing {null})
+        val denied=requireNotNull(plan.retryTicket(file))
+        check(denied.state=="denied")
+        check(!MailPlan(app).deliverUsing {error("Access has not been restored")})
+        plan.retry(denied)
+        check(runCatching {plan.retry(denied)}.isFailure)
+        var invalidated=0
+        val rejection=object:MailSession {
+            override fun invalidate() {invalidated++}
+            override suspend fun post(body:ByteArray,beforeWrite:()->Unit):Pair<Int,String?> {
+                beforeWrite()
+                return 401 to null
+            }
+        }
+        check(!plan.deliverUsing {rejection} && invalidated==1)
+        val rejected=requireNotNull(plan.retryTicket(file))
+        check(rejected.state=="denied" && rejected!=denied)
+        check(runCatching {plan.retry(denied)}.isFailure)
+        plan.retry(rejected)
+        var uncertainWrites=0
+        val interrupted=object:MailSession {
+            override fun invalidate() {error("Not an authentication error")}
+            override suspend fun post(body:ByteArray,beforeWrite:()->Unit):Pair<Int,String?> {
+                beforeWrite()
+                uncertainWrites++
+                throw java.io.IOException()
+            }
+        }
+        check(!plan.deliverUsing {interrupted})
+        val uncertain=requireNotNull(MailPlan(app).retryTicket(file))
+        check(uncertain.state=="uncertain")
+        check(!plan.deliverUsing {error("Unconfirmed delivery must not repeat")})
+        check(uncertainWrites==1)
+        // Another valid copy made with the same key is still the wrong file.
+        file.writeBytes(FullBackup.seal(after,code))
+        check(runCatching {plan.retry(uncertain)}.exceptionOrNull() is ImportIssue)
+        check(plan.retryTicket(file)==uncertain)
+        file.writeBytes(prior)
+        plan.retry(uncertain)
+        check(runCatching {plan.retry(uncertain)}.isFailure)
+        // A separate broken slot may not block the valid one. Only the test
+        // APK constructs this extra week on the disposable offline emulator.
+        val fakeWeek="2099-01-05"
+        val damaged=File(file.parentFile,"$fakeWeek.fsb")
+        check(!damaged.exists())
+        damaged.writeBytes(prior.copyOf(12))
+        val schedule=app.getSharedPreferences("schedule",android.content.Context.MODE_PRIVATE)
+        check(schedule.edit().putString("copy_$fakeWeek","queue:"+uncertain.config).commit())
         var requests=0
         val remote=object:MailSession {
             override fun invalidate() {error("Unexpected authentication failure")}
@@ -309,10 +359,20 @@ private suspend fun offlineQueue(app:PilotApplication) {
         }
         check(plan.deliverUsing {check(it==sender);remote})
         check(plan.label(file)=="В очереди на отправку")
+        check(plan.label(damaged).contains("не прошёл проверку"))
+        check(plan.retryTicket(damaged)==null)
         val restart=MailPlan(app)
         check(!restart.deliverUsing {check(it==sender);remote})
         check(!restart.deliverUsing {error("Already accepted")})
         check(requests==2 && restart.label(file).startsWith("Принято сервером"))
+        check(restart.retryTicket(file)==null)
+        check(runCatching {restart.retry(uncertain)}.isFailure)
+        check(file.delete())
+        restart.create()
+        check(!file.exists() && "отсутствует" in restart.summary)
+        check(!restart.deliverUsing {error("Missing accepted copy must not be sent twice")})
+        file.writeBytes(prior)
+        check(FullBackup.open(file.readBytes(),code).sheets==initial.sheets)
         check(db.exportAll().sheets==after.sheets)
         check(stock.snapshot(catalog.catalog()).active().single().quantity.label()=="5,73")
         check(journal.commit(journal.history(expense.document).first().edit(),cancel=true))

@@ -254,6 +254,7 @@ def main():
         print("PASS API 36: K01-K08 restored from API 34, Excel equality and on-disk verification")
         adb("shell", "am", "force-stop", package)
         print("PASS API 36: Android queue, simulated retry and unchanged money and inventory")
+        print("PASS API 36: denied token, 401, interrupted upload, no duplicate, stale consent, replaced and missing archives, broken queue slot")
         ui.start()
         ui.credentials(True)
         ui.text("9544,50 ₽")
