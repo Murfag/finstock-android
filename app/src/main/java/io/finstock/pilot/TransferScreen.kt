@@ -18,6 +18,8 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
     val resolver=context.contentResolver
     val scope=journalScope()
     val db=app.db
+    var mailing by remember {mutableStateOf(false)}
+    var copy by remember {mutableStateOf<java.io.File?>(null)}
     var operation by remember {mutableStateOf("")}
     var file by remember {mutableStateOf<Uri?>(null)}
     var status by remember {mutableStateOf("")}
@@ -60,6 +62,12 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         file=null
         task {
             when(operation) {
+                "weekly"->withContext(Dispatchers.IO) {
+                    val bytes=requireNotNull(copy).inputStream().use {it.bounded()}
+                    requireNotNull(resolver.openOutputStream(uri,"wt")).use {it.write(bytes)}
+                    check(read(uri).contentEquals(bytes))
+                    "Копия сохранена"
+                }
                 "open","restore"->{
                     val next=withContext(Dispatchers.IO) {
                         val bytes=read(uri)
@@ -95,6 +103,17 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
             }
         }
     }
+    if(mailing) {
+        if(visible) BackHandler {mailing=false}
+        Sheet {
+            if(visible) {
+                TextButton({mailing=false}) {Text("Назад")}
+                Text(status)
+            }
+            MailScreen(app,key,saved,visible) {f->copy=f;operation="weekly";output.launch(f.name)}
+        }
+        return
+    }
     if(!visible) return
     BackHandler {if(!busy) close()}
     Sheet {
@@ -112,6 +131,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                 ToggleLabel("Заменить текущий профиль целиком. Записи не объединяются",replace) {replace=it}
                 Button({
                     task {
+                        if(MailPlan(app).active) throw ImportIssue("Перед заменой отключите еженедельные копии")
                         db.replace(trial)
                         preview=null;previous=null
                         db.salesDao().notices().filterNot {it.closed}.forEach {schedule(context,it)}
@@ -131,6 +151,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
             ToggleLabel("Ключ сохранён отдельно",saved) {saved=it}
             Button({operation="backup";output.launch("FinStock-"+LocalDate.now()+".fsb")},enabled=saved) {Text("Сохранить полную копию")}
         }
+        OutlinedButton({mailing=true}) {Text("Еженедельные копии и Gmail")}
         OutlinedTextField(typed,{if(it.length<=60) typed=it},label={Text("Ключ восстановления")},visualTransformation=PasswordVisualTransformation())
         OutlinedButton({operation="restore";input.launch(arrayOf("*/*"))},enabled=typed.trim().length==43) {Text("Проверить копию")}
         HorizontalDivider()

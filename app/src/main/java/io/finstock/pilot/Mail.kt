@@ -1,0 +1,185 @@
+package io.finstock.pilot
+
+import android.accounts.Account
+import android.accounts.AccountManager
+import android.app.job.*
+import android.content.*
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import kotlinx.coroutines.*
+import java.io.File
+import java.net.URL
+import java.security.KeyStore
+import java.time.*
+import java.util.Base64
+import javax.crypto.*
+import javax.crypto.spec.GCMParameterSpec
+import javax.net.ssl.HttpsURLConnection
+import org.json.JSONObject
+
+const val SEND_SCOPE="oauth2:https://www.googleapis.com/auth/gmail.send"
+private const val WEEKLY=1301
+private const val DISPATCH=1302
+private const val ALIAS="FinStock.schedule.v1"
+private const val RECIPIENT="recipient"
+private const val ACCOUNT="sender"
+private const val SECRET="secret"
+private const val ENABLED="enabled"
+private const val STATUS="status"
+private val mutex=kotlinx.coroutines.sync.Mutex()
+private fun key(create:Boolean):SecretKey {
+    val store=KeyStore.getInstance("AndroidKeyStore").apply {load(null)}
+    (store.getKey(ALIAS,null) as? SecretKey)?.let {return it}
+    require(create)
+    val builder=KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+        .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setKeySize(256)
+    return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore").apply {init(builder.build())}.generateKey()
+}
+private fun wrap(code:String):String {
+    val aes=Cipher.getInstance("AES/GCM/NoPadding")
+    aes.init(Cipher.ENCRYPT_MODE,key(true))
+    return Base64.getEncoder().encodeToString(aes.iv+aes.doFinal(code.toByteArray()))
+}
+private fun unwrap(secret:String):String {
+    val data=Base64.getDecoder().decode(secret)
+    val aes=Cipher.getInstance("AES/GCM/NoPadding")
+    aes.init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,data,0,12))
+    return aes.doFinal(data,12,data.size-12).decodeToString()
+}
+
+fun weekOf(date:LocalDate)=date.minusDays(date.dayOfWeek.value-1L).toString()
+fun validMail(to:String)=to.length in 5..200 && Regex("[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}").matches(to)
+fun emailPayload(to:String,week:String,bytes:ByteArray):ByteArray {
+    require(validMail(to) && LocalDate.parse(week).toString()==week && bytes.size in 1..MAX_FILE)
+    val encoded=Base64.getMimeEncoder().encodeToString(bytes)
+    val mime=listOf("To: $to","Subject: FinStock $week","MIME-Version: 1.0",
+        "Content-Type: application/octet-stream; name=\"FinStock-$week.fsb\"",
+        "Content-Disposition: attachment; filename=\"FinStock-$week.fsb\"",
+        "Content-Transfer-Encoding: base64","",encoded,"").joinToString("\r\n")
+    return ("{\"raw\":\""+Base64.getUrlEncoder().withoutPadding().encodeToString(mime.toByteArray())+"\"}").toByteArray()
+}
+
+class MailPlan(val app:PilotApplication) {
+    private val prefs=app.getSharedPreferences("schedule",Context.MODE_PRIVATE)
+    private val jobs=app.getSystemService(JobScheduler::class.java)
+    private val dir=File(app.filesDir,"weekly")
+    val active get()=prefs.getBoolean(ENABLED,false)
+    val recipient get()=prefs.getString(RECIPIENT,"").orEmpty()
+    val sender get()=prefs.getString(ACCOUNT,"").orEmpty()
+    val summary get()=listOf(prefs.getString(STATUS,"Расписание выключено"),prefs.getString("created",""),prefs.getString("accepted","")).filterNot {it.isNullOrEmpty()}.joinToString("\n")
+    private fun saveStatus(value:String) {prefs.edit().putString(STATUS,value).commit()}
+    private fun name(week:String)="copy_"+week
+    private fun requestSend() {
+        val job=JobInfo.Builder(DISPATCH,ComponentName(app,BackupJob::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
+            .setBackoffCriteria(15*60*1000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build()
+        check(jobs.schedule(job)==JobScheduler.RESULT_SUCCESS)
+    }
+    fun enable(code:String,address:String,account:String) {
+        require(code.length==43 && (address.isEmpty() || (validMail(address) && validMail(account))))
+        val config=uid()
+        check(prefs.edit().putString(SECRET,wrap(code)).putString(RECIPIENT,address).putString(ACCOUNT,account)
+            .putString("config",config).putBoolean(ENABLED,true).putString(STATUS,"Включено").commit())
+        val job=JobInfo.Builder(WEEKLY,ComponentName(app,BackupJob::class.java))
+            .setPeriodic(24*60*60*1000L).setPersisted(true).build()
+        if(jobs.schedule(job)!=JobScheduler.RESULT_SUCCESS) {disable();error("Расписание недоступно")}
+    }
+    fun disable() {
+        jobs.cancel(WEEKLY)
+        jobs.cancel(DISPATCH)
+        prefs.edit().remove(SECRET).remove(ACCOUNT).remove(RECIPIENT).remove("config")
+            .putBoolean(ENABLED,false).putString(STATUS,"Расписание выключено").commit()
+    }
+    fun files()=dir.listFiles().orEmpty().filter {it.extension=="fsb"}.sortedByDescending {it.name}
+    suspend fun create() {
+        mutex.lock()
+        try {
+            if(!active) return
+            val config=prefs.getString("config",null) ?: return
+            val week=weekOf(LocalDate.now())
+            val slot=name(week)
+            if(!prefs.contains(slot)) {
+                val code=unwrap(requireNotNull(prefs.getString(SECRET,null)))
+                val snap=app.db.exportAll()
+                val bytes=FullBackup.seal(snap,code)
+                dir.mkdirs()
+                val file=AtomicFile(File(dir,"$week.fsb"))
+                val stream=file.startWrite()
+                try {stream.write(bytes);file.finishWrite(stream)} catch(e:Exception) {file.failWrite(stream);throw e}
+                check(FullBackup.open(file.readFully(),code)==snap)
+                if(config!=prefs.getString("config",null)) return
+                check(prefs.edit().putString(slot,if(recipient.isBlank()) "local" else "queue:"+config)
+                    .putString("created","Копия "+LocalDateTime.now().withNano(0)+" · "+bytes.size+" байт").commit())
+                saveStatus(if(recipient.isBlank()) "Хранится на устройстве" else "Ожидает сеть")
+            }
+            if(recipient.isNotBlank() && files().any {prefs.getString(name(it.nameWithoutExtension),"")=="queue:"+config}) requestSend()
+        } finally {mutex.unlock()}
+    }
+    suspend fun deliver():Boolean {
+        mutex.lock()
+        try {
+            val config=prefs.getString("config",null) ?: return false
+            if(!active || recipient.isBlank()) return false
+            val auth=AccountManager.get(app)
+            val account=Account(sender,"com.google")
+            val token=runCatching {auth.getAuthToken(account,SEND_SCOPE,null,false,null,null).result.getString(AccountManager.KEY_AUTHTOKEN)}.getOrNull()
+            if(token.isNullOrBlank()) {saveStatus("Нет доступа Gmail. Проверьте подключение аккаунта.");return false}
+            for(file in files()) {
+                val week=file.nameWithoutExtension
+                val slot=name(week)
+                if(prefs.getString(slot,"")!="queue:"+config) continue
+                require(file.length() in 1L..MAX_FILE.toLong())
+                val bytes=file.readBytes()
+                FullBackup.open(bytes,unwrap(requireNotNull(prefs.getString(SECRET,null))))
+                val body=emailPayload(recipient,week,bytes)
+                if(!active || config!=prefs.getString("config",null)) return false
+                val http=URL("https://gmail.googleapis.com/gmail/v1/users/me/messages/send").openConnection() as HttpsURLConnection
+                try {
+                    http.connectTimeout=15000
+                    http.readTimeout=45000
+                    http.instanceFollowRedirects=false
+                    http.requestMethod="POST"
+                    http.setRequestProperty("Authorization","Bearer "+token)
+                    http.setRequestProperty("Content-Type","application/json")
+                    http.doOutput=true
+                    http.setFixedLengthStreamingMode(body.size)
+                    http.connect()
+                    if(!active || config!=prefs.getString("config",null)) return false
+                    check(prefs.edit().putString(slot,"uncertain").putString(STATUS,"Результат не подтверждён. Перед повтором проверьте почту.").commit())
+                    http.outputStream.use {it.write(body)}
+                    when(http.responseCode) {
+                        in 200..299->{
+                            val id=JSONObject(http.inputStream.use {it.bounded(65536)}.decodeToString()).getString("id")
+                            check(prefs.edit().putString(slot,"sent:"+id).putString("accepted","Gmail принял "+LocalDateTime.now().withNano(0)).putString(STATUS,"Принято сервером, доставка не проверена").commit())
+                        }
+                        429->{prefs.edit().putString(slot,"queue:"+config).commit();saveStatus("Ограничение Gmail, повтор позднее");return true}
+                        401,403->{prefs.edit().putString(slot,"denied").commit();saveStatus("Доступ Gmail отклонён. Файл сохранён.");return false}
+                        413->{prefs.edit().putString(slot,"tooLarge").commit();saveStatus("Слишком большое вложение. Файл сохранён.");return false}
+                        else->{saveStatus("Gmail не подтвердил отправку. Проверьте почту.");return false}
+                    }
+                } catch(_:java.io.IOException) {
+                    if(prefs.getString(slot,"")=="uncertain") return false
+                    saveStatus("Нет соединения. Ожидается повтор.")
+                    return true
+                } finally {http.disconnect()}
+            }
+            return false
+        } finally {mutex.unlock()}
+    }
+}
+class BackupJob:JobService() {
+    private val pending=mutableMapOf<Int,Job>()
+    override fun onStartJob(params:JobParameters):Boolean {
+        val plan=MailPlan(application as PilotApplication)
+        pending[params.jobId]=CoroutineScope(Dispatchers.IO).launch {
+            val again=try {if(params.jobId==WEEKLY) {plan.create();false} else plan.deliver()}
+                catch(e:CancellationException){throw e}
+                catch(_:Exception){getSharedPreferences("schedule",MODE_PRIVATE).edit().putString(STATUS,"Ошибка копии. Проверьте место и доступ.").apply();false}
+            withContext(Dispatchers.Main) {pending.remove(params.jobId);jobFinished(params,again)}
+        }
+        return true
+    }
+    override fun onStopJob(params:JobParameters):Boolean {pending.remove(params.jobId)?.cancel();return true}
+}
