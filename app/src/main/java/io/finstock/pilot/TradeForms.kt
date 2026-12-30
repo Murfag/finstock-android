@@ -12,8 +12,10 @@ data class TradeState(val data:Trading,val stock:Stock,val book:Ledger) {
     val suppliers=data.directory.filter { it.supplier }
     val places=stock.places.filterNot { it.archived }
     val catalog=stock.catalog
-    fun name(id:String?)=data.directory.find { it.id==id }?.name ?: "Не выбран"
-    fun item(id:String)=catalog.variants.first { it.id==id }
+    private val byParty by lazy {data.directory.associateBy {it.id}}
+    private val byVariant by lazy {catalog.variants.associateBy {it.id}}
+    fun name(id:String?)=byParty[id]?.name ?: "Не выбран"
+    fun item(id:String)=byVariant.getValue(id)
 }
 
 @Composable

@@ -43,14 +43,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             Figure(m.day,v.name+" · "+m.after+" "+a.sales.stock.catalog.typeOf(v).unit,values[m.id],m.reference)
         })
         table("Долги покупателей сейчас",a.sales.data.deals.map {d->Figure(d.day,a.sales.trade.name(d.customer),a.results.getValue(d.id).due,d.id)})
-        val trade=a.sales.trade.data
-        table("Долги поставщикам сейчас",trade.latest.flatMap {bill->
-            listOf("Товар","Доставка").mapNotNull {role->
-                val due=trade.invoice(bill).amount(role)-trade.paid(bill.id,role,a.book)
-                val id=if(role=="Товар") bill.supplier else bill.carrier ?: bill.supplier
-                if(due==0L) null else Figure(bill.day,a.sales.trade.name(id)+" · "+role,due,bill.id)
-            }
-        })
+        table("Долги поставщикам сейчас",a.supplierDues)
         table("Авансы покупателей сейчас",a.sales.receipts.values.mapNotNull {receipt->
             val value=a.sales.advance(receipt.document)
             if(value==0L) null else Figure(a.sales.cash.getValue(receipt.document).revision.day,

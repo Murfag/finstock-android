@@ -67,6 +67,7 @@ class MailPlan(val app:PilotApplication) {
     private val dir=File(app.filesDir,"weekly")
     val active get()=prefs.getBoolean(ENABLED,false)
     val recipient get()=prefs.getString(RECIPIENT,"").orEmpty()
+    val currentWeekExists get()=prefs.contains(name(weekOf(LocalDate.now())))
     val sender get()=prefs.getString(ACCOUNT,"").orEmpty()
     val summary get()=listOf(prefs.getString(STATUS,"Расписание выключено"),prefs.getString("created",""),prefs.getString("accepted","")).filterNot {it.isNullOrEmpty()}.joinToString("\n")
     private fun saveStatus(value:String) {prefs.edit().putString(STATUS,value).commit()}
@@ -81,7 +82,7 @@ class MailPlan(val app:PilotApplication) {
         require(code.length==43 && (address.isEmpty() || (validMail(address) && validMail(account))))
         val config=uid()
         check(prefs.edit().putString(SECRET,wrap(code)).putString(RECIPIENT,address).putString(ACCOUNT,account)
-            .putString("config",config).putBoolean(ENABLED,true).putString(STATUS,"Включено").commit())
+            .putString("config",config).putBoolean(ENABLED,true).putString(STATUS,if(currentWeekExists) "Копия этой недели уже создана. Новое расписание действует со следующей недели." else "Включено").commit())
         val job=JobInfo.Builder(WEEKLY,ComponentName(app,BackupJob::class.java))
             .setPeriodic(24*60*60*1000L).setPersisted(true).build()
         if(jobs.schedule(job)!=JobScheduler.RESULT_SUCCESS) {disable();error("Расписание недоступно")}

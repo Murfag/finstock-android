@@ -32,7 +32,8 @@ data class Invoice(val header:Purchase,val lines:List<PurchaseLine>) {
 
 data class Trading(val directory:List<Party>,val purchases:List<Purchase>,val lines:List<PurchaseLine>,val links:List<TradeLink>) {
     val latest=purchases.distinctBy { it.id }
-    fun invoice(bill:Purchase)=Invoice(bill,lines.filter { it.bill==bill.id && it.version==bill.version })
+    private val details by lazy {lines.groupBy {it.bill to it.version}}
+    fun invoice(bill:Purchase)=Invoice(bill,details[bill.id to bill.version].orEmpty())
     fun paid(id:String,role:String,book:Ledger):Long {
         val selected=links.filter { it.bill==id && it.role==role }.map { it.document }.toSet()
         return book.live.filter { it.revision.document in selected }.fold(0L) { a,r -> Math.addExact(a,kotlin.math.abs(r.amount)) }

@@ -85,4 +85,38 @@ class ReportDbTest {
             check(before==db.exportAll() && stock.snapshot(cat.catalog()).active().single().item.id==first)
         }
     }
+
+    @Test fun tenThousandReceiptsAndHistoricalDrilldown()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","film",1,"Рукав","295","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val base=db.analytics()
+            val n=10000
+            val start="2026-03-01"
+            val end="2026-03-02"
+            val items=List(n) {i->StockItem("i$i","v","s","b$i","1",100L+i,START_STOCK,"")}
+            val incoming=items.map {x->StockMove("r"+x.id,"a"+x.id,x.id,"s",start,START_STOCK,"0","1",x.cost,"")}
+            val departed=items.takeLast(n/2).map {x->StockMove("o"+x.id,"z"+x.id,x.id,"s",end,SHIP,"1","0",x.cost,"")}
+            val stock=base.sales.stock.copy(places=listOf(Place("s","Склад")),items=items,moves=incoming+departed)
+            val a=base.copy(sales=base.sales.copy(trade=base.sales.trade.copy(stock=stock)))
+            val mark=System.nanoTime()
+            val first=a.report(start,start,"FIFO").inventory.single()
+            val loaded=System.nanoTime()
+            check(first.value==items.sumOf {it.cost!!})
+            val second=a.comparison(start,end,"FIFO")
+            val filtered=System.nanoTime()
+            val remaining=second.chosen.inventory.single()
+            val rows=a.lotRows(remaining)
+            val opened=System.nanoTime()
+            println("SYNTHETIC_10000_NS first=${loaded-mark} change=${filtered-loaded} detail=${opened-filtered}")
+            check(remaining.value==items.takeLast(n/2).sumOf {it.cost!!})
+            check(rows.map {it.item}==items.take(n/2))
+            check(rows.sumOf {it.remainingCost!!}==second.actual.inventory.single().value)
+            check(a.lotRows(first).size==n && a.lotRows(first).all {it.events.size==1})
+            check(a.report(start,start,"FIFO").inventory.single()==first)
+            val closed=stock.copy(moves=stock.moves+departed.mapIndexed {i,r->r.copy(id="f$i",item="i$i",amount=items[i].cost)})
+            for(method in methods) check(a.sales.copy(trade=a.sales.trade.copy(stock=closed)).replay(method,end,emptyMap()).stockValues.isEmpty())
+        }
+    }
 }

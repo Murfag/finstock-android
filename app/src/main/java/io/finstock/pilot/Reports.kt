@@ -66,7 +66,11 @@ fun SalesState.replay(method:String,end:String,usage:Map<String,List<Usage>>):Ev
         }
         costs[m.id]=charge
         if(m.reason==USE) inputs.getOrPut(m.reference) {mutableListOf()}.add(m.copy(amount=charge))
-        if(method!=methods.first()) values[key]=queue.fold<CostLayer,Long?>(0L) {a,r->plusKnown(a,r.cost)}
+    }
+    // A report only needs the closing value. Folding all open layers after every
+    // receipt would visit n*(n+1)/2 entries for n rolls on the same shelf.
+    if(method!=methods.first()) for((key,queue) in layers) {
+        if(queue.isNotEmpty()) values[key]=queue.fold<CostLayer,Long?>(0L) {a,r->plusKnown(a,r.cost)}
     }
     if(method==methods.first()) {
         stock.on(end).filter {it.quantity.signum()>0}.groupBy {it.item.variant to it.item.place}.forEach {(k,l)->
@@ -76,7 +80,8 @@ fun SalesState.replay(method:String,end:String,usage:Map<String,List<Usage>>):Ev
     return Evaluation(costs,values)
 }
 
-data class Figure(val day:String,val title:String,val value:Long?,val document:String="")
+data class Figure(val day:String,val title:String,val value:Long?,val document:String="",val lot:Pair<String,String>?=null,
+    val purchaseRole:String="")
 fun List<Figure>.sumKnown():Long?=fold<Figure,Long?>(0L) {a,r->plusKnown(a,r.value)}
 data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val common:List<Figure>,
     val taxes:List<Figure>,val privateIncome:List<Figure>,val revenue:List<Figure>,val hours:BigDecimal,
@@ -92,6 +97,23 @@ data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val co
 data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,List<Usage>>) {
     val book=sales.trade.book
     val allocated=sales.trade.data.links.map {it.document}.toSet()+tax.payments.map {it.document}
+    private val places by lazy {sales.stock.places.associateBy {it.id}}
+    val supplierDues by lazy {
+        val trade=sales.trade.data
+        val paid=trade.links.groupBy {it.bill to it.role}
+        trade.latest.flatMap {h->
+            val invoice=trade.invoice(h)
+            listOf("Товар","Доставка").mapNotNull {k->
+                val total=paid[h.id to k].orEmpty().fold(0L) {n,l->
+                    val amount=sales.cash[l.document]?.amount ?: 0L
+                    Math.addExact(n,if(amount<0) Math.negateExact(amount) else amount)
+                }
+                val due=Math.subtractExact(invoice.amount(k),total)
+                if(due==0L) null else Figure(h.day,sales.trade.name(if(k=="Товар") h.supplier else h.carrier)+" · "+k,
+                    due,h.id,purchaseRole=k)
+            }
+        }
+    }
     val results by lazy {sales.data.deals.associate {it.id to sales.result(it)}}
     val events by lazy {sales.stock.moves.filter {it.reason in listOf(SHIP,USE)}.groupBy {it.reference}}
     val shipments by lazy {sales.data.transfers.groupBy {it.deal}}
@@ -146,7 +168,7 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         val bills=tax.latest.filter {client.isBlank() && it.business && it.end in range}
         val obligations=bills.map {Figure(it.end,it.name,it.total,it.id)}
         val inventory=e.stockValues.map { (key,value)->
-            Figure(last,sales.trade.item(key.first).name+" · "+sales.stock.places.first {it.id==key.second}.name,value)
+            Figure(last,sales.trade.item(key.first).name+" · "+places.getValue(key.second).name,value,lot=key)
         }
         return PeriodResult(earned,expected,common,obligations,personal,revenue,hours,timed,inventory,
             bills.count { !it.confirmed || tax.stale(it) })
@@ -154,7 +176,7 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
 }
 suspend fun PilotDb.analytics()=withTransaction {
     val sales=salesState()
-    Analytics(sales,taxes(),sales.shop.stages.associate {it.id to workshopDao().used(it.id)})
+    Analytics(sales,taxes(),workshopDao().allUsage().groupBy {it.action})
 }
 
 data class ClientFigures(val name:String,val quantities:Map<String,BigDecimal>,val delivered:List<Figure>,

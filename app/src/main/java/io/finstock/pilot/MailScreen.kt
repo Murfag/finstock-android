@@ -29,6 +29,8 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
         val name=result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
         if(result.resultCode==Activity.RESULT_OK && !name.isNullOrBlank()) {
             busy=true
+            consent=false
+            sender=""
             val account=Account(name,"com.google")
             try {
                 AccountManager.get(activity).getAuthToken(account,SEND_SCOPE,null,activity,{future->
@@ -66,14 +68,14 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
                 try {choose.launch(AccountManager.newChooseAccountIntent(null,null,arrayOf("com.google"),null,SEND_SCOPE,null,null))}
                 catch(_:Exception){status="Системный выбор аккаунта недоступен"}
             },enabled=!busy) {Text(if(sender.isBlank()) "Подключить Gmail" else sender)}
-            ToggleLabel("Разрешаю отправку копии за эту и следующие недели на указанный адрес",consent) {consent=it}
+            ToggleLabel(if(plan.currentWeekExists) "Разрешаю отправку со следующей недели на указанный адрес" else "Разрешаю отправку копии за эту и следующие недели на указанный адрес",consent) {consent=it}
         }
         Button({
             val to=if(online) email else ""
             val account=if(online) sender else ""
             task {plan.enable(code,to,account);plan.create()}
         },enabled=stored && code.isNotBlank() && !busy && (!online || (consent && validMail(email) && email==repeat && sender.isNotBlank()))) {
-            Text(if(online) "Включить и отправить копию" else "Включить локальные копии")
+            Text(if(plan.currentWeekExists) "Включить со следующей недели" else if(online) "Включить и отправить копию" else "Включить локальные копии")
         }
     }
     Text("Одна копия за календарную неделю. Повторное включение не заменяет файл той же недели.")

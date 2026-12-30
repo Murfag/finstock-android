@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -72,12 +73,14 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
         }
     }
     DisposableEffect(Unit) {refresh();onDispose {}}
+    val holder=rememberSaveableStateHolder()
     fun back() {
-        if(doc!=null) doc=null else if(details!=null) details=null else close()
+        if(doc!=null) {holder.removeState("entry");doc=null}
+        else if(details!=null) {holder.removeState("list");details=null} else close()
     }
     BackHandler {back()}
     val rows=details
-    key(rows!=null,doc,mode) {
+    holder.SaveableStateProvider(when {doc!=null->"entry";rows!=null->"list";else->"report-"+mode}) {
         Sheet {
             TextButton({back()}) {Text("Назад")}
             if(error.isNotBlank()) Text(error)
@@ -89,11 +92,16 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 val current=doc
                 if(current==null) {
                     Text("Расшифровка · "+rubles(rows.sumKnown()),style=MaterialTheme.typography.titleLarge)
-                    for(x in rows) TextButton({doc=x},enabled=x.document.isNotBlank()) {Text(dateLabel(x.day)+" · "+x.title+" · "+rubles(x.value))}
+                    ReportPage(rows) {x->TextButton({doc=x},enabled=x.document.isNotBlank() || x.lot!=null) {
+                        Text(dateLabel(x.day)+" · "+x.title+" · "+rubles(x.value))
+                    }}
                 } else {
                     val doc=current.document
                     Text(current.title,style=MaterialTheme.typography.titleLarge)
                     Text(dateLabel(current.day)+" · "+rubles(current.value))
+                    if(current.lot!=null) LotDetails(a,current,method)
+                    else if(current.purchaseRole.isNotBlank()) PurchaseDetails(a,current)
+                    else {
                     s.data.deals.find {it.id==doc}?.let {d->
                         Text(d.note)
                         s.sold(doc).forEach {l->Text(d.service.ifBlank {s.trade.item(l.variant).name}+" · "+l.quantity+" "+l.unit+" × "+l.price+" ₽")}
@@ -111,6 +119,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         }
                     }
                     a.tax.latest.find {it.id==doc}?.let {t->Text(t.source+" · "+t.reason+" · "+t.regime)}
+                    }
                 }
                 return@Sheet
             }
@@ -182,34 +191,23 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 }
                 "Склад"-> {
                     metric("Стоимость на "+last,r.inventory)
-                    val byPlace=s.stock.on(range.endInclusive).filter {it.quantity.signum()>0}.groupBy {it.item.place}
-                    for((site,items) in byPlace) {
-                        Text(s.stock.places.first {it.id==site}.name,style=MaterialTheme.typography.titleMedium)
-                        for((id,grouped) in items.groupBy {it.item.variant}) {
-                            val v=s.trade.item(id)
-                            val unit=s.stock.catalog.typeOf(v).unit
-                            val count=grouped.fold(java.math.BigDecimal.ZERO) {acc,x->acc+x.quantity}
-                            Text(v.name+" · "+count.label()+" "+unit+" · "+grouped.size+" поз.")
-                            for(x in grouped) {
-                                val value=x.item.measured.ifBlank {x.item.estimated}
-                                if(value.isNotEmpty()) {
-                                    val length=(number(value,12)*x.quantity).divide(number(x.item.initial),3,java.math.RoundingMode.HALF_UP)
-                                    Text((if(x.partial || x.item.measured.isBlank()) "≈ " else "")+length.label()+" м")
-                                }
-                            }
-                        }
+                    Text("Откройте позицию для просмотра партий и движений на конец периода.")
+                    ReportPage(r.inventory) {line->
+                        TextButton({details=r.inventory;doc=line}) {Text(line.title+" · "+rubles(line.value))}
                     }
                 }
                 "Производство"-> {
                     val times=s.shop.times.filter {it.day in range}
                     Text("Рабочее время "+times.sumOf {it.minutes?.toLong() ?: 0L}+" мин")
-                    for((activity,work) in times.groupBy {it.activity}) Text(activity+" · "+work.sumOf {it.minutes ?: 0}+" мин")
-                    for(c in s.shop.stages.filter {it.day in range}) {
+                    WorkChart(times)
+                    val targets=remember(s) {s.shop.plans.groupBy {it.batch to it.stage}}
+                    val outputs=remember(s) {s.shop.outputs.groupBy {it.action}}
+                    ReportPage(s.shop.stages.filter {it.day in range}) {c->
                         HorizontalDivider()
                         Text(dateLabel(c.day)+" · "+c.batch.take(6)+" · этап "+c.stage)
-                        for(t in s.shop.plans.filter {it.batch==c.batch && it.stage==c.stage && it.role==OUTPUT})
+                        for(t in targets[c.batch to c.stage].orEmpty().filter {it.role==OUTPUT})
                             Text("План "+s.trade.item(t.variant).name+" · "+t.need+" "+t.unit)
-                        for(y in s.shop.outputs.filter {it.action==c.id}) {
+                        for(y in outputs[c.id].orEmpty()) {
                             val x=s.items.getValue(y.item)
                             Text("Факт "+s.trade.item(x.variant).name+" · "+x.initial+" "+s.stock.catalog.typeOf(s.trade.item(x.variant)).unit)
                         }
@@ -272,11 +270,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 "Долги"-> {
                     Text("Текущие долги вне фильтра дат")
                     metric("Покупатели",s.data.deals.filter {a.results.getValue(it.id).due>0}.map {Figure(it.day,s.trade.name(it.customer),a.results.getValue(it.id).due,it.id)})
-                    val trade=s.trade.data
-                    metric("Поставщикам и перевозчикам",trade.latest.flatMap {h->
-                        listOf("Товар","Доставка").map {k->Figure(h.day,s.trade.name(if(k=="Товар") h.supplier else h.carrier),
-                            trade.invoice(h).amount(k)-trade.paid(h.id,k,a.book),h.id)}
-                    }.filter {it.value!=0L})
+                    metric("Поставщикам и перевозчикам",a.supplierDues)
                 }
             }
         }

@@ -53,6 +53,9 @@ class PurchaseDbTest {
             p.revise("b",1,lines.map {it.total},listOf("",""),400000,"c","Изменилась доставка")
             check(stock.snapshot(products).active().first { it.item.id==roll }.remainingCost==160000L)
             check(trade.trading().purchases.size==2)
+            val bills=db.analytics().supplierDues
+            check(bills.associate {it.purchaseRole to it.value}==mapOf("Товар" to 1600000L,"Доставка" to 300000L))
+            check(bills.all {it.document=="b"})
             val a=stock.receive("1","v","h",day,"",START_STOCK,listOf(Intake("10",180000))).single()
             val b=stock.receive("2","v","h",day,"",START_STOCK,listOf(Intake("12",252000))).single()
             stock.issue("3","h",day,SHIP,mapOf(b to "12"))

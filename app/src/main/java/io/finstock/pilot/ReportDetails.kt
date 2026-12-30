@@ -1,0 +1,93 @@
+package io.finstock.pilot
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+fun Analytics.lotRows(row:Figure):List<OnHand> {
+    val (variant,place)=requireNotNull(row.lot)
+    return sales.stock.on(row.day).filter {it.item.variant==variant && it.item.place==place && it.quantity.signum()>0}
+}
+
+@Composable
+fun <T> ReportPage(rows:List<T>,content:@Composable (T)->Unit) {
+    var offset by rememberSaveable {mutableIntStateOf(0)}
+    val start=offset.takeIf {it in rows.indices} ?: 0
+    val end=minOf(start+30,rows.size)
+    if(rows.isEmpty()) Text("Нет строк")
+    if(rows.size>30) Row {
+        TextButton({offset=start-30},enabled=start>0) {Text("Ранее")}
+        TextButton({},enabled=false) {Text("${start+1}–$end из ${rows.size}")}
+        TextButton({offset=end},enabled=end<rows.size) {Text("Далее")}
+    }
+    for(i in start until end) key(i) {content(rows[i])}
+}
+
+@Composable
+fun LotDetails(a:Analytics,row:Figure,method:String) {
+    val items by produceState<List<OnHand>?>(null,row) {
+        value=withContext(Dispatchers.Default) {a.lotRows(row)}
+    }
+    Text("Выбранная оценка группы · "+method)
+    Text("Ниже приведены физические остатки и их собственная себестоимость.")
+    val list=items
+    if(list==null) LinearProgressIndicator() else {
+        val v=a.sales.trade.item(requireNotNull(row.lot).first)
+        val unit=a.sales.stock.catalog.typeOf(v).unit
+        Text("Всего "+list.fold(java.math.BigDecimal.ZERO) {sum,x->sum+x.quantity}.label()+" "+unit)
+        ReportPage(list) {x->
+            HorizontalDivider()
+            Text(x.item.source+" · "+x.item.batch+" · "+x.item.id.take(8))
+            Text(x.quantity.label()+" "+unit+" · "+rubles(x.remainingCost))
+            val span=x.item.measured.ifBlank {x.item.estimated}
+            if(span.isNotEmpty()) {
+                val length=(number(span,12)*x.quantity).divide(number(x.item.initial),3,java.math.RoundingMode.HALF_UP)
+                Text((if(x.partial || x.item.measured.isBlank()) "≈ " else "")+length.label()+" м")
+            }
+            var open by remember(x.item.id) {mutableStateOf(false)}
+            TextButton({open=!open}) {Text(if(open) "Свернуть" else "Движения · "+x.events.size)}
+            if(open) ReportPage(x.events) {m->
+                Text(dateLabel(m.day)+" · "+m.reason+" · "+m.before+" → "+m.after+" "+unit+" · "+rubles(m.amount)+" · "+m.action.take(8))
+            }
+        }
+    }
+}
+
+@Composable
+fun PurchaseDetails(a:Analytics,row:Figure) {
+    val t=a.sales.trade
+    val bill=t.data.latest.first {it.id==row.document}
+    val invoice=t.data.invoice(bill)
+    Text("Закупка "+bill.id.take(8)+" · версия "+bill.version)
+    Text("Начислено · "+rubles(invoice.amount(row.purchaseRole)))
+    if(bill.note.isNotBlank()) Text(bill.note)
+    for(line in invoice.lines) Text(t.item(line.variant).name+" · "+rubles(line.total)+" · доставка "+rubles(line.shipping))
+    Text("Оплаты по статье «"+row.purchaseRole+"»")
+    val payments=t.data.links.filter {it.bill==bill.id && it.role==row.purchaseRole}.mapNotNull {a.sales.cash[it.document]}
+    ReportPage(payments) {p->Text(dateLabel(p.revision.day)+" · "+t.book.wallets.first {it.id==p.wallet}.name+" · "+rubles(p.amount))}
+}
+
+@Composable
+fun WorkChart(times:List<WorkLog>) {
+    var byDay by remember {mutableStateOf(false)}
+    ToggleLabel("По дням работы",byDay) {byDay=it}
+    val groups=remember(times,byDay) {times.groupBy {if(byDay) it.day else it.activity}.toSortedMap().toList()}
+    val max=groups.maxOfOrNull {(_,rows)->rows.sumOf {it.minutes?.toLong() ?: 0L}}?.coerceAtLeast(1L) ?: 1L
+    key(byDay) {
+        ReportPage(groups) { (title,list)->
+            var open by remember(title) {mutableStateOf(false)}
+            val total=list.sumOf {it.minutes?.toLong() ?: 0L}
+            val missing=list.count {it.minutes==null}
+            TextButton({open=!open}) {Text((if(byDay) dateLabel(title) else title)+" · "+total+" мин"+
+                if(missing>0) " · нет времени у "+missing else "")}
+            LinearProgressIndicator(progress={total.toFloat()/max},modifier=Modifier.fillMaxWidth())
+            if(open) ReportPage(list) {r->
+                Text(dateLabel(r.day)+" · "+r.activity+" · "+(r.minutes?.let {"$it мин"} ?: "Время неизвестно")+" · "+r.note)
+            }
+        }
+    }
+}

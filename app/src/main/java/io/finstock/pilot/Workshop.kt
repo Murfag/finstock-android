@@ -72,6 +72,9 @@ fun earnedPerHour(profit:Long?,hours:BigDecimal?):Long? {
 abstract class WorkshopDao {
     @Query("SELECT * FROM Production ORDER BY rowid DESC") abstract suspend fun batches():List<Production>
     @Query("SELECT * FROM Target WHERE batch=:batch ORDER BY position") abstract suspend fun plan(batch:String):List<Target>
+    @Query("SELECT * FROM Usage ORDER BY rowid") abstract suspend fun allUsage():List<Usage>
+    @Query("SELECT * FROM Target ORDER BY batch,position") abstract suspend fun allTargets():List<Target>
+    @Query("SELECT * FROM YieldRow ORDER BY action,position") abstract suspend fun allYields():List<YieldRow>
     @Query("SELECT * FROM Completion ORDER BY rowid") abstract suspend fun finished():List<Completion>
     @Query("SELECT * FROM Usage WHERE action=:action") abstract suspend fun used(action:String):List<Usage>
     @Query("SELECT * FROM YieldRow WHERE action=:action ORDER BY position") abstract suspend fun output(action:String):List<YieldRow>
@@ -217,5 +220,8 @@ data class ShopData(val batches:List<Production>,val stages:List<Completion>,val
 suspend fun WorkshopDao.data():ShopData {
     val batches=batches()
     val stages=finished()
-    return ShopData(batches,stages,batches.flatMap {plan(it.id)},times(),goal()?.rate,stages.flatMap {output(it.id)})
+    val targets=allTargets().groupBy {it.batch}
+    val yields=allYields().groupBy {it.action}
+    return ShopData(batches,stages,batches.flatMap {targets[it.id].orEmpty()},times(),goal()?.rate,
+        stages.flatMap {yields[it.id].orEmpty()})
 }
