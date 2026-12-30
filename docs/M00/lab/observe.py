@@ -191,7 +191,7 @@ def wallet(nodes, name='Pilot', amount='10000'):
     return nodes
 
 
-def record(nodes,title,amount,category,empty=False,account='Pilot',previous=False):
+def record(nodes,title,amount,category,empty=False,account='Pilot',previous=False,description=None):
     if not home(nodes):
         nodes = restart()
     nodes = action(nodes,title,'new-'+title,True)
@@ -230,6 +230,14 @@ def record(nodes,title,amount,category,empty=False,account='Pilot',previous=Fals
             nodes = tap(choices[category],'choose-child')
         else:
             nodes = action(nodes,category,'choose-category')
+    if description:
+        comment = next((p for p in nodes if p['widget']=='EditText' and p['point'][1]>1200),None)
+        if not comment or comment['label']:
+            raise RuntimeError('No empty description')
+        fill(comment,description)
+        nodes = snapshot('record-description')
+        if not find(nodes,description):
+            raise RuntimeError('Description mismatch')
     if previous:
         nodes = previous_day(nodes)
     if not find(nodes,account):
@@ -810,7 +818,56 @@ def growth(nodes):
         expect_amount(nodes,amount,'expense comparison')
 
 
-def restore_trial(nodes):
+def search_trial(nodes):
+    wallet(nodes)
+    record(restart(),'Расходы','125.50','Другое',description='Metro')
+    record(restart(),'Расходы','800','Другое',description='Taxi')
+    journal=action(restart(),'Денежные перемещения','search-journal')
+    expect_amount(journal,r'125[.,]50 ₽','journal')
+    expect_amount(journal,r'800[.,]00 ₽','journal')
+    tool=next((x for x in journal if x['tap'] and x['widget']=='View'
+               and x['point'][1]<270 and 740<x['point'][0]<925),None)
+    if tool:
+        nodes=tap(tool,'search-tools')
+        keyboard()
+        nodes=snapshot('search-ready')
+        nodes=action(nodes,'Поиск|Поиск по тексту|Текст','search-text')
+        fields=[n for n in nodes if n['widget']=='EditText']
+        if len(fields)==1 and not fields[0]['label']:
+            fill(fields[0],'Metro')
+            nodes=snapshot('search-value')
+            if find(nodes,'Metro'):
+                action(nodes,'Применить|Показать|Найти|Готово','search-apply')
+                snapshot('search-filtered')
+
+
+def archive_trial(nodes):
+    wallet(nodes)
+    record(restart(),'Расходы','125.50','Другое')
+    wallet(restart(),'Spare','50')
+    nodes=action(restart(),'Кошельки','original-wallets')
+    expect_amount(nodes,r'9\s*874[.,]50 ₽','before rename')
+    nodes=action(nodes,'Pilot','wallet-details')
+    nodes=action(nodes,'Изменить|Редактировать','wallet-edit')
+    field=next((n for n in nodes if n['widget']=='EditText' and n['label']=='Pilot'),None)
+    if field:
+        shell('input','tap',*field['point'])
+        shell('input','keyevent',123)
+        type_slowly('Two')
+        keyboard()
+        nodes=snapshot('wallet-new-name')
+        if find(nodes,'PilotTwo'):
+            action(nodes,'Сохранить|Готово','wallet-renamed')
+            nodes=action(restart(),'Кошельки','after-rename')
+            if find(nodes,'PilotTwo'):
+                expect_amount(nodes,r'9\s*874[.,]50 ₽','after rename')
+                nodes=action(nodes,'PilotTwo','rename-details')
+    nodes=action(nodes,'Скрыть|В архив|Архивировать','archive-wallet')
+    action(restart(),'Кошельки','after-archive')
+    action(restart(),'Денежные перемещения','after-archive-journal')
+
+
+def restore_trial(nodes, conflict=False):
     # The only source is the just-created, validated one-row sample on this AVD.
     wallet(nodes)
     record(restart(),'Расходы','125.50','Другое')
@@ -839,6 +896,10 @@ def restore_trial(nodes):
         raise RuntimeError('Storage not set up')
     subprocess.run(['adb','push',str(path),'/sdcard/'+FOLDER+'/sample.data'],check=True)
     for i in ('first','again'):
+        if i=='again' and conflict:
+            record(restart(),'Доходы','800','Зарплата')
+            extra=action(restart(),'Кошельки','intermediate-wallets')
+            expect_amount(extra,r'10\s*674[.,]50 ₽','before conflict')
         nodes=action(open_export(False),'Импорт',i+'-import')
         nodes=action(nodes,'Укажите файл',i+'-choose')
         if not find(nodes,r'sample[.]data') and find(nodes,FOLDER):
@@ -856,6 +917,10 @@ def restore_trial(nodes):
         snapshot(i+'-result')
         balance=action(restart(),'Кошельки',i+'-wallets')
         journal=action(restart(),'Денежные перемещения',i+'-journal')
+        if conflict and i=='again':
+            if not find(journal,r'125[.,]50 ₽'):
+                raise RuntimeError('Missing original expense')
+            return
         expect_amount(balance,r'9\s*874[.,]50 ₽',i+' wallet')
         amounts=[p['label'] for p in journal if p['label'].endswith('₽')]
         if len(amounts)!=1 or not find(journal,r'125[.,]50 ₽'):
@@ -923,8 +988,9 @@ if __name__ == '__main__':
     initial = start()
     if not home(initial):
         raise SystemExit('Home screen differs from the baseline. Inspect launch observations.')
-    # Choose the current checkpoints on three independent, empty profiles.
-    suites={'forms':currency_share,'reports':growth,'calculator':calculator,'restore':restore_trial,
+    # Each scenario starts from a separate empty emulator.
+    suites={'conflict':lambda n: restore_trial(n,True),'search':search_trial,'archive':archive_trial,
+            'forms':currency_share,'reports':growth,'calculator':calculator,'restore':restore_trial,
             'category_totals':category_totals,'borrow':lambda n: debt_form(n, borrow=True),
             'settings':budget_form,'exchange_export':exchange_export,'backup':backup,'debt':debt_form,'lend':debt_form,
             'income_series':income_series,'transfer_series':transfer_series,

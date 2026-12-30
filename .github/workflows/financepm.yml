@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [forms, reports, settings, restore, lend]
+        scenario: ${{ fromJSON(contains(github.event.head_commit.message, '[paths]') && '["search","archive","conflict"]' || '["forms","reports","settings","restore","lend","search","archive","conflict"]') }}
     env:
       SCENARIO: ${{ matrix.scenario }}
     runs-on: ubuntu-latest
