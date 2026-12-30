@@ -257,3 +257,23 @@ fun Analytics.compareWork(result:PeriodResult,by:String):List<WorkResult> {
         WorkResult(name,lines,timed,total)
     }.sortedBy {it.name}
 }
+
+data class CostComparison(val actual:PeriodResult,val chosen:PeriodResult) {
+    private fun difference(x:Long?,base:Long?)=if(x==null || base==null) null else Math.subtractExact(x,base)
+    val resultDelta=difference(chosen.gross,actual.gross)
+    val expectedDelta=difference(chosen.expected.sumKnown(),actual.expected.sumKnown())
+    val inventoryDelta=difference(chosen.inventory.sumKnown(),actual.inventory.sumKnown())
+    val beforeDelta=difference(chosen.before,actual.before)
+    val missing=buildList {
+        fun collect(kind:String,rows:List<Figure>) {
+            for(row in rows) if(row.value==null) add(row.copy(title=kind+" · "+row.title))
+        }
+        collect("Сделки",chosen.earned)
+        collect("Ожидается",chosen.expected)
+        collect("Общие расходы",chosen.common)
+        collect("Остатки",chosen.inventory)
+        collect("Личные доходы",chosen.privateIncome)
+    }
+}
+fun Analytics.comparison(first:String,last:String,method:String,client:String="",selected:PeriodResult=report(first,last,method,client))=
+    CostComparison(if(method==methods.first()) selected else report(first,last,methods.first(),client),selected)

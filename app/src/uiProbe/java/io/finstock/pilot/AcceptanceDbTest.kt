@@ -47,6 +47,10 @@ class AcceptanceDbTest {
                 sales.receipt("client",SettlementInput("",first,150000,"w"),mapOf("d" to 150000L))
                 val r=db.analytics().report(first,end,methods[0])
                 check(r.revenue.sumKnown()==150000L && r.net==if(delayed) 60000L else null)
+                if(!delayed) {
+                    val missing=db.analytics().comparison(first,end,methods.first()).missing
+                    check(missing.size==2 && missing.all {it.value==null} && missing.any {it.document=="d"})
+                }
                 if(delayed) p.revise("bill",1,listOf(180000L),listOf("10"),20000L,"client","Поздний счёт")
                 else db.completeOpeningCost(item.id,200000,"Сверено по накладной")
                 check(runCatching {db.completeOpeningCost(item.id,250000,"Повтор")}.isFailure)

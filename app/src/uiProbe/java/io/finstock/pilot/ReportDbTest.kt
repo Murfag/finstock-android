@@ -47,4 +47,42 @@ class ReportDbTest {
             check(listOf(Figure(day,"Нет стоимости",null)).sumKnown()==null)
         } finally {db.close()}
     }
+
+    @Test fun oneClientMixedDeliveriesAndAlternativeLayers()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val day="2026-03-01"
+            val date="2026-03-17"
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.tradeDao().saveParty(Party("client","Покупатель",city="Город",channel="Площадка",customer=true))
+            val cat=db.catalogDao()
+            cat.seed()
+            cat.createVariant(Variant("v","film",1,"Рукав","295","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Склад"))
+            val first=stock.receive("first","v","s",day,"",START_STOCK,listOf(Intake("10",180000))).single()
+            val second=stock.receive("second","v","s",day,"",START_STOCK,listOf(Intake("12",252000))).single()
+            val sales=Sales(db)
+            sales.create(Deal("goods","client",date),listOf(Sold("goods","v","12","295","кг")))
+            sales.deliver(Handover("ship","goods",date,"s"),mapOf(second to "12"))
+            sales.create(Deal("service","client",date,service="Установка"),listOf(Sold("service","work","1","500","услуга")))
+            sales.deliver(Handover("done","service",date),emptyMap())
+            sales.receipt("client",SettlementInput("",date,374000,"card"),mapOf("goods" to 354000L,"service" to 20000L))
+            val before=db.exportAll()
+            val a=db.analytics()
+            for((i,method) in methods.withIndex()) {
+                val comparison=a.comparison(day,date,method)
+                val diff=listOf(0L,16364L,30000L)[i]
+                check(comparison.resultDelta==diff && comparison.beforeDelta==diff && comparison.inventoryDelta==diff)
+                check(comparison.expectedDelta==0L && comparison.missing.isEmpty())
+                val g=a.clientsFor(day..date,"client","Клиент",comparison.chosen.revenue).single()
+                check(g.quantities.mapValues {it.value.label()}==mapOf("кг" to "12","услуга" to "1"))
+                check(g.delivered.sumKnown()==404000L && g.open.sumKnown()==30000L && g.received.sumKnown()==374000L)
+                check(g.recognized.sumKnown()==354000L && comparison.chosen.expected.sumKnown()==50000L)
+                if(i!=0) check(statementRows(a,day,date,method).table("Итоги").rows.single {
+                    it[1]?.startsWith("Отклонение результата сделок")==true
+                }[2]==display(diff).replace(',','.'))
+            }
+            check(before==db.exportAll() && stock.snapshot(cat.catalog()).active().single().item.id==first)
+        }
+    }
 }

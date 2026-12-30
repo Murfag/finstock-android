@@ -16,6 +16,15 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     if(client=="") lines.addAll(listOf(Figure(last,"Общие расходы",r.common.sumKnown()),Figure(last,"До налогов",r.before),
         Figure(last,"Налоги ИП · проверить "+r.adjustments,r.taxes.sumKnown()),Figure(last,"Чистая прибыль",r.net),
         Figure(last,"Личные доходы с ИП",r.personal)))
+    if(method!=methods.first()) {
+        val delta=a.comparison(first,last,method,client,r)
+        lines.add(Figure(last,"Отклонение результата сделок от оценки по экземпляру",delta.resultDelta))
+        lines.add(Figure(last,"Отклонение ожидаемого результата",delta.expectedDelta))
+        if(client.isBlank()) {
+            lines.add(Figure(last,"Отклонение до налогов",delta.beforeDelta))
+            lines.add(Figure(last,"Отклонение стоимости запасов",delta.inventoryDelta))
+        }
+    }
     table("Итоги",lines)
     table("Сделки",r.earned)
     table("Ожидается",r.expected)

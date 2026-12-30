@@ -54,7 +54,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     var details by remember {mutableStateOf<List<Figure>?>(null)}
     var doc by remember {mutableStateOf<Figure?>(null)}
     var error by remember {mutableStateOf("")}
-    var result by remember {mutableStateOf<PeriodResult?>(null)}
+    var comparison by remember {mutableStateOf<CostComparison?>(null)}
     var applied by remember {mutableStateOf(emptyList<String>())}
     var busy by remember {mutableStateOf(false)}
     fun refresh() {
@@ -64,7 +64,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
         scope.launch {
             try {
                 val source=model ?: db.analytics().also {model=it}
-                result=withContext(Dispatchers.Default) {source.report(parseDate(args[0]),parseDate(args[1]),args[2],args[3])}
+                comparison=withContext(Dispatchers.Default) {source.comparison(parseDate(args[0]),parseDate(args[1]),args[2],args[3])}
                 applied=args
                 error=""
             } catch(_:Exception){error="Не удалось рассчитать отчёт. Проверьте даты и исходные данные."}
@@ -121,12 +121,24 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
             Choice("Оценка",method,methods,{it}) {method=it}
             Choice("Клиент для прибыли",client,listOf("")+s.clients.map {it.id},{if(it=="") "Все" else s.trade.name(it)}) {client=it}
             Button({refresh()},enabled=!busy) {Text("Рассчитать")}
-            val r=result ?: return@Sheet
+            val compare=comparison ?: return@Sheet
+            val r=compare.chosen
             if(applied!=listOf(first,last,method,client)) {Text("Примените новые параметры");return@Sheet}
             val range=parseDate(first)..parseDate(last)
             fun selectRows(list:List<Figure>) {details=list}
             @Composable fun metric(title:String,lines:List<Figure>,value:Long?=lines.sumKnown()) {
                 TextButton({details=lines}) {Text(title+" · "+rubles(value))}
+            }
+            if(mode in listOf("Бизнес","Склад","Производство","Доходность")) {
+                if(method!=methods.first()) {
+                    Text("Отклонение от оценки по экземпляру",style=MaterialTheme.typography.titleMedium)
+                    Text("По сделкам "+rubles(compare.resultDelta)+" · ожидается "+rubles(compare.expectedDelta))
+                    if(client.isBlank()) Text("До налогов "+rubles(compare.beforeDelta)+" · запасы "+rubles(compare.inventoryDelta))
+                    Text("Изменён только отчёт. Физические остатки не менялись.")
+                }
+                if(compare.missing.isNotEmpty()) TextButton({details=compare.missing}) {
+                    Text("Без полной оценки · "+compare.missing.size)
+                }
             }
             when(mode) {
                 "Бизнес"-> {
@@ -247,7 +259,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                             try {
                                 db.reconcileExpense(target,row,party,remove)
                                 model=null
-                                result=null
+                                comparison=null
                                 busy=false
                                 refresh()
                             } catch(_:Exception) {
