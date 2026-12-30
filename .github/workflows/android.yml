@@ -22,7 +22,7 @@ jobs:
       - name: Check Gradle and synthetic import fixtures
         run: |
           echo '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
-          python3 tools/test_financepm.py
+          python3 -m unittest discover -s tools
       - name: Build and verify
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -32,10 +32,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Run journal on a clean Android 14 emulator
-        timeout-minutes: 12
+        timeout-minutes: 16
         run: tools/ci-device.sh 34
-      - name: Restore journal on an independent Android 16 emulator
-        timeout-minutes: 12
+      - name: Restore journal and probe Excel on an independent Android 16 emulator
+        timeout-minutes: 16
         run: tools/ci-device.sh 36
       - name: Remove temporary transfer material
         if: always()

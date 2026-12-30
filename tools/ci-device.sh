@@ -50,6 +50,11 @@ for i in {1..120}; do
             tools/android-smoke.sh accounting
         fi
         python3 tools/transfer-device.py
+        if [[ "$api" == 36 ]]; then
+            ./gradlew --no-daemon -PexcelProbe :app:testDebugUnitTest :app:assembleDebug
+            tools/android-smoke.sh excel
+            tools/legacy-smoke.sh
+        fi
         exit 0
     fi
     sleep 2

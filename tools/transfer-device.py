@@ -1,5 +1,7 @@
 """Hand off only a synthetic journal between two clean, ephemeral CI emulators."""
 import os
+from datetime import date
+from mail_probe import Outbox, receive
 import subprocess
 from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
@@ -40,6 +42,21 @@ def main():
             blob = adb("exec-out", "run-as", package, "cat", "files/" + name, binary=True)
             if not (blob.startswith(b"FinStock:pilot:1") if name.endswith(".fsb") else len(blob) == 43):
                 raise RuntimeError("Missing or invalid transfer file")
+            if name.endswith(".fsb"):
+                # Simulate the Gmail API locally. Never include the key in MIME.
+                sent = []
+                def fake(request):
+                    sent.append(receive(request))
+                    return 200, "simulation"
+                queue = Outbox(":memory:")
+                day = date(2026, 12, 30)
+                queue.enqueue(day, blob)
+                if (queue.tick(day, 0, False, fake) != "pending" or sent or
+                        queue.tick(day, 1, True, fake) != "sent" or sent != [blob]):
+                    raise RuntimeError("MIME simulation failed")
+                queue.db.close()
+                blob = sent[0]
+                print("PASS offline MIME simulation: encrypted attachment unchanged")
             (area / name).write_bytes(blob)
         print("PASS API 34: encrypted journal exported")
     else:

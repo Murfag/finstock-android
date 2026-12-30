@@ -6,7 +6,7 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.apache.poi.ss.usermodel.*;
 import org.dhatim.fastexcel.reader.ReadableWorkbook;
 
-// JVM-only format comparison. No access to files, phones or user records.
+// JVM format comparison. Optional synthetic file under build/legacy for the emulator.
 public final class WorkbookInterop {
     private static final String SHEET = "Поступления";
     private static final String CODE = "00000000000123456789";
@@ -53,7 +53,10 @@ public final class WorkbookInterop {
     }
 
     public static void main(String[] args) throws Exception {
-        readPoi(fromPoi(new HSSFWorkbook()), true);
+        byte[] legacy = fromPoi(new HSSFWorkbook());
+        readPoi(legacy, true);
+        if (args.length == 1 && "fixture".equals(args[0]))
+            java.nio.file.Files.write(java.nio.file.Path.of("build/legacy/sample.xls"), legacy);
         System.out.println("PASS: POI XLS -> POI");
         readPoi(fromFast(), false);
         System.out.println("PASS: FastExcel XLSX -> POI");

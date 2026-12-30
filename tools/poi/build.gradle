@@ -8,3 +8,19 @@ dependencies {
     implementation 'org.dhatim:fastexcel-reader:0.20.4'
 }
 application { mainClass = 'WorkbookInterop' }
+
+// Separate classpath for the legacy XLS reader. This never changes the app APK.
+configurations { legacy }
+dependencies { legacy 'org.apache.poi:poi:5.4.1' }
+tasks.register('legacyFixture', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'WorkbookInterop'
+    args 'fixture'
+    doFirst {
+        delete layout.buildDirectory.dir('legacy')
+        copy {
+            from configurations.legacy
+            into layout.buildDirectory.dir('legacy')
+        }
+    }
+}
