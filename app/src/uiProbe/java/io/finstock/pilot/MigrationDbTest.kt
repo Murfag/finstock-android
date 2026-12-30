@@ -1,0 +1,76 @@
+package io.finstock.pilot
+
+import androidx.room.Room
+import kotlinx.coroutines.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[34])
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class MigrationDbTest {
+    private val context get()=RuntimeEnvironment.getApplication()
+    private val opts=Cutover("2026-12-30",2026,"Склад","Europe/Moscow",emptyMap())
+    private val sample="""{"version":2,
+        "accounts":[{"id":11,"name":"Дом","active":1,"currencyId":1,"balance":"10000.0"},{"id":12,"name":"Поездки","active":1,"currencyId":2,"balance":"0.0"}],
+        "currencies":[{"id":1,"shortName":"руб.","point":0},{"id":2,"shortName":"USD","point":2}],
+        "categories":[{"id":2,"type":2,"name":"Кафе","parentId":1},{"id":1,"type":2,"name":"Еда","parentId":0}],
+        "transactions":[
+        {"id":"a","available":1,"source":0,"type":2,"sum":"125.5","date":"1704067200000","categoryId":2,"accountId":11},
+        {"id":"b","available":1,"source":0,"type":2,"sum":"125.5","date":"1704067200000","categoryId":2,"accountId":11},
+        {"id":"c","available":1,"source":1,"type":2,"sum":"8300.0","date":"1704067200000","accountId":11},
+        {"id":"d","available":1,"source":1,"type":1,"sum":"100.0","date":"1704067200000","accountId":12},
+        {"id":"e","available":1,"source":3,"type":1,"sum":"10.0","date":"1704067200000","accountId":12}],
+        "transfers":[{"id":"p","available":1,"transactionIdFrom":"c","transactionIdTo":"d"}]}"""
+    @Test fun stageAndRestore()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val empty=db.exportAll()
+            val m=db.migrate(context,sample,true,opts)
+            check(m.archive.count {it.type==REVIEW}==1)
+            check(empty==db.exportAll())
+            db.replace(m.trial)
+            val book=db.journal().ledger()
+            check(book.balances==mapOf("pm-11" to 144900L,"pm-12" to 10000L))
+            check(book.live.size==3 && book.live.count {it.revision.kind==2}==1)
+            check(Directory(book.categories).path("pm-2")=="Еда → Кафе")
+            check(db.migrate(context,sample,true,opts).trial.same)
+            val note="""[ ] ПНД Прозрачная
+[X] 10см40мк 295р./кг 5кг;5кг;5кг;5кг;5,2кг(420м);4.6кг;
+[ ] 40см 80мк 295р./кг24.7кг;26 5кг;
+22.11
+1.5кг(125шт.37см)8.9кг остаток
+27.11
+20см80мк 7.8кг(1000шт.25см)3.6кг остаток
+8кг(100шт.35см)"""
+            val n=db.migrate(context,note,false,opts)
+            check(n.archive.count {it.type==REVIEW}==3) {n.archive.map {it.line to it.type}.toString()}
+            check(n.archive.single {it.type==ARCHIVE}.day=="2026-11-27")
+            check(db.stockDao().items().isEmpty())
+            val no=db.migrate(context,note,false,opts.copy(ignored=setOf(2)))
+            check(no.trial.next.table("StockItem").rows.isEmpty())
+            db.replace(n.trial)
+            val items=db.stockDao().items()
+            check(items.size==6 && items.all {it.cost==null} && items.sumOf {number(it.initial)}.label()=="29,8")
+            check(items[4].measured=="420")
+            check(db.migrate(context,note,false,opts).trial.same)
+            check(db.exportAll()==Exchange.read(Exchange.write(db.exportAll())))
+            db.replace(db.inspect(empty))
+            check(db.exportAll()==empty)
+        } finally {db.close()}
+    }
+    @Test fun rejectAmbiguity()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            for(raw in listOf(sample.replace("From\":\"c","From\":\"z"),sample.replace("\"version\":2","\"version\":2,\"version\":2"),
+                sample.replace("\"id\":\"b","\"id\":\"a"),sample.replace("USD","?"))) {
+                check(runCatching {db.migrate(context,raw,true,opts)}.isFailure)
+            }
+            check(db.journal().wallets().isEmpty())
+        } finally {db.close()}
+    }
+}

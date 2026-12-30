@@ -1,0 +1,167 @@
+package io.finstock.pilot
+
+import android.util.JsonReader
+import android.util.JsonToken
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Currency
+
+private data class PmRow(val section:String,val line:Int,val fields:Map<String,String>) {
+    operator fun get(field:String)=fields[field].orEmpty()
+    val id get()=this["id"].also {require(it.isNotBlank() && it.length<=128)}
+    val active get()=this["available"]=="1"
+    fun minor(field:String)=number(this[field],2).movePointRight(2).longValueExact()
+    fun time()=Instant.ofEpochMilli(this["date"].toLong())
+    fun kind()=when(this["type"]) {"1"->1;"2"->0;else->throw ImportIssue("Неизвестный тип · "+line)}
+}
+private fun readPm(raw:String):List<PmRow> {
+    val result=mutableListOf<PmRow>()
+    val sections=mutableSetOf<String>()
+    JsonReader(raw.reader()).use {j->
+        j.beginObject()
+        while(j.hasNext()) {
+            val name=j.nextName()
+            require(sections.add(name))
+            if(name=="version") {
+                if(j.nextString()!="2") throw ImportIssue("Поддерживается только FinancePM JSON v2")
+                continue
+            }
+            j.beginArray()
+            val ids=mutableSetOf<String>()
+            while(j.hasNext()) {
+                require(result.size<30000)
+                j.beginObject()
+                val values=linkedMapOf<String,String>()
+                while(j.hasNext()) {
+                    val key=j.nextName()
+                    require(key !in values && key.length<=128 && values.size<80)
+                    values[key]=when(j.peek()) {
+                        JsonToken.NULL->{j.nextNull();""}
+                        JsonToken.BOOLEAN->if(j.nextBoolean()) "1" else "0"
+                        else->j.nextString()
+                    }
+                }
+                j.endObject()
+                val row=PmRow(name,result.size+1,values)
+                if("id" in values && !ids.add(row.id)) throw ImportIssue("Повтор идентификатора · "+name)
+                result.add(row)
+            }
+            j.endArray()
+        }
+        j.endObject()
+        require(j.peek()==JsonToken.END_DOCUMENT && sections.containsAll(listOf("version","accounts","currencies","transactions","categories","transfers")))
+    }
+    return result
+}
+private fun PmRow.currency(overrides:Map<String,String>):String {
+    val code=overrides[id]?.uppercase() ?: when(val short=this["shortName"].uppercase().trim()) {
+        "₽","РУБ","РУБ.","RUR","RUB"->"RUB"
+        else->short
+    }
+    if(!runCatching {Currency.getInstance(code).defaultFractionDigits==2}.getOrDefault(false))
+        throw ImportIssue("Укажите код валюты для ID "+id+" · "+this["name"]+" "+this["shortName"]+". Например "+id+"=RUB")
+    return code
+}
+suspend fun PilotDb.financePM(text:String,key:String,options:Cutover):List<SourceRow> {
+    val j=journal()
+    if(j.wallets().isNotEmpty()) throw ImportIssue("Перенос FinancePM выполняется в пустой профиль до ввода остатков")
+    val rows=readPm(text)
+    val groups=rows.groupBy {it.section}
+    fun items(s:String)=groups[s].orEmpty()
+    val zone=ZoneId.of(options.zone)
+    val result=mutableMapOf<Int,SourceRow>()
+    fun mark(r:PmRow,kind:String,note:String="",day:String="") {
+        result[r.line]=SourceRow(key,r.line,day,kind,JSONObject(r.fields).toString(),r.section+" · "+note)
+    }
+    val currencies=items("currencies").associateBy {it.id}
+    val accounts=items("accounts").associateBy {it.id}
+    val moves=items("transactions").associateBy {it.id}
+    val cats=items("categories").associateBy {it.id}
+    val tied=items("arrear_transaction_relations").map {it["transactionId"]}.toSet()
+    val wallets=mutableMapOf<String,Wallet>()
+    val since=moves.values.minOfOrNull {it.time().atZone(zone).toLocalDate().toString()}?.let {minOf(options.day,it)} ?: options.day
+    if(accounts.values.none {it["active"]=="1"}) throw ImportIssue("Не найден активный кошелёк")
+    for(a in accounts.values) {
+        val currency=currencies.getValue(a["currencyId"])
+        val code=currency.currency(options.currencies)
+        mark(currency,GUIDE,code)
+        val wallet=Wallet("pm-"+a.id,a["name"].trim().ifEmpty {"Счёт "+a.id},code,a.minor("balance"),since)
+        if(wallets.isEmpty()) j.setup(Profile(),wallet) else j.addWallet(wallet)
+        wallets[a.id]=wallet
+        mark(a,"Кошелёк",wallet.name+" · начальный остаток "+display(wallet.opening)+" "+code)
+    }
+    val pending=cats.values.toMutableList()
+    val ready=mutableSetOf("0")
+    while(pending.isNotEmpty()) {
+        val level=pending.filter {it["parentId"] in ready}
+        if(level.isEmpty()) throw ImportIssue("Разрыв или цикл в категориях FinancePM")
+        for(c in level) {
+            require(c.id!="0")
+            val parent=c["parentId"].takeUnless {it=="0"}?.let {"pm-"+it}
+            val cat=Category("pm-"+c.id,c.kind(),c["name"].ifBlank {"Категория "+c.id},parent)
+            j.saveCategory(cat)
+            mark(c,"Категория",cat.name)
+            ready.add(c.id)
+        }
+        pending.removeAll(level.toSet())
+    }
+    val pairs=mutableMapOf<String,PmRow>()
+    val to=mutableSetOf<String>()
+    for(p in items("transfers")) {
+        val a=moves[p["transactionIdFrom"]]
+        val b=moves[p["transactionIdTo"]]
+        if(a==null || b==null || a.id in pairs || b.id in pairs || a.id==b.id ||
+            a.kind()!=0 || b.kind()!=1 || a["source"]!="1" || b["source"]!="1" ||
+            a.active!=b.active || a.active!=p.active || a.time()!=b.time() || a.id in tied || b.id in tied ||
+            a["accountId"]==b["accountId"]) throw ImportIssue("Нарушена связь перевода · "+p.line)
+        pairs[a.id]=p
+        pairs[b.id]=p
+        to.add(b.id)
+    }
+    val expected=wallets.mapValues {it.value.opening}.toMutableMap()
+    for(a in moves.values.sortedBy {it.time()}) {
+        if(a.id in to) continue
+        val p=pairs[a.id]
+        val b=p?.let {moves.getValue(it["transactionIdTo"])}
+        val day=a.time().atZone(zone).toLocalDate().toString()
+        val left=wallets.getValue(a["accountId"])
+        val right=b?.let {wallets.getValue(it["accountId"])}
+        if((a["source"]=="1")!=(p!=null)) throw ImportIssue("Нет пары перевода · "+a.line)
+        val category=cats[a["categoryId"]]
+        val amount=runCatching {a.minor("sum")}.getOrNull()
+        val received=runCatching {b?.minor("sum")}.getOrNull()
+        val reason=when {
+            !a.active->"Неактивно"
+            day>options.day->"Позже даты среза"
+            a.id in tied || a["source"] in listOf("2","3")->"Долговое движение, нужна отдельная сверка"
+            a["source"] !in listOf("0","1")->"Источник требует проверки"
+            p==null && category?.kind()!=a.kind()->"Не разрешена категория"
+            amount==null || amount<=0 || (b!=null && (received==null || received<=0))->"Сумма или точность"
+            else->""
+        }
+        if(reason.isNotBlank()) {
+            for(r in listOfNotNull(a,b,p)) mark(r,if(a.active) REVIEW else GUIDE,reason,day)
+            continue
+        }
+        requireNotNull(amount)
+        if(right!=null && left.currency==right.currency && amount!=received) throw ImportIssue("Суммы перевода различаются · "+a.line)
+        val kind=if(b!=null) 2 else a.kind()
+        val doc=if(p==null) "pm-t-"+a.id else "pm-p-"+p.id
+        val draft=Draft(action=doc,day=day,kind=kind,wallet=left.id,target=right?.id.orEmpty(),amount=display(amount),
+            received=received?.let(::display).orEmpty(),categoryId=if(p==null) "pm-"+requireNotNull(category).id else null,
+            title=a["name"].take(256),note=a["description"].take(256))
+        check(j.commit(draft,source="FinancePM"))
+        expected[a["accountId"]]=Math.addExact(expected.getValue(a["accountId"]),if(kind==1) amount else -amount)
+        if(b!=null) expected[b["accountId"]]=Math.addExact(expected.getValue(b["accountId"]),requireNotNull(received))
+        for(r in listOfNotNull(a,b,p)) mark(r,if(p==null) "Операция" else "Перевод",doc,day)
+    }
+    val ledger=j.ledger()
+    for((id,w) in wallets) {
+        check(expected.getValue(id)==ledger.balances.getValue(w.id))
+        if(accounts.getValue(id)["active"]!="1") j.changeWallet(w.id,w.name,true)
+    }
+    for(c in cats.values.filter {it["available"]=="0"}) j.saveCategory(ledger.categories.single {it.id=="pm-"+c.id}.copy(hidden=true))
+    for(r in rows) if(r.line !in result) mark(r,REVIEW,"Только архив, без движений")
+    return rows.map {result.getValue(it.line)}
+}

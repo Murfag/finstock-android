@@ -115,7 +115,7 @@ private fun applyState(sql:SupportSQLiteDatabase,s:Snapshot) {
                         val n=raw.toLongOrNull() ?: throw ImportIssue(at+" · требуется целое число")
                         st.bindLong(j+1,n)
                     } else {
-                        if(col=="day" && t.name!="Draft" && !(t.name=="Contribution" && raw.isEmpty())) checkImport(runCatching {LocalDate.parse(raw).toString()==raw}.getOrDefault(false),at+" · дата")
+                        if(col=="day" && t.name!="Draft" && !(t.name in listOf("SourceRow","Contribution") && raw.isEmpty())) checkImport(runCatching {LocalDate.parse(raw).toString()==raw}.getOrDefault(false),at+" · дата")
                         st.bindString(j+1,raw)
                     }
                 }

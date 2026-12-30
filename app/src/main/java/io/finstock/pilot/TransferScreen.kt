@@ -18,6 +18,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
     val resolver=context.contentResolver
     val scope=journalScope()
     val db=app.db
+    val form=remember {MigrationForm()}
     var mailing by remember {mutableStateOf(false)}
     var copy by remember {mutableStateOf<java.io.File?>(null)}
     var operation by remember {mutableStateOf("")}
@@ -47,6 +48,16 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
             finally {busy=false}
         }
     }
+    suspend fun rehearse():String {
+        preview=null
+        form.approved=false
+        form.result=null
+        replace=false
+        val migration=withContext(Dispatchers.IO) {db.migrate(context,form.raw,form.pm,form.options())}
+        form.result=migration
+        preview=migration.trial
+        return if(migration.trial.same) "Этот файл уже загружен" else "Пробный перенос. Данные не изменены."
+    }
     fun chosen(uri:Uri?) {
         file=uri
         if(uri==null) status="Выбор отменён"
@@ -62,6 +73,10 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         file=null
         task {
             when(operation) {
+                "source"->{
+                    form.raw=withContext(Dispatchers.IO) {read(uri).decodeToString(throwOnInvalidSequence=true)}
+                    rehearse()
+                }
                 "weekly"->withContext(Dispatchers.IO) {
                     val bytes=requireNotNull(copy).inputStream().use {it.bounded()}
                     requireNotNull(resolver.openOutputStream(uri,"wt")).use {it.write(bytes)}
@@ -69,6 +84,8 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                     "Копия сохранена"
                 }
                 "open","restore"->{
+                    form.reset()
+                    preview=null
                     val next=withContext(Dispatchers.IO) {
                         val bytes=read(uri)
                         if(operation=="restore") FullBackup.open(bytes,typed.trim()) else Exchange.read(bytes)
@@ -122,24 +139,26 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         if(status.isNotBlank()) Text(status)
         if(busy) {LinearProgressIndicator();return@Sheet}
         val trial=preview
+        if(form.result!=null || form.archive.isNotEmpty())
+            ReviewSources(form,{task {rehearse()}},{form.reset()})
         if(trial!=null) {
             Text("Срез "+trial.next.day+" · записей "+trial.next.size())
             Text("Кошельки "+trial.next.table("Wallet").rows.size+" · экземпляры "+trial.next.table("StockItem").rows.size)
             if(!trial.same) {
-                val safe=trial.original.table("Wallet").rows.isEmpty() || previous?.sheets==trial.original.sheets
+                val safe=trial.original.sheets.filterNot {it.name in listOf("Measure","ItemType","Property")}.all {it.rows.isEmpty()} || previous?.sheets==trial.original.sheets
                 if(!safe) Text("Сначала сохраните полную защищённую копию ниже. Повторно проверять выбранный файл не нужно.")
                 ToggleLabel("Заменить текущий профиль целиком. Записи не объединяются",replace) {replace=it}
                 Button({
                     task {
                         if(MailPlan(app).active) throw ImportIssue("Перед заменой отключите еженедельные копии")
                         db.replace(trial)
-                        preview=null;previous=null
+                        preview=null;previous=null;form.reset()
                         db.salesDao().notices().filterNot {it.closed}.forEach {schedule(context,it)}
                         "Загружено записей · "+trial.next.size()
                     }
-                },enabled=replace && safe) {Text("Подтвердить замену")}
+                },enabled=replace && safe && (form.result==null || form.approved)) {Text("Подтвердить замену")}
             }
-            TextButton({preview=null;replace=false;status=""}) {Text("Закрыть сверку")}
+            TextButton({preview=null;replace=false;status="";form.reset()}) {Text("Закрыть сверку")}
             trial.differences.forEach {Text(it)}
         }
         HorizontalDivider()
@@ -154,6 +173,13 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         OutlinedButton({mailing=true}) {Text("Еженедельные копии и Gmail")}
         OutlinedTextField(typed,{if(it.length<=60) typed=it},label={Text("Ключ восстановления")},visualTransformation=PasswordVisualTransformation())
         OutlinedButton({operation="restore";input.launch(arrayOf("*/*"))},enabled=typed.trim().length==43) {Text("Проверить копию")}
+        HorizontalDivider()
+        if(trial==null && form.archive.isEmpty()) ImportOptions(form,{finance->
+            form.reset()
+            form.pm=finance
+            operation="source"
+            input.launch(arrayOf("*/*"))
+        },{task {form.reset();form.archive=db.sourceDao().rows();"Строк в архиве · "+form.archive.size}})
         HorizontalDivider()
         Text("Excel и PDF",style=MaterialTheme.typography.titleLarge)
         Text("Только полная книга FinStock загружается обратно. Отчёт предназначен для просмотра.")
