@@ -7,7 +7,7 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 @Composable
-private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>)->Unit) {
+private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxScope?)->Unit) {
     val now=LocalDate.now()
     val key=remember {old?.id ?: uid()}
     var regime by remember {mutableStateOf(old?.regime ?: regimes.first())}
@@ -28,11 +28,30 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>)->Un
     val version=(old?.version ?: 0)+1
     Text("Обязательство · ручной ввод",style=MaterialTheme.typography.titleLarge)
     Text("Правила автоподсчёта ещё не подтверждены. Используйте сумму из расчёта или уведомления.")
-    Choice("Вид",regime,regimes,{it}) {regime=it;business=it!=regimes[3]}
-    if(regime==regimes.last()) ToggleLabel("Относится к ИП",business) {business=it}
-    Text(if(business) "ИП" else "Личное")
+    val choices=state.currentScopes.filter {it.active && (old==null || old.business==it.business)}
+    var selected by remember {mutableStateOf(old?.let {state.scope(it)}?.takeIf {it in choices})}
+    if(choices.isNotEmpty()) Choice("Профиль и направление",selected,listOf(null)+choices,
+        {it?.caption() ?: "Без привязки"}) {entry->
+        selected=entry
+        if(entry!=null) {
+            regime=entry.regime
+            direction=entry.direction
+            business=entry.business
+            if(old==null) {from=dateLabel(entry.start);to=dateLabel(entry.end)}
+            confirmed=false
+        }
+    }
+    var detach by remember {mutableStateOf(false)}
+    val needsDecision=old!=null && state.scope(old)!=null && selected==null
+    if(needsDecision) ToggleLabel("Снять прежнюю привязку и сохранить без направления из справочника",detach) {detach=it}
+    if(old!=null && state.changedScope(old)) Text("Условия изменены. Выберите действующую версию или явно снимите привязку.")
+    if(selected==null) {
+        Choice("Вид",regime,regimes,{it}) {regime=it;business=it!=regimes[3]}
+        if(regime==regimes.last()) ToggleLabel("Относится к ИП",business) {business=it}
+        Text(if(business) "ИП" else "Личное")
+        Field(direction,"Направление деятельности") {direction=it}
+    }
     Field(name,"Название") {name=it}
-    Field(direction,"Направление деятельности") {direction=it}
     Field(from,"Начало периода") {from=it}
     Field(to,"Конец периода") {to=it}
     Field(due,"Срок платежа · ДД.ММ.ГГГГ") {due=it}
@@ -70,9 +89,9 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>)->Un
             save(TaxBill(key,version,business,regime,name.ifBlank {regime},parseDate(from),parseDate(to),parseDate(due),
                 direction,amount.also {require(it.isNotBlank())}.let(::moneyOrZero),
                 adjustment.takeIf {it.isNotBlank()}?.let(::moneyOrZero),reason,source,confirmed=confirmed),
-                chosen.values.map {it.copy(version=version)})
+                chosen.values.map {it.copy(version=version)},selected)
         } catch (_:Exception) {error=true}
-    }) {Text("Записать начисление")}
+    },enabled=!needsDecision || detach) {Text("Записать начисление")}
     if(error) Text("Проверьте даты и суммы")
 }
 
@@ -111,6 +130,8 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
     var data by remember {mutableStateOf<Taxes?>(null)}
     var selected by remember {mutableStateOf("")}
     var page by remember {mutableStateOf("list")}
+    var editing by remember {mutableStateOf<TaxScope?>(null)}
+    var owner by remember {mutableStateOf("Все")}
     var error by remember {mutableStateOf("")}
     var busy by remember {mutableStateOf(false)}
     val book=remember {TaxBook(db)}
@@ -122,7 +143,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
         if(busy) return
         busy=true
         scope.launch {
-            try {action();data=db.taxes();selected=id;page="detail";error=""}
+            try {action();data=db.taxes();selected=id;page=if(id.isEmpty()) "list" else "detail";error=""}
             catch(_:Exception){error="Проверьте период, источник, причины и сумму. Платёж не должен быть уже связан."}
             finally {busy=false}
         }
@@ -140,14 +161,16 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
             val s=data ?: return@Sheet
             val h=s.latest.find {it.id==selected}
             when(page) {
-                "edit"->TaxEditor(s,h) {row,basis->write(row.id) {book.record(row,basis)}}
+                "edit"->TaxEditor(s,h) {row,basis,x->write(row.id) {book.record(row,basis,x)}}
+                "scope"->ScopeEditor(s,editing) {x->write("") {book.saveScope(x)}}
                 "pay"->TaxPay(s,requireNotNull(h)) {input,parts->write(h.id) {book.pay(input,parts)}}
                 "detail"->if(h!=null) {
                     Text(h.name,style=MaterialTheme.typography.titleLarge)
                     Text(h.regime+" · "+h.direction)
                     Text(dateLabel(h.start)+" — "+dateLabel(h.end)+" · срок "+dateLabel(h.due))
                     Text("Начислено "+display(h.total)+" ₽ · оплачено "+display(s.paid(h.id))+" ₽")
-                    if(s.stale(h)) Text("Исходные операции изменились. Проверьте сумму перед подтверждением.")
+                    if(s.changedScope(h)) Text("Направление изменилось. Проверьте привязку в новой версии начисления.")
+                    if(s.stale(h)) Text("Проверьте исходные данные и сумму перед подтверждением.")
                     val totals=s.summary(h)
                     Text("Выбранные операции · ₽",style=MaterialTheme.typography.titleMedium)
                     Text("Включено доходов "+display(totals.income)+" · расходов "+display(totals.expenses))
@@ -161,6 +184,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                     for(x in s.history.filter {it.id==h.id}) {
                         HorizontalDivider()
                         Text("Версия "+x.version+" · "+dateLabel(x.changed)+" · "+x.rule)
+                        s.scope(x)?.let {Text(it.caption()+" · "+it.source)}
                         Text(x.source+" · "+display(x.amount)+" ₽ · итог "+display(x.total)+" ₽ · "+x.reason)
                         for(r in s.sources(x)) {
                             val original=s.cash[r.document]
@@ -175,11 +199,19 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                 else-> {
                     Text("Налоги и взносы",style=MaterialTheme.typography.headlineSmall)
                     Button({page="edit"}) {Text("Добавить обязательство")}
+                    Choice("Профиль",owner,listOf("Все","ИП","Личное"),{it}) {owner=it}
+                    fun matches(b:Boolean)=owner=="Все" || b==(owner=="ИП")
+                    OutlinedButton({editing=null;page="scope"}) {Text("Добавить направление и режим")}
+                    for(x in s.currentScopes.filter {matches(it.business)}) {
+                        TextButton({editing=x;page="scope"}) {Text(x.caption()+if(x.active) "" else " · архив")}
+                    }
                     Text("Календарь по введённым срокам",style=MaterialTheme.typography.titleMedium)
                     for((period,bills) in s.deadlines(java.time.LocalDate.now().toString())) {
+                        val visible=bills.filter {matches(it.business)}
+                        if(visible.isEmpty()) continue
                         HorizontalDivider()
                         Text(period,style=MaterialTheme.typography.titleMedium)
-                        for(x in bills) {
+                        for(x in visible) {
                             val due=s.due(x)
                             TextButton({selected=x.id;page="detail"}) {
                                 Text(dateLabel(x.due)+" · "+(if(x.business) "ИП" else "Личное")+" · "+x.name+" · "+

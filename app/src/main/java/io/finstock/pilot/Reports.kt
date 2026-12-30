@@ -229,7 +229,7 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
 }
 suspend fun PilotDb.analytics()=withTransaction {
     val sales=salesState()
-    Analytics(sales,taxes(),workshopDao().allUsage().groupBy {it.action})
+    Analytics(sales,taxesFor(sales.trade.book),workshopDao().allUsage().groupBy {it.action})
 }
 
 data class ClientFigures(val name:String,val quantities:Map<String,BigDecimal>,val delivered:List<Figure>,

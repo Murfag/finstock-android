@@ -13,6 +13,47 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TaxDbTest {
+    @Test fun retainProfileHistoryAndRejectInvalidAssignmentBeforeWriting()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val db=fresh()
+        val target=fresh()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val tax=TaxBook(db)
+            val a=TaxScope("retail",1,true,regimes[0],"Продажи","2026-01-01","2026-12-31","Тест")
+            val b=a.copy(id="care",regime=regimes[1],direction="Услуги")
+            val c=a.copy(id="home",business=false,regime=regimes[3],direction="Вклады")
+            for(x in listOf(a,b,c)) tax.saveScope(x)
+            check(runCatching {tax.saveScope(a.copy(id="a2",direction="продажи",start=a.end))}.isFailure)
+            check(runCatching {tax.saveScope(a.copy(version=3))}.isFailure)
+            val h=TaxBill("a",1,true,regimes[0],"Период",a.start,"2026-03-31","2026-04-15","Продажи",1200000,source="Пример",confirmed=true)
+            check(runCatching {tax.record(h,emptyList(),b)}.isFailure)
+            check(runCatching {tax.record(h.copy(start="2025-12-31"),emptyList(),a)}.isFailure)
+            check(runCatching {tax.record(h,emptyList(),c)}.isFailure)
+            tax.record(h,emptyList(),a)
+            val revised=a.copy(version=2,end="2026-10-31",source="Новый документ")
+            tax.saveScope(revised)
+            val model=db.analytics()
+            check(model.tax.book===model.book && model.tax.stale(h))
+            check(model.report(h.start,h.end,methods.first()).adjustments==1)
+            val updated=h.copy(version=2,reason="Сверено")
+            check(runCatching {tax.record(updated,emptyList(),a)}.isFailure)
+            tax.record(updated,emptyList(),revised)
+            val file=db.exportAll()
+            target.replace(target.inspect(Exchange.read(Exchange.write(file))))
+            val state=target.taxes()
+            check(state.currentScopes.size==3 && state.history.size==2 && !state.stale(updated))
+            check(state.scope(h)==a && state.scope(updated)==revised && state.book.live.isEmpty())
+            val invalid=file.copy(sheets=file.sheets.map {t->
+                if(t.name!="TaxBinding") t else t.copy(rows=t.rows.map {row->
+                    row.toMutableList().apply {set(t.columns.indexOf("scope"),"home")}
+                })
+            })
+            check(runCatching {target.inspect(invalid)}.exceptionOrNull() is ImportIssue)
+            check(target.exportAll()==file)
+        } finally {db.close();target.close()}
+    }
+
     @Test fun taxesAreNotDoubleExpenses()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {

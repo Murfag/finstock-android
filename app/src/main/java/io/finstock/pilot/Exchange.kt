@@ -24,7 +24,7 @@ object Exchange {
     private const val MAIN="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     private const val REL="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     private const val PACK="http://schemas.openxmlformats.org/package/2006/relationships"
-    private const val FORMAT="FinStock-14.1"
+    private const val FORMAT="FinStock-15.1"
     private fun column(i:Int):String=if(i<26) ('A'+i).toString() else column(i/26-1)+column(i%26)
     private fun safe(s:String):String {
         require(s.length<=32767 && s.none {it<' ' && it !in "\r\n\t"})
@@ -214,7 +214,8 @@ object Exchange {
         val info=rows(sheet(1),"Описание",1024,strings)
         val legacy=info.firstOrNull()?.firstOrNull()=="FinStock-12.1"
         val previous=info.firstOrNull()?.firstOrNull()=="FinStock-13.1"
-        if(!legacy && !previous && info.firstOrNull()?.firstOrNull()!=FORMAT) throw ImportIssue("Нужна полная книга FinStock "+FORMAT)
+        val fourteen=info.firstOrNull()?.firstOrNull()=="FinStock-14.1"
+        if(!legacy && !previous && !fourteen && info.firstOrNull()?.firstOrNull()!=FORMAT) throw ImportIssue("Нужна полная книга FinStock "+FORMAT)
         validateWorkbook(files,listOf("Описание")+info.drop(1).map {requireNotNull(it[1])})
         val day=LocalDate.parse(info.first()[1]).toString()
         var left=MAX_CELLS+4096
@@ -227,14 +228,19 @@ object Exchange {
             TableData(name,entries.first().map {requireNotNull(it)},entries.drop(1))
         }
         require(files.size==4 && files.keys.none {it.startsWith("xl/worksheets/")})
-        if(legacy || previous) {
+        if(legacy || previous || fourteen) {
             val upgraded=tables.toMutableList()
             if(legacy) {
                 require(tables.size==47 && tables.none {it.name=="SourceRow"})
                 upgraded.add(TableData("SourceRow",listOf("source","line","day","type","raw","note"),emptyList()))
             }
-            require(upgraded.size==48 && upgraded.none {it.name=="SupplierShare"})
-            upgraded.add(TableData("SupplierShare",listOf("document","bill","role","amount"),emptyList()))
+            if(!fourteen) {
+                require(upgraded.size==48 && upgraded.none {it.name=="SupplierShare"})
+                upgraded.add(TableData("SupplierShare",listOf("document","bill","role","amount"),emptyList()))
+            }
+            require(upgraded.size==49 && upgraded.none {it.name=="TaxScope" || it.name=="TaxBinding"})
+            upgraded.add(TableData("TaxScope",listOf("id","version","business","regime","direction","start","end","source","active"),emptyList()))
+            upgraded.add(TableData("TaxBinding",listOf("bill","version","scope","revision"),emptyList()))
             return Snapshot(upgraded.sortedBy {it.name},day)
         }
         return Snapshot(tables,day)

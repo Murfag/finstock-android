@@ -17,11 +17,18 @@ data class TaxBasis(val bill:String,val version:Int,val document:String,val revi
 @Entity(primaryKeys=["document","bill"],indices=[Index("bill")])
 data class TaxPayment(val document:String,val bill:String,val amount:Long)
 
-data class Taxes(val history:List<TaxBill>,val basis:List<TaxBasis>,val payments:List<TaxPayment>,val book:Ledger) {
+data class Taxes(val history:List<TaxBill>,val basis:List<TaxBasis>,val payments:List<TaxPayment>,val book:Ledger,
+                 val scopes:List<TaxScope> = emptyList(),val bindings:List<TaxBinding> = emptyList()) {
+    val currentScopes=scopes.distinctBy {it.id}
+    private val byVersion=scopes.associateBy {it.id to it.version}
+    private val bound=bindings.associateBy {it.bill to it.version}
+    fun scope(h:TaxBill)=bound[h.id to h.version]?.let {byVersion.getValue(it.scope to it.revision)}
+    fun changedScope(h:TaxBill)=scope(h)?.let {x->currentScopes.firstOrNull {it.id==x.id}!=x} ?: false
+
     val latest=history.distinctBy {it.id}.sortedBy {it.due}
     val cash=book.live.associateBy {it.revision.document}
     fun sources(h:TaxBill)=basis.filter {it.bill==h.id && it.version==h.version}
-    fun stale(h:TaxBill)=sources(h).any {cash[it.document]?.revision?.version!=it.revision}
+    fun stale(h:TaxBill)=changedScope(h) || sources(h).any {cash[it.document]?.revision?.version!=it.revision}
     fun paid(id:String)=payments.filter {it.bill==id}.fold(0L) {a,p->Math.addExact(a,p.amount)}
     fun due(h:TaxBill)=h.total-paid(h.id)
 }
@@ -31,11 +38,18 @@ abstract class TaxDao {
     @Query("SELECT * FROM TaxBill ORDER BY version DESC,rowid DESC") abstract suspend fun bills():List<TaxBill>
     @Query("SELECT * FROM TaxBasis") abstract suspend fun basis():List<TaxBasis>
     @Query("SELECT * FROM TaxPayment") abstract suspend fun payments():List<TaxPayment>
+    @Query("SELECT * FROM TaxScope ORDER BY version DESC,rowid DESC") abstract suspend fun scopes():List<TaxScope>
+    @Query("SELECT * FROM TaxBinding") abstract suspend fun bindings():List<TaxBinding>
+    @Insert abstract suspend fun addScope(row:TaxScope)
+    @Insert abstract suspend fun assign(t:TaxBinding)
     @Insert abstract suspend fun add(h:TaxBill)
     @Insert abstract suspend fun evidence(rows:List<TaxBasis>)
     @Insert abstract suspend fun bind(rows:List<TaxPayment>)
 }
-suspend fun PilotDb.taxes()=withTransaction {Taxes(taxDao().bills(),taxDao().basis(),taxDao().payments(),journal().ledger())}
+suspend fun PilotDb.taxes()=withTransaction {taxesFor(journal().ledger())}
+internal suspend fun PilotDb.taxesFor(book:Ledger)=taxDao().run {
+    Taxes(bills(),basis(),payments(),book,scopes(),bindings())
+}
 internal fun validateTaxBill(row:TaxBill,previous:TaxBill?) {
     require(row.version==(previous?.version ?: 0)+1 && row.name.isNotBlank() && row.regime in regimes)
     require(row.rule=="Ручной ввод" && row.amount>=0 && row.total>=0)
@@ -56,12 +70,23 @@ internal fun validateTaxBasis(row:TaxBill,item:TaxBasis,tx:Posted,book:Ledger) {
 }
 
 class TaxBook(private val db:PilotDb) {
-    suspend fun record(row:TaxBill,items:List<TaxBasis>)=db.withTransaction {
+    suspend fun saveScope(scope:TaxScope)=db.withTransaction {
+        val scopes=db.taxDao().scopes()
+        scope.checkVersion(scopes.firstOrNull {it.id==scope.id})
+        scope.checkOverlap(scopes.distinctBy {it.id})
+        db.taxDao().addScope(scope)
+    }
+
+    suspend fun record(row:TaxBill,items:List<TaxBasis>,scope:TaxScope?=null)=db.withTransaction {
         val state=db.taxes()
         val previous=state.latest.find {it.id==row.id}
         validateTaxBill(row,previous)
         for(item in items) {
             validateTaxBasis(row,item,state.cash.getValue(item.document),state.book)
+        }
+        if(scope!=null) {
+            require(scope in state.currentScopes && scope.covers(row))
+            db.taxDao().assign(TaxBinding(row.id,row.version,scope.id,scope.version))
         }
         db.taxDao().add(row)
         db.taxDao().evidence(items)

@@ -318,7 +318,7 @@ private suspend fun PilotDb.verifyState() {
         "Deal · "+d.id.take(12)+" · сумма или переплата по продаже")
     for(n in s.data.notices) checkImport(n.deal in customers && runCatching {n.epoch()}.isSuccess,
         "DueNotice · напоминание без продажи или срока")
-    val tax=taxes()
+    val tax=taxesFor(book)
     try {s.checkTradeLinks(tax.payments.map {it.document}.toSet())} catch (_:Exception) {
         throw ImportIssue("TradeLink · проверьте документ, счёт, назначение и сумму платежей")
     }

@@ -56,6 +56,7 @@ internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes) {
             }
         }
     }
+    tax.validateScopes()
     val bills=tax.history.associateBy {it.id to it.version}
     for(h in tax.history) verifyReference("TaxBill",h.id,h.version) {
         require(h.version>=1)

@@ -60,10 +60,10 @@ private suspend fun PilotDb.notes(text:String,key:String,options:Cutover):List<S
 }
 
 suspend fun PilotDb.controlTotals():List<String> {
-    val book=journal().ledger()
-    val stock=stockDao().snapshot(catalogDao().catalog())
-    val sales=salesState()
     val stats=analytics()
+    val book=stats.book
+    val sales=stats.sales
+    val stock=sales.stock
     val unparsed=sourceDao().rows().count {it.type==REVIEW}
     return buildList {
         add("На сверку · "+unparsed)
