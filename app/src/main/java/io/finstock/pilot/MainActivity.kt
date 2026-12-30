@@ -1,5 +1,6 @@
 package io.finstock.pilot
 
+import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,10 +20,14 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.util.UUID
 
+class PilotApplication : Application() {
+    val db by lazy { Room.databaseBuilder(this, PilotDb::class.java, "pilot.db").build() }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val db = Room.databaseBuilder(applicationContext, PilotDb::class.java, "pilot.db").build()
+        val db = (application as PilotApplication).db
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xff13694b))) {
                 Screen(remember { db.journal() })
@@ -48,6 +53,8 @@ private fun Screen(dao: Journal) {
 
     fun reset() { kind = -1; amount = ""; dollars = ""; label = ""; error = "" }
     androidx.activity.compose.BackHandler(kind >= 0 && !saving) { reset() }
+    // Lazy items may recompose once after reset. Capture the selected form for that frame.
+    val form = kind
     Surface(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -66,7 +73,7 @@ private fun Screen(dao: Journal) {
                     }
                 }
             }
-            if (kind < 0) {
+            if (form < 0) {
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         titles.forEachIndexed { index, text ->
@@ -100,12 +107,12 @@ private fun Screen(dao: Journal) {
                     HorizontalDivider()
                 }
             } else {
-                item {
-                    Text(titles[kind] + " · " + LocalDate.now(), style = MaterialTheme.typography.titleMedium)
+                item(key = "form-$form") {
+                    Text(titles[form] + " · " + LocalDate.now(), style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(amount, { amount = it }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text(if (kind == 2) "Списать с карты, ₽" else "Сумма, ₽") },
+                        label = { Text(if (form == 2) "Списать с карты, ₽" else "Сумма, ₽") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                    if (kind == 2) {
+                    if (form == 2) {
                         OutlinedTextField(dollars, { dollars = it }, Modifier.fillMaxWidth(), singleLine = true,
                             label = { Text("Получить наличными, USD") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
@@ -119,11 +126,11 @@ private fun Screen(dao: Journal) {
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                     Row {
                         Button(enabled = !saving, onClick = {
-                            if (!saving) {
+                            if (kind == form && !saving) {
                                 val row = runCatching { Entry(UUID.randomUUID().toString(), LocalDate.now().toString(),
-                                    if (kind == 2) "Карта → Наличные" else label.trim(),
-                                    if (kind == 1) minor(amount) else -minor(amount),
-                                    if (kind == 2) minor(dollars) else 0L, kind) }.getOrNull()
+                                    if (form == 2) "Карта → Наличные" else label.trim(),
+                                    if (form == 1) minor(amount) else -minor(amount),
+                                    if (form == 2) minor(dollars) else 0L, form) }.getOrNull()
                                 if (row == null) error = "Заполните поля. Суммы должны быть больше нуля, до двух знаков после запятой."
                                 else {
                                     saving = true

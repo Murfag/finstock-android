@@ -11,8 +11,8 @@ android {
         applicationId 'io.finstock.pilot'
         minSdk 34
         targetSdk 35
-        versionCode 1
-        versionName '0.0.1-m00'
+        versionCode 2
+        versionName '0.0.2-m00'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -40,5 +40,23 @@ if (providers.gradleProperty("excelProbe").isPresent()) {
         debugImplementation "org.dhatim:fastexcel:0.20.4"
         debugImplementation "org.dhatim:fastexcel-reader:0.20.4"
         debugImplementation "javax.xml.stream:stax-api:1.0-2"
+    }
+}
+
+// Host-side UI regression on API 34. No test libraries in the normal APK.
+if (providers.gradleProperty("uiProbe").isPresent()) {
+    android.sourceSets.test.java.srcDir("src/uiProbe/java")
+    android.testOptions.unitTests.includeAndroidResources = true
+    dependencies {
+        testImplementation 'org.robolectric:robolectric:4.14.1'
+        testImplementation 'androidx.compose.ui:ui-test-junit4'
+        debugImplementation 'androidx.compose.ui:ui-test-manifest'
+    }
+    tasks.withType(Test).configureEach {
+        maxHeapSize = "2g"
+        systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+        if (providers.gradleProperty("androidTestJars").isPresent()) {
+            systemProperty 'robolectric.dependency.dir', providers.gradleProperty("androidTestJars").get()
+        }
     }
 }

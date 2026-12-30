@@ -2,6 +2,7 @@ name: FinStock Android
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', 'README.md']
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,6 +18,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
       - name: Check Gradle and synthetic import fixtures
         run: |
           echo '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
@@ -40,3 +42,6 @@ jobs:
           path: evidence/*.png
           retention-days: 7
           if-no-files-found: warn
+      - name: Check Compose forms and Room under Robolectric
+        if: success() || failure()
+        run: ./gradlew --no-daemon -PuiProbe :app:testDebugUnitTest
