@@ -96,7 +96,8 @@ internal interface MailSession {
     fun invalidate()
 }
 
-private fun gmail(app:PilotApplication,sender:String):MailSession? {
+internal fun gmail(app:PilotApplication,sender:String):MailSession? {
+    if(sender.endsWith(".invalid",ignoreCase=true)) return null
     val auth=AccountManager.get(app)
     val token=try {
         auth.getAuthToken(Account(sender,"com.google"),SEND_SCOPE,null,false,null,null)
@@ -256,7 +257,7 @@ class MailPlan(val app:PilotApplication) {
             if(recipient.isNotBlank() && prefs.all.any {(k,v)->k.startsWith("copy_") && v=="queue:"+config}) requestSend()
         } finally {mutex.unlock()}
     }
-    suspend fun deliver():Boolean=deliverUsing {gmail(app,it)}
+    suspend fun deliver():Boolean=deliverUsing {app.connectMail(it)}
 
     internal suspend fun deliverUsing(connect:(String)->MailSession?):Boolean {
         mutex.lock()

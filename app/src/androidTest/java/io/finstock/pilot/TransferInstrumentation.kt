@@ -9,8 +9,21 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.runBlocking
 import java.io.File
 
+/** Supply fake mail transport only inside this instrumentation process. */
+class QueueProbeApplication : PilotApplication() {
+    @Volatile internal var transport:MailSession?=null
+    internal override fun connectMail(sender:String):MailSession {
+        check(sender=="user@example.invalid")
+        check(getSystemService(android.net.ConnectivityManager::class.java).activeNetwork!=null)
+        return checkNotNull(transport)
+    }
+}
+
 /** Only in the test APK. Never open or clear a user's existing journal. */
 class TransferInstrumentation : Instrumentation() {
+    override fun newApplication(cl:ClassLoader,name:String,context:android.content.Context):android.app.Application =
+        Instrumentation.newApplication(QueueProbeApplication::class.java,context)
+
     private var route=""
     private var volume=false
     private var stageCrash = false
@@ -236,6 +249,7 @@ class TransferInstrumentation : Instrumentation() {
                     check(runCatching { dao.restoreEmpty(fresh.drop(1)) }.isFailure)
                     check(dao.snapshot() == example)
                     offlineQueue(ctx.applicationContext as PilotApplication)
+                    result.putString("dispatch","network-restored")
                     check(dao.snapshot()==example)
                     check(file.delete() && keyFile.delete())
                     db.close()
@@ -362,7 +376,25 @@ private suspend fun offlineQueue(app:PilotApplication) {
         check(plan.label(damaged).contains("не прошёл проверку"))
         check(plan.retryTicket(damaged)==null)
         val restart=MailPlan(app)
-        check(!restart.deliverUsing {check(it==sender);remote})
+        check(app is QueueProbeApplication)
+        val network=app.getSystemService(android.net.ConnectivityManager::class.java)
+        check(network.activeNetwork==null)
+        app.transport=remote
+        // The separate host harness restores the emulator network only after
+        // the fake transport is bound. Never call deliver() to drive the retry.
+        val ready=File(app.cacheDir,"waiting-for-network")
+        check(!ready.exists())
+        ready.writeText("network-ready")
+        try {
+            kotlinx.coroutines.withTimeout(90000L) {
+                while(network.activeNetwork==null || !restart.label(file).startsWith("Принято сервером")) {
+                    kotlinx.coroutines.delay(300)
+                }
+            }
+        } finally {
+            ready.delete()
+            app.transport=null
+        }
         check(!restart.deliverUsing {error("Already accepted")})
         check(requests==2 && restart.label(file).startsWith("Принято сервером"))
         check(restart.retryTicket(file)==null)

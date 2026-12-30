@@ -154,6 +154,45 @@ def order_path():
     print("PASS API 34: tap chart, two sales recognized, 1948 RUB and return to same month")
 
 
+def resume_on_network(runner):
+    """Allow only the clean API 36 emulator to regain connectivity.
+    The instrumentation process installs its in-memory Gmail replacement
+    before signalling readiness. Do not force a job or send any email.
+    """
+    if (os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
+            or adb("shell", "getprop", "ro.kernel.qemu") != "1"
+            or adb("shell", "getprop", "ro.build.version.sdk") != "36"
+            or adb("shell", "settings", "get", "global", "airplane_mode_on") != "1"):
+        raise RuntimeError("Requires the clean offline API 36 CI emulator")
+    proc = subprocess.Popen(["adb", "shell", "am", "instrument", "-w", runner],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        until = time.monotonic() + 100
+        while proc.poll() is None and time.monotonic() < until:
+            ready = subprocess.run(["adb", "shell", "run-as", package, "cat",
+                                    "cache/waiting-for-network"], timeout=8,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if ready.returncode == 0 and ready.stdout.strip() == b"network-ready":
+                print("Queue ready with fake mail transport. Restoring emulator connectivity.", flush=True)
+                adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
+                adb("shell", "svc", "wifi", "enable")
+                adb("shell", "svc", "data", "enable")
+                break
+            time.sleep(.6)
+        result = proc.communicate(timeout=110)[0]
+        if "result=PASS-TRANSFER" in result and "dispatch=network-restored" not in result:
+            raise RuntimeError("Missing scheduler confirmation")
+        return result
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
+        adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
+        adb("shell", "svc", "wifi", "disable")
+        adb("shell", "svc", "data", "disable")
+        time.sleep(2)
+
+
 def main():
     if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or adb("shell", "getprop", "ro.kernel.qemu") != "1":
         raise RuntimeError("Only disposable CI emulators")
@@ -212,7 +251,9 @@ def main():
                 proc.terminate()
             proc.wait(timeout=10)
         print("Interrupted test process after both legs, before transaction commit")
-    result = adb("shell", "am", "instrument", "-w", package + ".test/" + package + ".TransferInstrumentation", timeout=100)
+    runner = package + ".test/" + package + ".TransferInstrumentation"
+    result = (resume_on_network(runner) if sdk == 36 else
+              adb("shell", "am", "instrument", "-w", runner, timeout=100))
     if "result=PASS-TRANSFER" not in result:
         print(result[:800])
         print(adb("shell", "logcat", "-d", "-s", "FinStockTest:E")[-1400:])
@@ -253,7 +294,7 @@ def main():
         # test teardown, without clearing the database or authentication state.
         print("PASS API 36: K01-K08 restored from API 34, Excel equality and on-disk verification")
         adb("shell", "am", "force-stop", package)
-        print("PASS API 36: Android queue, simulated retry and unchanged money and inventory")
+        print("PASS API 36: restored network triggered Android JobScheduler, fake Gmail accepted once, money and stock unchanged")
         print("PASS API 36: denied token, 401, interrupted upload, no duplicate, stale consent, replaced and missing archives, broken queue slot")
         ui.start()
         ui.credentials(True)

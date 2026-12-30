@@ -24,7 +24,8 @@ import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
 import java.util.UUID
 
-class PilotApplication : Application() {
+open class PilotApplication : Application() {
+    internal open fun connectMail(sender:String):MailSession?=gmail(this,sender)
     val db by lazy { Room.databaseBuilder(this, PilotDb::class.java, "pilot.db").build() }
     val access by lazy { Access(this) }
     val writer by lazy { DraftWriter(db.journal()) }
