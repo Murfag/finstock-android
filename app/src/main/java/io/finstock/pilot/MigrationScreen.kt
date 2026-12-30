@@ -42,14 +42,25 @@ fun ImportOptions(form:MigrationForm,choose:(Boolean)->Unit,archive:()->Unit) {
     OutlinedButton({choose(false)}) {Text("Проверить блокнот TXT (UTF-8)")}
     OutlinedButton(archive) {Text("Архив и спорные строки")}
 }
+internal fun SourceRow.archiveSection()=if(type==GUIDE && note.substringBefore(" · ")==SHOP_SETTINGS) SHOP_SETTINGS else type
+
+internal fun filterSources(rows:List<SourceRow>,section:String,query:String):List<SourceRow> {
+    val term=query.trim()
+    return rows.filter {
+        (section=="Все" || it.archiveSection()==section) &&
+            (term.isEmpty() || it.raw.contains(term,true) || it.note.contains(term,true) || it.day.contains(term))
+    }
+}
+
 @Composable
 fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     val migration=form.result
     val rows=migration?.archive ?: form.archive
-    val groups=remember(rows) {rows.groupingBy {it.type}.eachCount()}
+    val groups=remember(rows) {rows.groupingBy {it.archiveSection()}.eachCount()}
     var filter by remember(rows) {mutableStateOf(if(REVIEW in groups) REVIEW else "Все")}
     var page by remember(rows) {mutableIntStateOf(0)}
-    val filtered=remember(rows,filter) {rows.filter {filter=="Все" || it.type==filter}}
+    var query by remember(rows) {mutableStateOf("")}
+    val filtered=remember(rows,filter,query) {filterSources(rows,filter,query)}
     val summaries=remember(rows) {historyTotals(rows)}
     var showSummary by remember(rows) {mutableStateOf(false)}
     val edit=migration!=null && !form.pm && !migration.trial.same
@@ -68,7 +79,8 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         }
     }
     Choice("Показать",filter,listOf("Все")+groups.keys,{it}) {filter=it;page=0}
-    Text("Страница "+(page+1)+" из "+((filtered.size+9)/10))
+    Field(query,"Поиск по тексту, примечанию или дате ГГГГ-ММ-ДД") {query=it;page=0}
+    Text(if(filtered.isEmpty()) "Совпадений нет" else "Строк "+filtered.size+" · страница "+(page+1)+" из "+((filtered.size+9)/10))
     if(page>0) TextButton({page--}) {Text("Предыдущие")}
     for(row in filtered.drop(page*10).take(10)) key(row.source,row.line) {
         HorizontalDivider()

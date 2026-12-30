@@ -360,6 +360,8 @@ class JournalScreenTest {
         tap("Оценка · По экземпляру")
         tap("FIFO")
         tap("Рассчитать")
+        tap("Сортировка · Как в отчёте")
+        tap("По сумме")
         val item="Полотно · Ангар · 1800,00 ₽"
         tap(item)
         tap("Движения · 1")
@@ -369,6 +371,8 @@ class JournalScreenTest {
         tap("Назад")
         ui.onNodeWithText("Оценка · FIFO").assertExists()
         ui.onNodeWithText("Раздел · Склад").assertExists()
+        ui.onNodeWithText("Сортировка · По сумме").assertExists()
+        ui.waitUntil(15000) {ui.onAllNodesWithText(item).fetchSemanticsNodes().size==1}
         ui.onNodeWithText(item).assertExists()
     }
     @Test fun receiptFromStockReturnsToSameUnitHistory() {

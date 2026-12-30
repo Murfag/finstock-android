@@ -214,6 +214,8 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     }
                     HorizontalDivider()
                     Choice("Группировка",group,listOf("Категория","Кошелёк","Месяц","День","Метка"),{it}) {group=it}
+                    val order=ChartOrder()
+                    if(group=="Метка") Text("Одна операция может входить в несколько меток. Общий итог учитывает её один раз.")
                     key(range,group) {
                         val grouped by produceState<CashGroups?>(null,wallets) {
                             value=withContext(Dispatchers.Default) {groupCash(wallets,group)}
@@ -223,16 +225,18 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         if(result==null) LinearProgressIndicator()
                         else for((kind,section) in sections.withIndex()) key(kind) {
                             Text(section,style=MaterialTheme.typography.titleMedium)
-                            ReportPage(result[kind].orEmpty()) {entry->metric(entry.first,entry.second)}
+                            val sectionRows=remember(wallets,kind) {wallets.flatMap {w->w.entries.filter {it.kind==kind}.map {it.figure}}}
+                            if(sectionRows.isNotEmpty()) metric("Всего · "+section,sectionRows)
+                            GroupChart(section,result[kind].orEmpty(),order,::selectRows)
                         }
                     }
                 }
                 "Склад"-> {
                     metric("Стоимость на "+last,r.inventory)
                     Text("Откройте позицию для просмотра партий и движений на конец периода.")
-                    ReportPage(r.inventory) {line->
-                        TextButton({details=r.inventory;doc=line}) {Text(line.title+" · "+rubles(line.value))}
-                    }
+                    val order=ChartOrder()
+                    val stocks=remember(r) {r.inventory.map {it.title to listOf(it)}}
+                    GroupChart("Склад",stocks,order) {lines->details=r.inventory;doc=lines.single()}
                 }
                 "Производство"-> {
                     val times=s.shop.times.filter {it.day in range}
@@ -261,7 +265,11 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         value=withContext(Dispatchers.Default) {a.clientsFor(range,client,clientsBy,r.revenue)}
                     }
                     if(groups==null) LinearProgressIndicator()
-                    for(g in groups.orEmpty()) {
+                    val order=ChartOrder()
+                    Text("Передано за период",style=MaterialTheme.typography.titleMedium)
+                    val delivered=remember(groups) {groups.orEmpty().filter {it.delivered.isNotEmpty()}.map {it.name to it.delivered}}
+                    if(groups!=null) GroupChart("Передано · "+clientsBy,delivered,order,::selectRows)
+                    ReportPage(groups.orEmpty()) {g->
                         HorizontalDivider()
                         Text(g.name,style=MaterialTheme.typography.titleMedium)
                         for((unit,q) in g.quantities) Text(q.label()+" "+unit)
@@ -307,9 +315,16 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 }
                 "Долги"-> {
                     Text("Текущие долги вне фильтра дат")
-                    metric("Покупатели",s.data.deals.filter {a.results.getValue(it.id).due>0}.map {Figure(it.day,s.trade.name(it.customer),a.results.getValue(it.id).due,it.id)})
-                    metric("Поставщикам и перевозчикам",a.supplierDues)
-                    metric("Авансы поставщикам",a.supplierAdvances)
+                    Text("Долги и авансы всех контрагентов показаны отдельно. Возмещение от клиента не уменьшает долг перевозчику.")
+                    val balances=remember(a) {listOf(
+                        "Покупатели" to s.data.deals.filter {a.results.getValue(it.id).due>0}.map {
+                            Figure(it.day,s.trade.name(it.customer),a.results.getValue(it.id).due,it.id)},
+                        "Авансы покупателей" to a.buyerAdvances,
+                        "Поставщикам и перевозчикам по закупкам" to a.supplierDues,
+                        "За отправку клиентам" to a.carrierDues,
+                        "Авансы поставщикам" to a.supplierAdvances
+                    )}
+                    GroupChart("Долги",balances,ChartOrder(),::selectRows)
                 }
             }
         }

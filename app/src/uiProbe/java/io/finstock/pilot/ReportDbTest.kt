@@ -13,6 +13,18 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class ReportDbTest {
+    @Test fun chartKeepsIncompleteGroupsDistinctFromZeroAndKeepsSourceRows() {
+        val rows=listOf("Склад" to listOf(100L,null),"Вне" to listOf(-500L),"Аренда" to listOf(0L),
+            "Поставка" to listOf(100L,123L),"Работы" to listOf(223L)).map {(name,values)->
+            name to values.mapIndexed {index,value->Figure("2026-03-01",name,value,"row"+index)}
+        }
+        val ordered=chartTotals(rows,"По сумме")
+        check(ordered.map {it.value}==listOf(223L,223L,0L,-500L,null))
+        check(ordered.first().rows==rows[3].second)
+        check(chartTotals(rows,"По названию").first().name=="Аренда")
+        check(chartTotals(rows,"Как в отчёте").map {it.name}==rows.map {it.first})
+    }
+
     @Test fun journalAcrossSixHundredDays()=kotlinx.coroutines.runBlocking {
         val timing=volumeProbe(org.robolectric.RuntimeEnvironment.getApplication())
         check(timing.split(",").size==5)

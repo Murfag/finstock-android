@@ -126,6 +126,24 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
     val book=sales.trade.book
     val allocated=sales.trade.data.links.map {it.document}.toSet()+tax.payments.map {it.document}
     private val places by lazy {sales.stock.places.associateBy {it.id}}
+    val carrierDues by lazy {
+        val paid=mutableMapOf<String,Long>()
+        for(link in sales.trade.data.links) if(link.role==OUTBOUND_FREIGHT) {
+            paid[link.bill]=Math.subtractExact(paid[link.bill] ?: 0L,sales.cash.getValue(link.document).amount)
+        }
+        sales.data.deals.mapNotNull {d->
+            val due=Math.subtractExact(d.shipping,paid[d.id] ?: 0L)
+            if(due==0L) null else Figure(d.day,
+                d.carrier.ifBlank {"Перевозчик"}+" · "+sales.trade.name(d.customer)+" · "+d.id.take(8),due,d.id)
+        }
+    }
+    val buyerAdvances by lazy {
+        sales.receipts.values.mapNotNull {receipt->
+            val value=sales.advance(receipt.document)
+            if(value==0L) null else Figure(sales.cash.getValue(receipt.document).revision.day,
+                sales.trade.name(receipt.party),value,receipt.document)
+        }
+    }
     val supplierAdvances by lazy {
         sales.trade.data.links.filter {it.role==SUPPLIER_CASH}.mapNotNull {l->
             val remaining=sales.trade.remaining(l.document)

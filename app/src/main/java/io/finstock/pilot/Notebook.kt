@@ -29,6 +29,17 @@ const val ARCHIVE="История выпуска"
 const val REVIEW="На сверку"
 const val GUIDE="Справочно"
 
+const val LENGTH_GUIDE="Справочник метража"
+const val SHOP_SETTINGS="Настройки производства"
+const val CUSTOMER_TEXT="Черновики сообщений"
+
+private val guideGauge=Regex("""(?iu)^\d+\s*мк(?:м)?:?$""")
+private val guideEntry=Regex("""(?iu)м\s*[/\.]\s*кг|намотка""")
+private val settingsLine=Regex("""(?iu)отрез|припой|скорость|°""")
+private val messageStart=Regex("""(?iu)^(?:добрый день|здравствуйте|доброе утро|добрый вечер)(?:[\s!,.]|$)""")
+private val quoteLine=Regex("""(?iu)^\d+\s*[*хx×]\s*\d+\s*=""")
+private val guidePrice=Regex("""(?iu)^если\s+\d+(?:[,.]\d+)?\s*(?:р\.?|₽)/кг""")
+
 private val made=Regex("""(\d+)\s*шт\.?\s*($NUM)\s*см""",RegexOption.IGNORE_CASE)
 private val mass=Regex("""($NUM)\s*кг""",RegexOption.IGNORE_CASE)
 private val scrap=Regex("""(?iu)остаток|ост\.""")
@@ -114,7 +125,7 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
     val result=mutableListOf<NoteRow>()
     var group=""
     var history=false
-    var guide=false
+    var section=""
     var day=""
     var product=""
     val lines=raw.lines()
@@ -141,15 +152,38 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         if(history) {
             if(reference.containsMatchIn(t) || (heading.containsMatchIn(t) && t.none(Char::isDigit))) {
                 product=""
-                result.add(NoteRow(pos,source,GUIDE,issue="Справочная запись"))
+                result.add(NoteRow(pos,source,GUIDE,issue=if(settingsLine.containsMatchIn(t)) SHOP_SETTINGS else "Справочная запись"))
             } else {
                 if(spec!=null) product=spec.value
                 result.add(outputHistory(pos,source,t,day,product))
             }
             continue
         }
-        if(spec==null && t.contains("м/кг",true) || t.contains("отрез",true) || t.matches(Regex("""\d+\s*мк(?:м)?:?"""))) guide=true
-        if(guide || t.startsWith("✅")) {result.add(NoteRow(pos,source,GUIDE));continue}
+        if(settingsLine.containsMatchIn(t)) {
+            group=""
+            result.add(NoteRow(pos,source,GUIDE,issue=SHOP_SETTINGS))
+            continue
+        }
+        // A price per metre, a sales quote or a machine parameter is never a receipt.
+        if(guideGauge.matches(t) || t.startsWith("✅") || guidePrice.containsMatchIn(t) ||
+            (spec==null && guideEntry.containsMatchIn(t))) section=LENGTH_GUIDE
+        if(messageStart.containsMatchIn(t) || quoteLine.containsMatchIn(t)) section=CUSTOMER_TEXT
+        if(section.isNotBlank()) {
+            group=""
+            val looksLikeStock=spec!=null && mass.containsMatchIn(t) && asking.containsMatchIn(t)
+            val known=when(section) {
+                LENGTH_GUIDE->guideGauge.matches(t) || t.startsWith("✅") || guideEntry.containsMatchIn(t) || guidePrice.containsMatchIn(t)
+                else->messageStart.containsMatchIn(t) || quoteLine.containsMatchIn(t) || t.equals("Пакеты:",true)
+            }
+            // Never resume automatic stock posting after a block of quotes.
+            when {
+                looksLikeStock || (!known && t.any(Char::isDigit)) ->
+                    result.add(NoteRow(pos,source,REVIEW,issue="После справочника или сообщения · уточните назначение, без движений"))
+                known -> result.add(NoteRow(pos,source,section,issue="Без движений"))
+                else -> result.add(NoteRow(pos,source,GUIDE))
+            }
+            continue
+        }
         val bag=bagNote(lines,i,group)
         if(bag!=null) {
             continuation=bag.bag?.continuation

@@ -63,7 +63,14 @@ suspend fun PilotDb.controlTotals():List<String> {
     val book=journal().ledger()
     val stock=stockDao().snapshot(catalogDao().catalog())
     val sales=salesState()
+    val stats=analytics()
+    val unparsed=sourceDao().rows().count {it.type==REVIEW}
     return buildList {
+        add("На сверку · "+unparsed)
+        for((label,items) in listOf("Авансы покупателей" to stats.buyerAdvances,
+            "Авансы поставщикам" to stats.supplierAdvances,"За отправку клиентам" to stats.carrierDues)) {
+            if(items.isNotEmpty()) add(label+" · "+rubles(items.sumKnown()))
+        }
         for(w in book.wallets) add(w.name+" · "+display(book.balances.getValue(w.id))+" "+w.currency)
         for(p in stock.places) {
             val rows=stock.active().filter {it.item.place==p.id}

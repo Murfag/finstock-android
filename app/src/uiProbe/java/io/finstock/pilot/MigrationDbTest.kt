@@ -52,6 +52,40 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+    @Test fun separateNotesMessagesLengthsSettingsAndUncertainStockBeforeApplying()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="""ПВД прозрачная
+12см65мк 300р/кг 4кг;4кг
+65мкм:
+✅12см 55м/кг
+Если 300р./кг.
+Добрый день! Готово
+Пакеты:
+180*410=500 шт.
+ПВД 12см65мк 300р/кг 7кг
+07.09
+12см65мк 2кг (70шт.25см)
+ПВД 12см 65мк отрез 320мм
+приПой 124 время 250°"""
+            val preview=db.migrate(context,raw,false,opts)
+            val rows=preview.archive
+            check(filterSources(rows,LENGTH_GUIDE,"").map {it.line}==listOf(3,4,5))
+            check(filterSources(rows,CUSTOMER_TEXT,"").map {it.line}==listOf(6,7,8))
+            check(filterSources(rows,SHOP_SETTINGS,"").map {it.line}==listOf(12,13))
+            check(filterSources(rows,SHOP_SETTINGS,"припой").single().line==13)
+            check(filterSources(rows,ARCHIVE,"2026-09").single().line==11)
+            check(filterSources(rows,REVIEW,"").single().line==9)
+            check("На сверку · 1" in preview.totals)
+            db.replace(preview.trial)
+            check(db.stockDao().items().map {it.initial}==listOf("4","4"))
+            check(db.journal().ledger().live.isEmpty())
+            check(db.migrate(context,raw,false,opts).trial.same)
+            check(db.exportAll()==Exchange.read(Exchange.write(db.exportAll())))
+        } finally {db.close()}
+    }
+
     @Test fun stageAndRestore()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {
