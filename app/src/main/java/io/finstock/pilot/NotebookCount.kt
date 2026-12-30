@@ -1,0 +1,92 @@
+package io.finstock.pilot
+
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+
+// Compare the proposed receipts, not text fragments or the entire warehouse.
+// A line for bags is a single quantity. A roll line is a multiset of weights.
+data class NotebookCount(val title:String,val rolls:Boolean,val amounts:List<String>) {
+    fun summary():String=if(rolls)
+        amounts.size.toString()+" рул. · "+amounts.sumOf {number(it)}.label()+" кг"
+    else amounts.single()+" шт"
+
+    fun difference(value:String):String? {
+        if(!rolls) {
+            val count=value.trim()
+            if(!count.matches(Regex("[0-9]{1,14}"))) return "Введите целое число пакетов"
+            val delta=number(count)-number(amounts.single())
+            return if(delta.signum()==0) null else "Факт минус перенос · "+delta.label()+" шт"
+        }
+        val actual=try {
+            val parts=value.trim().removeSuffix(";").split(';')
+            if(parts.size==1 && parts.single()=="0") emptyList()
+            else parts.map {text->
+                number(text,4).also {require(it.signum()>0)}.label()
+            }
+        } catch(e:IllegalArgumentException) {
+            return "Проверьте веса в кг. Разделите их точкой с запятой."
+        }
+        val balances=linkedMapOf<String,Int>()
+        for(kg in actual) balances[kg]=(balances[kg] ?: 0)+1
+        for(kg in amounts) balances[kg]=(balances[kg] ?: 0)-1
+        fun side(sign:Int)=balances.entries.filter {it.value*sign>0}
+            .joinToString(", ") {(kg,n)->kg+" кг × "+n*sign}
+        return listOf("Только по факту" to side(1),"Только в переносе" to side(-1))
+            .filter {it.second.isNotEmpty()}.joinToString("\n"){it.first+" · "+it.second}.ifEmpty {null}
+    }
+}
+
+internal suspend fun PilotDb.proposedCounts(key:String,rows:List<SourceRow>):Map<Int,NotebookCount> {
+    val included=rows.filter {it.type==PRESENT}
+    if(included.isEmpty()) return emptyMap()
+    val stock=stockDao()
+    val places=stock.places().associateBy {it.id}
+    val items=stock.items().associateBy {it.id}
+    val cards=catalogDao().catalog().variants.associateBy {it.id}
+    val prefix="note-$key-"
+    val receipts=stock.moves().filter {it.action.startsWith(prefix) && it.reason==START_STOCK}.groupBy {it.action}
+    return included.associate {row->
+        val lines=receipts.getValue(prefix+row.line)
+        val first=items.getValue(lines.first().item)
+        val card=cards.getValue(first.variant)
+        val rolls=card.type=="film"
+        require(rolls || card.type=="bag" && lines.size==1)
+        val amounts=lines.map {move->
+            val item=items.getValue(move.item)
+            require(item.variant==first.variant && move.place==lines.first().place && item.initial==move.after)
+            number(move.after).label()
+        }
+        val title=places.getValue(lines.first().place).name+" · "+card.name
+        row.line to NotebookCount(title,rolls,amounts)
+    }
+}
+
+// Entered checks are local to a single preview. If a correction changes a
+// heading or excludes a line, never use a count for a different product.
+internal data class PhysicalCount(val title:String,val rolls:Boolean,val value:String) {
+    fun difference(proposed:NotebookCount?):String? = when {
+        proposed==null->"Строка больше не попадает в остатки"
+        proposed.title!=title || proposed.rolls!=rolls->"Изменились склад или товар. Проверьте ввод заново."
+        else->proposed.difference(value)
+    }
+}
+
+@Composable
+internal fun NotebookCountField(form:MigrationForm,line:Int,proposed:NotebookCount) {
+    val entered=form.counts[line]
+    var open by remember(proposed) {mutableStateOf(false)}
+    if(entered==null && !open) {
+        TextButton({open=true}) {Text("Сверить наличие · "+proposed.summary())}
+        return
+    }
+    Text(proposed.title+" · "+proposed.summary())
+    if(proposed.rolls) Text("Впишите вес каждого рулона, в том числе одинаковые. Например 3,2; 3,2; 4. Если рулонов нет, укажите 0.")
+    OutlinedTextField(entered?.value.orEmpty(),{if(it.length<=4096) form.countLine(line,proposed,it)},
+        label={Text(if(proposed.rolls) "Вес каждого рулона, кг" else "Количество пакетов, шт")})
+    if(entered!=null) {
+        val issue=entered.difference(proposed)
+        if(issue==null) Text("Совпало")
+        else Text(issue,color=MaterialTheme.colorScheme.error)
+    }
+    TextButton({form.clearCount(line);open=false}) {Text("Убрать контрольное значение")}
+}

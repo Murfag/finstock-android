@@ -232,6 +232,10 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
             continue
         }
         val name=t.take(spec.range.first).trim().ifBlank {group}
+        if(name.contains("ПНД",true) && name.contains("ПВД",true)) {
+            result.add(NoteRow(pos,source,REVIEW,issue="Два материала в одной позиции. Уточните ПНД или ПВД"))
+            continue
+        }
         val price=asking.find(t,spec.range.last+1)
         if(price==null || t.substring(spec.range.last+1,price.range.first).trim(' ','-').isNotEmpty()) {result.add(NoteRow(pos,source,REVIEW,issue="Нет цены или состава"));continue}
         val rest=t.substring(price.range.last+1).trim().removePrefix("- ").trim()

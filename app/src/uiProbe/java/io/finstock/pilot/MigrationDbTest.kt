@@ -725,4 +725,84 @@ class MigrationDbTest {
         check("разница -7470,00 · операций 9000" in checked.accounts.first())
         check("разница 90,00 · операций 9000" in checked.accounts.last())
     }
+
+    @Test fun compareRollsByMultiplicityNotOnlySamePriceCountAndTotal()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val raw="ПНД Белая\n14см45мк 280р/кг 3,4кг;3,4кг;4,6кг\n14см45мк 280р/кг 6кг"
+            val proposal=db.migrate(context,raw,false,opts)
+            val first=proposal.counts.getValue(2)
+            check(first.summary()=="3 рул. · 11,4 кг")
+            check(first.rolls && first.title.contains("ПНД Белая"))
+            check(proposal.counts.getValue(3).amounts==listOf("6"))
+            check(first.difference("4.60; 3,4000; 3,4;")==null)
+            val mismatch=requireNotNull(first.difference("3,4;4;4"))
+            check("4 кг × 2" in mismatch && "3,4 кг × 1" in mismatch && "4,6 кг × 1" in mismatch)
+            check("3,4 кг × 2" in requireNotNull(first.difference("0")))
+            for(bad in listOf("3,4;;3,4;4,6","-3,4;3,4;4,6","3,40001;3,4;4,6","3 кг","3,4;0;4,6"))
+                check(first.difference(bad)?.contains("Проверьте веса")==true)
+            val form=MigrationForm()
+            form.result=proposal
+            form.approved=true
+            form.countLine(2,first,"3,4;4;4")
+            check(!form.approved && form.hasDifferences())
+            form.approved=true
+            check(!form.readyToApply())
+            form.countLine(2,first,"4,6;3,4;3,4")
+            check(!form.readyToApply() && !form.hasDifferences())
+            form.approved=true
+            check(form.readyToApply())
+            check(db.exportAll()==before)
+            db.replace(proposal.trial)
+            check(db.migrate(context,raw,false,opts).counts.isEmpty())
+            val items=db.stockDao().items()
+            check(items.map {it.initial}.sorted()==listOf("3,4","3,4","4,6","6"))
+            check(items.all {it.cost==null} && db.journal().ledger().live.isEmpty())
+        } finally {db.close()}
+    }
+
+    @Test fun blockOutdatedCountsOnEditedHeadingOrExcludedWrappedBatch()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПВД Белая\n13см45мк 300р/кг 5кг\nПакет\nПВД 16см*37см 70мк-145\nшт.3.74р."
+            val before=db.exportAll()
+            val trial=db.migrate(context,raw,false,opts)
+            val bags=trial.counts.getValue(4)
+            check(!bags.rolls && bags.summary()=="145 шт")
+            check(bags.difference("145")==null && bags.difference("0")=="Факт минус перенос · -145 шт")
+            check(bags.difference("145,5")=="Введите целое число пакетов")
+            val form=MigrationForm()
+            form.result=trial
+            form.countLine(2,trial.counts.getValue(2),"5")
+            form.countLine(4,bags,"145")
+            check(!form.hasDifferences())
+            form.result=db.migrate(context,raw,false,opts.copy(edits=mapOf(1 to "ПНД Белая"),ignored=setOf(5)))
+            check(form.countProblems().keys==setOf(2,4))
+            form.approved=true
+            check(!form.readyToApply())
+            form.clearCount(4)
+            check(!form.approved && form.countProblems().keys==setOf(2))
+            form.reset()
+            check(form.counts.isEmpty() && !form.hasDifferences())
+            check(db.exportAll()==before)
+        } finally {db.close()}
+    }
+
+    @Test fun mixedFilmHeadingRequiresExplicitMaterialBeforeCounting()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="Пвд / ПНД\n12см70мк 315р/кг 4кг;4кг"
+            val review=db.migrate(context,raw,false,opts)
+            check(review.counts.isEmpty() && review.trial.next.table("StockItem").rows.isEmpty())
+            check(review.archive.single {it.line==2}.type==REVIEW)
+            val chosen=db.migrate(context,raw,false,opts.copy(edits=mapOf(1 to "ПВД")))
+            check(chosen.counts.getValue(2).amounts==listOf("4","4"))
+            check(chosen.archive.single {it.line==1}.raw=="Пвд / ПНД")
+            check(db.stockDao().items().isEmpty())
+        } finally {db.close()}
+    }
 }
