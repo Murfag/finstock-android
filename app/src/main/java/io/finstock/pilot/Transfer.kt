@@ -127,6 +127,60 @@ private fun applyState(sql:SupportSQLiteDatabase,s:Snapshot) {
         if(c.moveToFirst()) throw ImportIssue(c.getString(0)+" · строка "+(c.getLong(1)+1)+" · ссылка на "+c.getString(2))
     }
 }
+// The import inserts rows in workbook order. Room reads movements by date, so
+// keep row numbers separately to point to the source even in a sorted workbook.
+private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
+    val index=mutableMapOf<String,Int>()
+    sql.query("SELECT id FROM StockMove ORDER BY rowid").use {cursor->
+        while(cursor.moveToNext()) index[cursor.getString(0)]=cursor.position+2
+    }
+    val products=s.stock.catalog.variants.associateBy {it.id}
+    val units=s.stock.catalog.units.associateBy {it.symbol}
+    val previous=mutableMapOf<String,StockMove>()
+    val reversed=mutableSetOf<String>()
+    val actionSizes=s.stock.moves.groupingBy {it.action}.eachCount()
+    for(m in s.stock.moves) {
+        val at="StockMove · строка "+index.getValue(m.id)
+        val item=s.items.getValue(m.item)
+        val type=s.stock.catalog.typeOf(products.getValue(item.variant))
+        val unit=units.getValue(type.unit)
+        val prior=previous.put(m.item,m)
+        checkImport(m.place==item.place && m.action.isNotBlank(),at+" · склад или документ")
+        checkImport(m.before==(prior?.after ?: "0"),at+" · исходный остаток")
+        val after=runCatching {unit.read(m.after)}.getOrElse {throw ImportIssue(at+" · количество или точность")}
+        if(prior==null) {
+            checkImport(item.source in listOf(START_STOCK,RECEIPT,"Выпуск") && type.role!="Услуга" &&
+                m.after==item.initial && after.signum()>0 && m.amount==item.cost && (item.cost==null || item.cost>=0) &&
+                m.reason==item.source,at+" · приход не совпадает с экземпляром")
+            continue
+        }
+        val before=unit.read(m.before)
+        when(m.reason) {
+            SHIP,USE->{
+                checkImport(after.signum()>=0 && after<before,at+" · выбытие должно уменьшать остаток")
+                val divisible=if(m.reason==SHIP) type.partialSale else type.partialUse
+                checkImport(divisible || after.signum()==0,at+" · требуется целый экземпляр")
+            }
+            "Отмена выбытия"->{
+                checkImport(prior.reason in listOf(SHIP,USE) && prior.action==m.reference &&
+                    m.action=="reverse/"+prior.action && m.day==prior.day && m.after==prior.before &&
+                    actionSizes[m.action]==actionSizes[prior.action],at+" · нет соответствующего полного выбытия")
+                reversed.add(prior.action)
+            }
+            else->throw ImportIssue(at+" · неизвестная причина движения")
+        }
+        val expected=item.cost?.let {price->
+            val opening=number(item.initial)
+            fun balance(q:java.math.BigDecimal)=(q*price.toBigDecimal()).divide(opening,0,java.math.RoundingMode.HALF_UP).longValueExact()
+            balance(before)-balance(after)
+        }
+        checkImport(m.amount==expected,at+" · стоимость движения не соответствует остатку")
+    }
+    checkImport(previous.keys==s.items.keys,"StockItem · отсутствует поступление")
+    checkImport(s.stock.moves.none {it.action in reversed && it.reason !in listOf(SHIP,USE)},
+        "StockMove · отмена документа с несовместимыми строками")
+}
+
 private suspend fun PilotDb.verifyState() {
     val s=salesState()
     val book=s.trade.book
@@ -167,20 +221,7 @@ private suspend fun PilotDb.verifyState() {
     }
     val category=Directory(book.categories)
     book.categories.forEach {category.branch(it.id)}
-    val last=mutableMapOf<String,String>()
-    for(m in s.stock.moves) {
-        require(m.before==(last[m.item] ?: "0") && number(m.after).signum()>=0 && m.place==s.items.getValue(m.item).place)
-        last[m.item]=m.after
-    }
-    require(s.items.keys==last.keys)
-    for(item in s.stock.items) {
-        checkImport(number(item.initial).signum()>0 && (item.cost==null || item.cost>=0),"StockItem · количество или стоимость")
-    }
-    val start=s.stock.moves.groupBy {it.item}.mapValues {it.value.first()}
-    for((id,m) in start) {
-        val item=s.items.getValue(id)
-        checkImport(m.after==item.initial && m.amount==item.cost && m.reason==item.source,"StockMove · приход не совпадает с экземпляром")
-    }
+    verifyImportedStock(s,sql)
     s.stock.active()
     for(d in s.data.deals) {
         require(s.sold(d.id).isNotEmpty() && s.trade.data.directory.any {it.id==d.customer})

@@ -130,4 +130,39 @@ class TransferDbTest {
             check(target.journal().ledger().balances["card"]==998401L)
         }
     }
+    @Test fun rejectChangedStockCostAndOrphanReversals()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val date="2026-03-08"
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","film",1,"Рукав","295","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Ангар"))
+            val ids=dao.receive("start","v","s",date,"",START_STOCK,listOf(Intake("3",100),Intake("2")))
+            dao.issue("use","s",date,USE,mapOf(ids.first() to "1",ids.last() to "1"))
+            dao.reverseIssue("use",2)
+            val snapshot=db.exportAll()
+            val valid=Exchange.read(Exchange.write(snapshot))
+            check(db.inspect(valid).same)
+            suspend fun reject(line:Int,col:String,new:String?) {
+                val changed=valid.copy(sheets=valid.sheets.map {table->
+                    if(table.name!="StockMove") table else table.copy(rows=table.rows.mapIndexed {i,r->
+                        if(i!=line) r else r.toMutableList().apply {set(table.columns.indexOf(col),new)}
+                    })
+                })
+                val error=runCatching {db.inspect(changed)}.exceptionOrNull()
+                check(error is ImportIssue && error.detail.contains("StockMove · строка "+(line+2))) {error.toString()}
+                check(db.exportAll()==snapshot)
+            }
+            reject(2,"amount","34")
+            reject(3,"amount","0")
+            reject(2,"reason",SHIP)
+            reject(2,"after","4")
+            reject(4,"reference","missing")
+            reject(5,"after","3")
+            val missing=valid.copy(sheets=valid.sheets.map {t->if(t.name=="StockMove") t.copy(rows=t.rows.dropLast(1)) else t})
+            check(runCatching {db.inspect(missing)}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll()==snapshot)
+        }
+    }
 }
