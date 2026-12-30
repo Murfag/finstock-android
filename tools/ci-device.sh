@@ -10,7 +10,20 @@ export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
 export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
 mkdir -p "$ANDROID_AVD_HOME"
 image="system-images;android-$api;google_apis;x86_64"
-sdkmanager --install 'emulator' "$image" > "$RUNNER_TEMP/sdk.log"
+# Retry only SDK archive/download failures before provisioning an AVD.
+# Test failures, unsupported packages and licence errors must remain visible.
+for attempt in 1 2 3; do
+    log="$RUNNER_TEMP/sdk-$api-$attempt.log"
+    if sdkmanager --install 'emulator' "$image" > "$log" 2>&1; then
+        break
+    fi
+    tail -c 700 "$log" >&2
+    if [[ "$attempt" == 3 ]] || ! grep -Eiq 'Error reading Zip content|Unexpected end of (file|stream)|Read timed out|Connection reset' "$log"; then
+        exit 1
+    fi
+    echo "Retrying SDK download for API $api" >&2
+    sleep $((attempt * 5))
+done
 echo no | avdmanager create avd --name finstock --package "$image" --device pixel_5 --path "$ANDROID_AVD_HOME/finstock.avd"
 test -s "$ANDROID_AVD_HOME/finstock.avd/config.ini"
 # Keep the registration beside the explicit AVD path across SDK layout changes.

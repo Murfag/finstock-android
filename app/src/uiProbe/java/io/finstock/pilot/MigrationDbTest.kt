@@ -805,4 +805,15 @@ class MigrationDbTest {
             check(db.stockDao().items().isEmpty())
         } finally {db.close()}
     }
+
+    @Test fun stockNavigationWrapsAndSkipsCheckedAndExcludedRows() {
+        val lines=listOf(2,3,5,8)
+        val entered=setOf(2,3,8,11)
+        check(nextCountLine(lines,3) {it !in entered}==2)
+        check(nextCountLine(lines,0) {it==2}==0)
+        check(nextCountLine(lines,2) {it==11}==null)
+        check(nextCountLine(lines,0) {it in entered}==1)
+        check(nextCountLine(listOf(12),0) {it==12}==0)
+        check(nextCountLine(listOf(12),0) {false}==null)
+    }
 }

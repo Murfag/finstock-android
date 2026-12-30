@@ -32,7 +32,7 @@ def pick_example(name):
     for _ in range(12):
         time.sleep(1)
         nodes = document_nodes()
-        match = next((n for n in nodes if n.get("text") in (name, name[:-5])), None)
+        match = next((n for n in nodes if n.get("text") in (name, Path(name).stem)), None)
         if match:
             ui.tap(match)
             return
@@ -238,6 +238,67 @@ def order_path():
     adb("shell", "am", "force-stop", package)
     run("verifyWorkshop")
     print("PASS API 34: workshop input, loss toggle, back, preview twice, restart, one output worth 17.50")
+    if "inventory=beforeNotebook" not in run("beforeNotebook"):
+        raise RuntimeError("Missing pre-import snapshot")
+    notebook_path()
+    if "inventory=afterNotebook" not in run("afterNotebook"):
+        raise RuntimeError("Missing post-cancellation snapshot")
+    print("PASS API 34: TXT via DocumentsUI, PIN, stock mismatch and match, resume, cancel, all sheets unchanged on reopen")
+
+
+def notebook_path():
+    if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
+            or adb("shell", "getprop", "ro.kernel.qemu") != "1"
+            or adb("shell", "getprop", "ro.build.version.sdk") != "34"):
+        raise RuntimeError("Only disposable hosted API 34")
+    source = Path(__file__).resolve().parents[1] / "docs/M14/fixtures/notebook.txt"
+    name = "qa" + uuid.uuid4().hex[:8] + ".txt"
+    path = "/sdcard/Download/" + name
+    adb("push", str(source), path)
+    try:
+        adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+            "-d", "file://" + path)
+        adb("shell", "am", "force-stop", package)
+        ui.start()
+        ui.credentials(False)
+        ui.tap(ui.text("Настройки"))
+        ui.text("Склад")
+        ui.tap(ui.reveal("Excel, PDF и полная копия")[0])
+        ui.text("Обмен файлами")
+        ui.tap(ui.reveal("Проверить блокнот TXT (UTF-8)")[0])
+        pick_example(name)
+        ui.credentials(False)
+        ui.tap(ui.text("Сверить наличие по строкам"))
+        ui.text("Строка № 2 · 1 из 3")
+        ui.fill(0, "5")
+        ui.hide_keyboard()
+        ui.text("Без проверки · 2 · расхождений · 1")
+        ui.tap(ui.reveal("Следующая позиция")[0])
+        ui.text("Строка № 3 · 2 из 3")
+        ui.fill(0, "6")
+        ui.hide_keyboard()
+        ui.text("Совпало")
+        ui.tap(ui.reveal("К непроверенной позиции")[0])
+        ui.text("Строка № 5 · 3 из 3")
+        ui.fill(0, "145")
+        ui.hide_keyboard()
+        ui.text("Совпало")
+        ui.tap(ui.reveal("К расхождению")[0])
+        ui.text("Строка № 2 · 1 из 3")
+        ui.text("Без проверки · 0 · расхождений · 1")
+        ui.text("5")
+        adb("shell", "input", "keyevent", "BACK")
+        ui.tap(ui.text("Отменить загрузку"))
+        ui.tap(ui.text("Продолжить сверку"))
+        ui.tap(ui.text("Сверить наличие по строкам"))
+        ui.text("Без проверки · 0 · расхождений · 1")
+        ui.tap(ui.text("К ведомости"))
+        adb("shell", "input", "keyevent", "BACK")
+        ui.tap(ui.text("Закрыть без загрузки"))
+        ui.text("Сверка отменена. Журнал не изменён.")
+    finally:
+        adb("shell", "am", "force-stop", package)
+        adb("shell", "rm", "-f", path)
 
 
 def workshop_path():

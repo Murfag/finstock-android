@@ -27,6 +27,8 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
     var transferCheck by remember {mutableStateOf<PmTransferReview?>(null)}
     var comparison by remember {mutableStateOf<PmComparison?>(null)}
     var controls by remember {mutableStateOf<List<String>?>(null)}
+    var counting by remember {mutableStateOf(false)}
+    var cancelPreview by remember {mutableStateOf(false)}
     var busy by remember {mutableStateOf(false)}
     var key by remember {mutableStateOf("")}
     var typed by remember {mutableStateOf("")}
@@ -161,7 +163,39 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         return
     }
     if(!visible) return
-    BackHandler {if(transferCheck!=null) transferCheck=null else if(comparison!=null) comparison=null else if(controls!=null) controls=null else if(!busy) close()}
+    val pending=preview!=null || form.retry
+    val countTrial=form.result?.takeIf { it.counts.isNotEmpty() && !it.trial.same && !form.retry }
+    if(counting && countTrial!=null) {
+        BackHandler {counting=false}
+        NotebookCounting(form,countTrial) {counting=false}
+        return
+    }
+    fun leave() {
+        if(busy) return
+        when {
+            transferCheck!=null->transferCheck=null
+            comparison!=null->comparison=null
+            controls!=null->controls=null
+            pending->cancelPreview=true
+            else->close()
+        }
+    }
+    BackHandler {leave()}
+    if(cancelPreview) AlertDialog(
+        onDismissRequest={cancelPreview=false},
+        title={Text("Закрыть сверку без загрузки?")},
+        text={Text("Введённые уточнения и контрольные значения будут удалены. Текущий журнал сохранится.")},
+        confirmButton={TextButton({
+            cancelPreview=false
+            counting=false
+            preview=null
+            replace=false
+            typed=""
+            form.reset()
+            status="Сверка отменена. Журнал не изменён."
+        }) {Text("Закрыть без загрузки")}},
+        dismissButton={TextButton({cancelPreview=false}) {Text("Продолжить сверку")}}
+    )
     Sheet {
         val transfers=transferCheck
         if(transfers!=null) {
@@ -183,10 +217,11 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
             ControlLines(current)
             return@Sheet
         }
-        TextButton(close,enabled=!busy) {Text("Назад")}
+        TextButton({leave()},enabled=!busy) {Text(if(pending) "Отменить загрузку" else "Назад")}
         Text("Обмен файлами",style=MaterialTheme.typography.headlineSmall)
         if(status.isNotBlank()) Text(status)
         if(busy) {LinearProgressIndicator();return@Sheet}
+        if(countTrial!=null) Button({counting=true}) {Text("Сверить наличие по строкам")}
         val trial=preview
         if(form.retry && trial==null) {
             Text("Проверка не завершена. Исправьте параметры и повторите без выбора файла.",color=MaterialTheme.colorScheme.error)
@@ -199,7 +234,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                 Field(form.place,"Склад начальных остатков") {form.place=it}
             }
             Button({task {rehearse()}}) {Text("Повторить проверку")}
-            TextButton({form.reset();status=""}) {Text("Закрыть без переноса")}
+            TextButton({leave()}) {Text("Закрыть без переноса")}
             if(form.result==null) return@Sheet
             Text("Ниже — предыдущая ведомость. Её можно исправить, но нельзя применить.")
         }
@@ -231,7 +266,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                     }
                 },enabled=!scheduled && replace && safe && (form.result==null || form.readyToApply())) {Text("Подтвердить замену")}
             }
-            TextButton({preview=null;replace=false;status="";form.reset()}) {Text("Закрыть сверку")}
+            TextButton({leave()}) {Text("Закрыть сверку")}
         }
         HorizontalDivider()
         Text("Защищённая копия",style=MaterialTheme.typography.titleLarge)
@@ -244,7 +279,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         }
         OutlinedButton({mailing=true}) {Text("Еженедельные копии и Gmail")}
         OutlinedTextField(typed,{if(it.length<=60) typed=it},label={Text("Ключ восстановления")},visualTransformation=PasswordVisualTransformation())
-        OutlinedButton({operation="restore";input.launch(arrayOf("*/*"))},enabled=typed.trim().length==43) {Text("Проверить копию")}
+        OutlinedButton({operation="restore";input.launch(arrayOf("*/*"))},enabled=!pending && typed.trim().length==43) {Text("Проверить копию")}
         HorizontalDivider()
         if(trial==null && form.archive.isEmpty()) {
             OutlinedButton({auditInput.launch(arrayOf("*/*"))}) {
@@ -269,7 +304,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         Text("Только полная книга FinStock загружается обратно. Отчёт предназначен для просмотра.")
         ToggleLabel("Файлы Excel и PDF будут доступны без пароля",consent) {consent=it}
         Button({operation="export";excel.launch("FinStock-"+LocalDate.now()+".xlsx")},enabled=consent) {Text("Выгрузить полную книгу")}
-        OutlinedButton({operation="open";input.launch(arrayOf("*/*"))}) {Text("Проверить полную книгу")}
+        OutlinedButton({operation="open";input.launch(arrayOf("*/*"))},enabled=!pending) {Text("Проверить полную книгу")}
         Field(from,"Отчёт с") {from=it}
         Field(to,"По") {to=it}
         Choice("Оценка",method,methods,{it}) {method=it}
