@@ -21,8 +21,8 @@ def snapshot(label):
     time.sleep(.55)
     for _ in range(6):
         raw = ''
-        if label in {'budget-types','budget-wallet','periods','operation-kinds','budget-monthly',
-                     'monthly','limit','pilot','budget-save','partial-limit','over-limit','budget-detail'}:
+        if os.getenv('SCENARIO') in ('settings','reports') and label in {'calendar','calendar-day','budget-types','budget-wallet','periods','operation-kinds','budget-monthly',
+                     'monthly','budget-selected','limit','pilot','budget-save','partial-limit','over-limit','budget-detail'}:
             output = shell('am','instrument','-w','io.finstock.windowprobe/.WindowProbe')
             hit = re.search(r'tree64=([A-Za-z0-9+/=]+)',output)
             if hit:
@@ -171,11 +171,11 @@ def wallet(nodes, name='Pilot', amount='10000'):
             fill(fields[1],amount)
         if name=='Pilot':
             nodes = action(nodes,'Выбрать по умолчанию','default')
-        elif name=='Cash':
+        elif name in ('Cash','Euro'):
             nodes = action(nodes, 'Российский рубль','currencies')
             query = next((p for p in nodes if p['widget']=='EditText'),None)
             if query:
-                fill(query,'USD')
+                fill(query,'EUR' if name=='Euro' else 'USD')
                 nodes = snapshot('usd-results')
             usd=next((p for p in nodes if p['label'] in ('Доллар США','USD') and p['widget']!='EditText'),None)
             if usd:
@@ -187,7 +187,7 @@ def wallet(nodes, name='Pilot', amount='10000'):
     return nodes
 
 
-def record(nodes,title,amount,category,empty=False):
+def record(nodes,title,amount,category,empty=False,account='Pilot',previous=False):
     if not home(nodes):
         nodes = restart()
     nodes = action(nodes,title,'new-'+title,True)
@@ -200,9 +200,9 @@ def record(nodes,title,amount,category,empty=False):
         nodes = action(nodes,'ОК|OK|Понятно','dismiss')
         keyboard()
         nodes = snapshot('validation')
-    if find(nodes,'Кошелек') and not find(nodes,'Pilot.*'):
+    if find(nodes,'Кошелек') and not find(nodes,account):
         nodes = action(nodes,'Кошелек','select-account')
-        nodes = action(nodes,'Pilot.*','pick-account')
+        nodes = action(nodes,account,'pick-account')
     fields = [n for n in nodes if n['widget']=='EditText']
     amount_field = next((n for n in fields if 640<n['point'][1]<910),None)
     if not amount_field:
@@ -226,6 +226,10 @@ def record(nodes,title,amount,category,empty=False):
             nodes = tap(choices[category],'choose-child')
         else:
             nodes = action(nodes,category,'choose-category')
+    if previous:
+        nodes = previous_day(nodes)
+    if not find(nodes,account):
+        raise RuntimeError('Missing expected wallet')
     return action(nodes, 'Сохранить', 'save-'+title)
 
 
@@ -405,7 +409,7 @@ def open_export(first):
     nodes = action(nodes,'Экспорт & Импорт','storage')
     if not first or not find(nodes,'Выберите или создайте папку.*'):
         return nodes
-    shell('mkdir','/sdcard/'+FOLDER)
+    shell('mkdir','-p','/sdcard/'+FOLDER)
     nodes = action(nodes,'ОК|OK','picker')
     if not find(nodes,FOLDER):
         return nodes
@@ -680,8 +684,8 @@ def debt_form(nodes, borrow=False):
     nodes=action(nodes,'Demo','remaining-debt')
     balance=action(restart(),'Кошельки','after-repayment-balance')
     action(restart(),'Денежные перемещения','loan-journal')
-    if borrow:
-        if not find(nodes,'300[.,]00 ₽') or not find(balance,r'10\s*300[.,]00 ₽'):
+    if borrow or os.getenv('SCENARIO')=='lend':
+        if not find(nodes,'300[.,]00 ₽') or not find(balance,r'10\s*300[.,]00 ₽' if borrow else r'9\s*700[.,]00 ₽'):
             raise RuntimeError('Unexpected balance after partial repayment')
         nodes=action(restart(),'Управление долгами','loan-reopen')
         nodes=action(nodes,'Demo','borrowed')
@@ -731,6 +735,115 @@ def category_totals(nodes):
         raise RuntimeError('Missing child transactions')
 
 
+def currency_share(nodes):
+    wallet(nodes,'Pilot','50000')
+    wallet(restart(),'Euro','10')
+    record(restart(),'Расходы','16999.99','Другое')
+    record(restart(),'Расходы','24394.49','Друзья')
+    record(restart(),'Расходы','2.27','Другое',account='Euro')
+    action(restart(),'Кошельки','currency-balances')
+    action(restart(),'Денежные перемещения','currency-journal')
+    nodes=action(restart(),'Отчеты','currency-reports')
+    nodes=action(nodes,'Расходы по категориям','currency-share')
+    if find(nodes,'Российский рубль') and not find(nodes,r'41[.,]07%'):
+        nodes=action(nodes,'Российский рубль','rub-choice')
+    shell('input','swipe',550,1800,550,550,400)
+    snapshot('currency-more')
+    nodes=action(restart(),'Отчеты','pie-list')
+    action(nodes,'Круговая диаграмма - Расходы','currency-pie')
+
+
+def previous_day(nodes):
+    from datetime import datetime, timedelta
+    date = find(nodes,r'\d{2}\.\d{2}\.\d{4}')
+    if not date:
+        raise RuntimeError('Missing transaction date')
+    today = datetime.strptime(date['label'],'%d.%m.%Y')
+    yesterday = today - timedelta(days=1)
+    nodes = tap(date,'calendar')
+    if today.month != yesterday.month:
+        nodes=action(nodes,'Предыдущий месяц|Previous month','prior-month')
+    day=str(yesterday.day)
+    target = find(nodes,day) or find(nodes,rf'.*\b{day}\b.*')
+    if target:
+        nodes=tap(target,'calendar-day')
+        nodes=action(nodes,'OK|ОК|Ок|Готово|Выбрать|Подтвердить','calendar-accept')
+    if not find(nodes,re.escape(yesterday.strftime('%d.%m.%Y'))):
+        raise RuntimeError('Could not confirm yesterday')
+    return nodes
+
+
+def growth(nodes):
+    calculator(nodes)
+    record(restart(),'Расходы','1200','Другое')
+    record(restart(),'Расходы','1000','Друзья',previous=True)
+    action(restart(),'Денежные перемещения','dated-journal')
+    nodes=action(restart(),'Отчеты','compare-list')
+    nodes=action(nodes,'Сравнение - Расходы','compare-today')
+    prev=next(p for p in nodes if p['id']=='btn_prev_by_period')
+    tap(prev,'compare-two-days')
+
+
+def restore_trial(nodes):
+    # The only source is the just-created, validated one-row sample on this AVD.
+    wallet(nodes)
+    record(restart(),'Расходы','125.50','Другое')
+    save_export(open_export(True),'after')
+    path=Path(os.environ['RUNNER_TEMP'],'fixture-after.data')
+    sample=json.loads(path.read_bytes())
+    if (len(sample['transactions']) != 1 or sample['transactions'][0]['sum']!='125.5'
+            or sample['accounts'][0]['name'] != 'Pilot'):
+        raise RuntimeError('Unexpected fixture')
+    if (os.getenv('RUNNER_ENVIRONMENT')!='github-hosted' or shell('getprop','ro.kernel.qemu')!='1'
+            or PKG!='com.finperssaver' or shell('settings','get','global','airplane_mode_on')!='1'):
+        raise RuntimeError('Requires the disposable reference test profile')
+    # Drop this test installation's private data, never touch shared storage.
+    if shell('pm','clear',PKG)!='Success':
+        raise RuntimeError('Could not reset disposable reference profile')
+    start()
+    nodes=action(restart(),'Кошельки','clean-wallets')
+    if find(nodes,'Pilot'):
+        raise RuntimeError('Old profile still visible')
+    nodes=open_export(True)
+    if not find(nodes,'Импорт'):
+        raise RuntimeError('Storage not set up')
+    subprocess.run(['adb','push',str(path),'/sdcard/'+FOLDER+'/sample.data'],check=True)
+    for i in ('first','again'):
+        nodes=action(open_export(False),'Импорт',i+'-import')
+        nodes=action(nodes,'Укажите файл',i+'-choose')
+        nodes=action(nodes,'sample.data',i+'-select')
+        if not find(nodes,'.*sample[.]data') or not find(nodes,'Импорт'):
+            break
+        button=next((p for p in nodes if p['id']=='import_data'),None)
+        if not button:
+            break
+        nodes=tap(button,i+'-read')
+        if find(nodes,'.*(?:импорт|замен|перезапис|восстанов).*'):
+            nodes=action(nodes,'Да|ОК|OK|Продолжить|Восстановить',i+'-confirm')
+        time.sleep(2)
+        snapshot(i+'-result')
+        balance=action(restart(),'Кошельки',i+'-wallets')
+        action(restart(),'Денежные перемещения',i+'-journal')
+        if not find(balance,r'9\s*874[.,]50 ₽'):
+            break
+
+
+def calculator(nodes):
+    wallet(nodes)
+    nodes=action(restart(),'Расходы','expense-calculator',True)
+    keyboard()
+    nodes=snapshot('before-calculator')
+    amount=find(nodes,'Сумма')
+    key=next(p for p in nodes if p['tap'] and p['point'][0]>850 and
+             abs(p['point'][1]-amount['point'][1])<45)
+    nodes=tap(key,'calculator')
+    for index,key in enumerate(['1','2','5',r'÷|/|:','0','=']):
+        if index==3 and not find(nodes,key):
+            break
+        nodes=action(nodes,key,'calc-'+str(index))
+    action(restart(),'Кошельки','after-calculator')
+
+
 def budget_form(nodes):
     wallet(nodes)
     nodes=new_item('Бюджеты')
@@ -744,9 +857,11 @@ def budget_form(nodes):
     if find(nodes,'Кошел[её]к:?|По кошельку|Кошельки:?|Выберите кошел[её]к'):
         nodes=action(nodes,'Кошел[её]к:?|По кошельку|Кошельки:?|Выберите кошел[её]к','budget-wallet')
         nodes=action(nodes,'Pilot.*','pilot')
+        nodes=action(nodes,'Готово','budget-selected')
     fields=[n for n in nodes if n['widget']=='EditText']
-    if len(fields)==2 and find(nodes,'Pilot.*'):
-        fill(fields[1],'1000')
+    if len(fields)>=2 and find(nodes,'Сумма'):
+        y=find(nodes,'Сумма')['point'][1]
+        fill(min(fields,key=lambda p:abs(p['point'][1]-y)),'1000')
         nodes=snapshot('limit')
         if find(nodes,r'1\s*000([.,]0+)?'):
             action(nodes,'Сохранить','budget-save')
@@ -757,8 +872,10 @@ def budget_form(nodes):
             action(nodes,'Бюджет','budget-detail')
     nodes=new_item('Планирование')
     nodes=action(nodes,'Без повторения','periods')
+    nodes=action(nodes,'Ежемесячно','monthly-plan')
     nodes=new_item('Шаблоны')
-    action(nodes,'Тип транзакции','operation-kinds')
+    nodes=action(nodes,'Тип транзакции','operation-kinds')
+    action(nodes,'Расход','expense-template')
 
 
 if __name__ == '__main__':
@@ -766,8 +883,9 @@ if __name__ == '__main__':
     if not home(initial):
         raise SystemExit('Home screen differs from the baseline. Inspect launch observations.')
     # Choose the current checkpoints on three independent, empty profiles.
-    suites={'forms':category_totals,'reports':lambda n: debt_form(n, borrow=True),
-            'settings':budget_form,'exchange_export':exchange_export,'backup':backup,'debt':debt_form,
+    suites={'forms':currency_share,'reports':growth,'calculator':calculator,'restore':restore_trial,
+            'category_totals':category_totals,'borrow':lambda n: debt_form(n, borrow=True),
+            'settings':budget_form,'exchange_export':exchange_export,'backup':backup,'debt':debt_form,'lend':debt_form,
             'income_series':income_series,'transfer_series':transfer_series,
             'combined':forms,'report_matrix':reports,'expense':expense_cycle,'panels':panels}
     suites[os.environ['SCENARIO']](initial)

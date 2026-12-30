@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [forms, reports, settings]
+        scenario: [forms, reports, settings, restore, lend]
     env:
       SCENARIO: ${{ matrix.scenario }}
     runs-on: ubuntu-latest
