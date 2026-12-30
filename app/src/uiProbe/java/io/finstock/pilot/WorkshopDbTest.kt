@@ -210,6 +210,8 @@ class WorkshopDbTest {
             lose("Брак")
             check(runCatching {lose("Повтор")}.isFailure)
             check(db.analytics().report(day,day,methods.first()).net==null)
+            check(statementRows(db.analytics(),day,day,methods.first()).table("Прибыль по месяцам")
+                .rows.map {it[2]}==listOf("Нет полной оценки","Нет полной оценки"))
             db.completeOpeningCost(raw,10000,"Сверено")
             val stats=db.analytics()
             for(method in methods) {
@@ -218,6 +220,8 @@ class WorkshopDbTest {
                 check(lost.total==5700L && lost.extra==700L && lost.produced==null)
                 val export=statementRows(stats,day,day,method)
                 check(export.table("Этапы производства").rows.single()[2]=="57.00")
+                check(export.table("Прибыль по месяцам").rows.map {it[2]}==listOf("-57.00","-57.00"))
+                check(period.monthly(ProfitMetric.NET).single().rows.single().origin==ReportOrigin.LOSS)
                 check(export.table("Выпуск").rows.isEmpty())
                 check(lost.inputs.single().cost==5000L && lost.outputs.isEmpty())
                 check(period.common.single().value==5700L && period.net== -5700L)

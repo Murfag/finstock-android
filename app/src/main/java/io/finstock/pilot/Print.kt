@@ -40,6 +40,8 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         }
     }
     table("Итоги",lines)
+    val monthly=r.monthlyExport(last,client.isNotBlank())
+    if(monthly.isNotEmpty()) table("Прибыль по месяцам",monthly)
     if(delta!=null) {
         fun changes(name:String,rows:List<Figure>) {
             if(rows.isNotEmpty()) table(name,rows.map {

@@ -57,6 +57,11 @@ class TransferInstrumentation : Instrumentation() {
                 Entry("exchange", "2026-12-30", "Карта → Наличные", -83000, 1000, 2)
             )
             runBlocking {
+                if(route=="monthlyProfit") {
+                    monthlyProfitExample(ctx)
+                    result.putString("monthlyProfit","verified")
+                    return@runBlocking
+                }
                 if(route in listOf("dayStart","dayClose","dayCorrect","dayCheck")) {
                     val network=ctx.getSystemService(android.net.ConnectivityManager::class.java)
                     check(network.activeNetwork==null)

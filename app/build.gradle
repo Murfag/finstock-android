@@ -21,6 +21,14 @@ android {
     }
     kotlinOptions { jvmTarget = '17' }
     buildFeatures { compose = true }
+    // A locally signed trial must be installable alongside the owner's app.
+    if (providers.gradleProperty("parallelTestInstall").isPresent()) {
+        buildTypes.debug {
+            applicationIdSuffix ".monthly"
+            versionNameSuffix "-monthly"
+        }
+        sourceSets.debug.manifest.srcFile("src/monthly/AndroidManifest.xml")
+    }
 }
 dependencies {
     implementation platform('androidx.compose:compose-bom:2024.12.01')

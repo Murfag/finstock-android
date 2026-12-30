@@ -100,6 +100,7 @@ suspend fun acceptance(context:Context,device:Boolean) {
         check(report.table("Итоги").rows.single {it[1]=="Чистая прибыль"}[2]=="3000.00")
         check(report.table("Итоги").rows.single {it[1]?.startsWith("После налогов за час")==true}[2]=="750.00")
         check(report.table("Состав чистой прибыли").rows.map {it[2]}==listOf("4000.00","-800.00","-200.00"))
+        check(report.table("Прибыль по месяцам").rows.map {it[2]}==listOf("4000.00","3200.00","3000.00"))
         if(device) {
             verifyPrintedReport(context,report)
             val stages=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
