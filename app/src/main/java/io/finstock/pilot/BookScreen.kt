@@ -157,6 +157,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () -> Unit,
                changePin: () -> Unit, backup: () -> Unit, lock: () -> Unit, open: (String) -> Unit) {
@@ -273,8 +274,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
     LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=16.dp),
         verticalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(vertical=12.dp)) {
         item {
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,
-                verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 Text("FinStock",style=MaterialTheme.typography.headlineSmall)
                 TextButton({open("Каталог")}) { Text("Каталог") }
                 if(legacy) TextButton(backup) { Text("Копия") }
@@ -295,7 +295,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 titles.forEachIndexed { kind,title ->
                     FilledTonalButton(onClick={
                         if (kind==2 && available.size<2) addWallet()
@@ -312,8 +312,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
             }
             if (available.size<2) Text("Для перевода добавьте второй кошелёк.",style=MaterialTheme.typography.bodySmall)
             if (error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,
-                verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 Text(if(cancelled) "Отменённые" else "Операции",style=MaterialTheme.typography.titleMedium)
                 TextButton({filters=true}) { Text(if(filter==MoneyFilter()) "Фильтр" else "Отбор ✓") }
                 TextButton({cancelled=!cancelled}) { Text(if(cancelled) "Действующие" else "Отменённые") }

@@ -75,6 +75,7 @@ class SalesDbTest {
             val summary=stats.report(day,"2026-04-04",methods.first())
             val comparison=stats.compareWork(summary,"Деятельность").single()
             check(comparison.name=="Услуги" && comparison.hourly==125000L && comparison.hours.label()=="2")
+            check(db.inspect(db.exportAll()).same)
             check(db.salesState().advance(doc)==10000L)
             sales.assign(doc,mapOf("a" to 10000L))
             check(db.salesState().advance(doc)==0L && db.salesState().result(a).due==15000L)
@@ -140,6 +141,30 @@ class SalesDbTest {
             check(db.salesState().result(b)==second)
             check(runCatching {sales.payFreight("b",SettlementInput("",day,40000,"card"))}.isFailure)
             check(db.journal().ledger().balances.getValue("card")==1060000L)
+            val original=db.exportAll()
+            check(db.inspect(Exchange.read(Exchange.write(original))).same)
+            suspend fun reject(table:String,column:String,bad:String,marker:String=table) {
+                val wrong=original.copy(sheets=original.sheets.map {t->
+                    if(t.name!=table) t else t.copy(rows=t.rows.mapIndexed {i,r->
+                        if(i!=0) r else r.toMutableList().apply {set(t.columns.indexOf(column),bad)}
+                    })
+                })
+                val fail=runCatching {db.inspect(Exchange.read(Exchange.write(wrong)))}.exceptionOrNull()
+                check(fail is ImportIssue && marker in fail.detail) {"Expected $marker for $column, got $fail"}
+                check(db.exportAll().sheets==original.sheets)
+            }
+            reject("CustomerOrder","due","2026-02-28")
+            reject("Ordered","quantity","199")
+            reject("Sold","unit","кг")
+            reject("Sold","price","0")
+            reject("Deal","orderId","unknown")
+            reject("Deal","compensation","50000")
+            reject("Handover","day","2026-03-02")
+            reject("Delivered","delivery","unknown")
+            reject("Delivered","quantity","59")
+            reject("Delivered","unit","кг")
+            reject("Credit","amount","700000")
+            reject("DueNotice","deal","unknown")
             sales.release(doc)
             check(db.salesState().result(a)==half)
         } finally {db.close()}

@@ -300,14 +300,20 @@ private suspend fun PilotDb.verifyState() {
     verifyImportedStock(s,sql)
     verifyImportedPurchases(s,sql)
     checkProduction(s)
+    s.checkSales()
     s.stock.active()
-    for(d in s.data.deals) {
-        require(s.sold(d.id).isNotEmpty() && s.trade.data.directory.any {it.id==d.customer})
-        require(s.result(d).due>=0 && s.sold(d.id).all {s.pending(it).signum()>=0})
+    val customers=s.data.deals.associate {it.id to it.customer}
+    for(a in s.data.credits) {
+        val party=s.receipts[a.document]?.party
+        checkImport(a.amount>0 && party!=null && customers[a.deal]==party,
+            "Credit · проверьте сумму, продажу и клиента по поступлению")
     }
-    for(id in s.receipts.keys) require(s.advance(id)>=0)
-    for(a in s.data.credits) require(a.amount>0 && s.data.deals.single {it.id==a.deal}.customer==s.receipts.getValue(a.document).party)
-    for(n in s.data.notices) {n.epoch();require(s.data.deals.any {it.id==n.deal})}
+    for(id in s.receipts.keys) checkImport(runCatching {s.advance(id)>=0}.getOrDefault(false),
+        "Credit · распределено больше поступления или нет документа")
+    for(d in s.data.deals) checkImport(runCatching {s.result(d).due>=0}.getOrDefault(false),
+        "Deal · "+d.id.take(12)+" · сумма или переплата по продаже")
+    for(n in s.data.notices) checkImport(n.deal in customers && runCatching {n.epoch()}.isSuccess,
+        "DueNotice · напоминание без продажи или срока")
     val tax=taxes()
     try {s.checkTradeLinks(tax.payments.map {it.document}.toSet())} catch (_:Exception) {
         throw ImportIssue("TradeLink · проверьте документ, счёт, назначение и сумму платежей")

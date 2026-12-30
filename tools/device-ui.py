@@ -130,6 +130,41 @@ def report_gesture():
     print("PASS API 34: cash report, drill-down, restored position, journal balance, scroll steps", count)
 
 
+def large_text():
+    if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("Only a disposable hosted emulator can change its font scale")
+    old = adb("shell", "settings", "get", "system", "font_scale")
+    adb("shell", "am", "force-stop", PACKAGE)
+    try:
+        adb("shell", "settings", "put", "system", "font_scale", "1.5")
+        time.sleep(1)
+        if float(adb("shell", "settings", "get", "system", "font_scale")) != 1.5:
+            raise RuntimeError("Text scale did not change")
+        start()
+        credentials(False)
+        text("10000,00 ₽")
+        for label in ("Расход", "Доход", "Обмен"):
+            text(label)
+        tap(text("Настройки"))
+        text("Склад")
+        item, steps = reveal("Отчёты")
+        tap(item)
+        tap(text("Раздел · Бизнес"))
+        tap(text("Деньги"))
+        text("Раздел · Деньги")
+        _, scrolls = reveal("Всего 10000,00 RUB")
+        _, more = reveal("Всего 0,00 USD")
+        if steps+scrolls+more < 1:
+            raise RuntimeError("No gesture was exercised")
+        print("PASS API 34: font scale 1.5, PIN, journal shortcuts, report totals after scrolling")
+    finally:
+        adb("shell", "am", "force-stop", PACKAGE)
+        if old in ("", "null"):
+            adb("shell", "settings", "delete", "system", "font_scale")
+        else:
+            adb("shell", "settings", "put", "system", "font_scale", old)
+
+
 def main():
     if (os.getenv("GITHUB_ACTIONS") != "true" or adb("shell", "getprop", "ro.kernel.qemu") != "1"
             or adb("shell", "getprop", "ro.build.version.sdk") != "34"):
@@ -175,6 +210,7 @@ def main():
         tap(text("Удалить"))
         text("10000,00 ₽")
         text("Пока записей нет.")
+        large_text()
         if upgrade:
             print("PASS API 34: update from 0.13.1 (Room 12), same PIN, expense, balance, reversal")
         else:
