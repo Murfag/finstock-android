@@ -153,6 +153,78 @@ def order_path():
     ui.tap(ui.text("Назад"))
     ui.reveal(month + " · 1948,00 ₽")
     print("PASS API 34: tap chart, two sales recognized, 1948 RUB and return to same month")
+    adb("shell", "am", "force-stop", package)
+    run("prepareWorkshop")
+    workshop_path()
+    adb("shell", "am", "force-stop", package)
+    run("verifyWorkshop")
+    print("PASS API 34: workshop input, loss toggle, back, preview twice, restart, one output worth 17.50")
+
+
+def workshop_path():
+    # Use a synthetic batch on a separate site. Keep all screen trees in memory.
+    def bounds(node):
+        return tuple(map(int, re.findall(r"-?\d+", node["bounds"])))
+
+    def reveal(label, up=False):
+        for _ in range(12):
+            nodes = ui.screen()
+            panels = [bounds(n) for n in nodes if n.get("scrollable") == "true"]
+            match = next((n for n in nodes if label in (n.get("text"), n.get("hint"),
+                                                         n.get("content-desc"))), None)
+            if not panels:
+                if match:
+                    return match
+                time.sleep(.35)
+                continue
+            x, top, end, bottom = max(panels, key=lambda a: (a[2]-a[0])*(a[3]-a[1]))
+            if match:
+                left, y, right, lower = bounds(match)
+                if right > left and top <= y < lower <= bottom-5:
+                    return match
+            center = str((x+end)//2)
+            height = bottom-top
+            start, finish = (35, 68) if up else (68, 35)
+            adb("shell", "input", "swipe", center, str(top+height*start//100),
+                center, str(top+height*finish//100), "520")
+            time.sleep(.45)
+        raise RuntimeError("Workshop scroll did not expose " + label)
+
+    def toggle(label, up=False):
+        row = reveal(label, up)
+        _, top, _, bottom = bounds(row)
+        near = [n for n in ui.screen() if n.get("checkable") == "true"
+                and bounds(n)[1] <= (top+bottom)//2 <= bounds(n)[3]]
+        ui.tap(near[0] if len(near) == 1 else row)
+        time.sleep(.45)
+
+    ui.start()
+    ui.credentials(False)
+    ui.tap(ui.text("Настройки"))
+    ui.text("Склад")
+    ui.tap(reveal("Производство"))
+    ui.tap(reveal("Работы и выпуск"))
+    ui.tap(reveal("Проверка доплаты · 1 · extra1 · В работе"))
+    ui.tap(reveal("Завершить этап"))
+    ui.text("Фактический расход")
+    toggle("Использовать")
+    reveal("Расход 2 · остаток 0 шт")
+    ui.tap(reveal("Прямые затраты выхода, ₽"))
+    adb("shell", "input", "text", "7.50")
+    ui.text("7.50")
+    ui.hide_keyboard()
+    loss = "Списать всё в потери без выпуска"
+    toggle(loss, up=True)
+    ui.find("supplement warning", lambda n: "Доплаты за отдельные изделия" in n["text"])
+    toggle(loss)
+    reveal("7.50")
+    adb("shell", "input", "keyevent", "BACK")
+    ui.tap(ui.text("Продолжить ввод"))
+    for button in ("Вернуться", "Провести"):
+        ui.tap(reveal("Проверить и провести"))
+        reveal("Себестоимость выпуска · 17,50 ₽")
+        ui.tap(ui.text(button))
+    reveal("Исправить последний проведённый этап")
 
 
 def resume_on_network(runner):

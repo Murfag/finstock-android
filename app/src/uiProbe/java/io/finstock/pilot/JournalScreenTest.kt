@@ -661,10 +661,12 @@ class JournalScreenTest {
         }
         fun reveal(label:String) {
             ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
-            ui.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+            // The device path tests physical gestures and keyboard visibility.
+            // This dispatcher drives form state, including off-screen controls.
+            ui.onNodeWithText(label).assertExists()
         }
         fun tap(label:String) {
-            if(label=="Назад" || label=="Проверить и провести") reveal(label) else awaitText(label)
+            reveal(label)
             ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         }
         fun toggle(i:Int) {
@@ -679,8 +681,8 @@ class JournalScreenTest {
         toggle(1)
         awaitText("Расход 2 · остаток 0 шт")
         // Set the amount without keeping the keyboard open while the field
-        // is hidden and restored. Moving between sections still requires scrolling.
-        ui.onAllNodes(hasSetTextAction())[5].performScrollTo().assertIsDisplayed()
+        // is hidden and restored. The device test uses keyboard input.
+        ui.onAllNodes(hasSetTextAction())[5].assertExists()
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
                 check(enter(androidx.compose.ui.text.AnnotatedString("7,50")))
             }
