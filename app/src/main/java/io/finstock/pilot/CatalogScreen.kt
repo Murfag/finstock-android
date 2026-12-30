@@ -77,8 +77,9 @@ fun CatalogScreen(db:PilotDb,close:()->Unit) {
     val order=sort
     val includeArchived=old
     val results=key(request,text,filter,order,includeArchived) {
-        val matches by produceState<List<Variant>?>(null,snapshot) {
-            if(snapshot!=null && request!=null) value=withContext(Dispatchers.Default) {
+        var matches by remember(snapshot) {mutableStateOf<List<Variant>?>(null)}
+        LaunchedEffect(snapshot) {
+            if(snapshot!=null && request!=null) matches=withContext(Dispatchers.Default) {
                 snapshot.search(request,text,filter,order,includeArchived)
             }
         }

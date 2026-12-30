@@ -346,7 +346,7 @@ class JournalScreenTest {
         tap("Назад")
         awaitText("31–32 из 32")
         ui.onNodeWithText("Серия 31").assertExists()
-        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("Серия 01")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("серия 01")
         awaitText("Найдено · 1")
         ui.onNodeWithText("Серия 01").assertExists()
         ui.onNodeWithText("Серия 31").assertDoesNotExist()
