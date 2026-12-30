@@ -96,6 +96,27 @@ class SyntheticReference(unittest.TestCase):
         self.assertEqual(debt, 300)
         self.assertEqual(amount(data["accounts"][0]["balance"]) - debt, 9700)
 
+    def test_closed_loans_retain_all_three_movements_in_both_directions(self):
+        for opening, payment, history in [(1, 2, [10500, 10300, 10000]),
+                                           (2, 1, [9500, 9700, 10000])]:
+            with self.subTest(opening=opening):
+                _, data = pair()
+                prototype = data["transactions"].pop()
+                data["arrears"] = [dict(id="loan", accountId=101)]
+                balance = amount(data["accounts"][0]["balance"])
+                for i, (direction, source, value) in enumerate(
+                        [(opening, 2, "500.0"), (payment, 3, "200.0"), (payment, 3, "300.0")]):
+                    tx_id = f"transaction-{i}"
+                    data["transactions"].append(dict(prototype, id=tx_id, sum=value,
+                                                     type=direction, source=source, categoryId=0))
+                    data["arrear_transaction_relations"].append(
+                        dict(id=f"link-{i}", arrearId="loan", transactionId=tx_id))
+                    balance += amount(value) * (1 if direction == 1 else -1)
+                    self.assertEqual(balance, history[i])
+                    trace = rehearse(data)
+                    self.assertEqual((trace["debt"], trace["link"], trace["pending"]), (1, i+1, 0))
+                    self.assertEqual(trace["groups"], {"debt": i+1})
+
 
 if __name__ == '__main__':
     unittest.main()
