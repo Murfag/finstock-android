@@ -109,7 +109,8 @@ data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val co
 }
 
 // Time here is recorded on work dates, independently of the recognition date of each deal.
-data class PeriodWork(val minutes:Long,val untimed:Int,val before:Long?,val net:Long?,val goal:Long?) {
+data class PeriodWork(val minutes:Long,val untimed:Int,val before:Long?,val net:Long?,val goal:Long?,
+                      val entries:List<WorkLog> = emptyList()) {
     val duration get()=(minutes/60).toString()+" ч "+(minutes%60)+" мин"
     val difference:Long? get() {
         val actual=net ?: return null
@@ -123,7 +124,7 @@ fun Analytics.periodWork(first:String,last:String,result:PeriodResult):PeriodWor
     val minutes=logs.sumOf {it.minutes?.toLong() ?: 0L}
     fun perHour(value:Long?)=if(value==null || minutes==0L) null else
         runCatching {(value.toBigDecimal()*60.toBigDecimal()).divide(minutes.toBigDecimal(),0,RoundingMode.HALF_UP).longValueExact()}.getOrNull()
-    return PeriodWork(minutes,logs.count {it.minutes==null},perHour(result.before),perHour(result.net),sales.shop.goal)
+    return PeriodWork(minutes,logs.count {it.minutes==null},perHour(result.before),perHour(result.net),sales.shop.goal,logs)
 }
 
 data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,List<Usage>>) {
@@ -198,6 +199,8 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         val expected=mutableListOf<Figure>()
         val common=mutableListOf<Figure>()
         val personal=mutableListOf<Figure>()
+        // All recognized sales in the same period share the same production snapshot.
+        val productionTime by lazy(LazyThreadSafetyMode.NONE) {sales.minutesThrough(last)}
         var hours=BigDecimal.ZERO
         for(d in sales.data.deals.filter {client.isBlank() || it.customer==client}) {
             val r=results.getValue(d.id)
@@ -210,7 +213,7 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
             if(whenPaid==null || whenPaid>last) {
                 if(date in range) expected.add(Figure(date,title,profit,d.id,origin=ReportOrigin.SALE))
             } else if(whenPaid in range) {
-                val effort=sales.hoursThrough(d.id,last)
+                val effort=sales.hoursThrough(d.id,last,productionTime)
                 val figure=Figure(whenPaid,title,profit,d.id,origin=ReportOrigin.SALE,hours=effort)
                 earned.add(figure)
                 revenue.add(figure.copy(value=r.total))

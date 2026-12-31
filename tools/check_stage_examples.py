@@ -16,6 +16,18 @@ def require(condition, label):
 def verify(path, price):
     book = openpyxl.load_workbook(path)
     try:
+        journal = book["Журнал работ"]
+        cells = list(journal.rows)
+        require(tuple(c.value for c in cells[0]) == ("Дата", "Вид работы", "Минуты", "Основание", "Комментарий", "Код записи"), "Time columns")
+        require(len(cells) == 3, "Time cutoff")
+        times = {row[5].value: row for row in cells[1:]}
+        require(set(times) == {"time", "call"}, "Time IDs")
+        require(all(row[0].value == "2026-03-05" for row in times.values()), "Work day")
+        logged = times["time"]
+        require(logged[2].data_type == "n" and logged[2].value == 30, "Minutes must be numeric")
+        require(logged[1].value == "Производство" and logged[3].value == "work/b/1", "Work reference")
+        call = times["call"]
+        require(call[2].value is None and call[3].value == "Заказ 7" and call[4].value == "Время уточнить", "Missing duration")
         sections = {}
         for name in ("Этапы производства", "Состав затрат этапа", "Выпуск", "В том числе потери сырья"):
             ws = book[name]
@@ -144,7 +156,7 @@ def main(folder):
         for i, path in enumerate(books):
             require(verify(result / path.name, prices[i]) == original[i], "Calc changed export")
             print("PASS Android XLSX and Calc", path.name, prices[i] + Decimal("3.50"),
-                  "included waste", original[i]["В том числе потери сырья"][0][1])
+                  "included waste", original[i]["В том числе потери сырья"][0][1], "work minutes 30 and blank")
 
 
 if __name__ == "__main__":

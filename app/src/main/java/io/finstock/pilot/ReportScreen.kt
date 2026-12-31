@@ -205,16 +205,16 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                             Text("Чистая прибыль · "+rubles(r.net),style=MaterialTheme.typography.titleLarge)
                         }
                         val time=remember(a,r,range) {a.periodWork(range.start,range.endInclusive,r)}
-                        var showWork by rememberSaveable {mutableStateOf(false)}
+                        var showWork by rememberSaveable(range.start,range.endInclusive) {mutableStateOf(false)}
                         TextButton({showWork=!showWork}) {Text("Время по датам работ · "+time.duration)}
                         if(showWork) {
-                            val logs=remember(s,range) {s.shop.times.filter {it.day in range}}
-                            if(logs.isEmpty()) Text("Записей за период нет") else WorkChart(logs)
+                            if(time.entries.isEmpty()) Text("Записей за период нет") else WorkChart(time.entries)
                         }
                         if(time.untimed>0) Text("Без длительности · "+time.untimed+". Ставка учитывает только записанные минуты.")
                         if(time.minutes>0) {
-                            Text("До налогов за час · "+rubles(time.before))
-                            Text("После налогов за час · "+rubles(time.net))
+                            TextButton({details=r.breakdown(false)}) {Text("До налогов за час · "+rubles(time.before))}
+                            TextButton({details=r.breakdown(true)}) {Text("После налогов за час · "+rubles(time.net))}
+                            Text("Нажмите ставку, чтобы проверить состав прибыли. Откройте время по датам работ, чтобы сверить "+time.minutes+" мин.")
                             if(time.goal!=null) {
                                 Text("Цель за час · "+rubles(time.goal))
                                 Text("После налогов относительно цели · "+rubles(time.difference))
@@ -368,7 +368,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         metric("Результат всех сделок",g.earned)
                         metric("Результат сделок с временем",g.timed)
                         Text("Часов "+g.hours.setScale(2,java.math.RoundingMode.HALF_UP).label()+" · без времени "+g.noTime)
-                        Text("За час · "+rubles(g.hourly))
+                        TextButton({details=g.timed},enabled=g.timed.isNotEmpty()) {Text("За час · "+rubles(g.hourly))}
                         val goal=s.shop.goal
                         if(goal!=null && g.hourly!=null) Text("Отклонение от цели · "+rubles(g.hourly-goal))
                         Bars(g.earned,::selectRows)

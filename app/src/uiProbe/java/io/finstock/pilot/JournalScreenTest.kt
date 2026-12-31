@@ -915,6 +915,38 @@ class JournalScreenTest {
         ui.waitForIdle()
     }
 
+    @Test fun hourlyRateOpensProfitAndMissingWorkShowsItsSource() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.journal().commit(Draft(kind=0,wallet="card",label="Аренда",business=true,amount="300",day=day))
+            db.workshopDao().record(WorkLog("one","Маршрут",day,"Поездка",90))
+            db.workshopDao().record(WorkLog("two","Заказ 12",day,"Звонок",null,"Уточнение"))
+        }
+        fun tap(label:String) {
+            awaitText(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Время по датам работ · 1 ч 30 мин")
+        awaitText("Поездка · 90 мин")
+        awaitText("Только без длительности · 1")
+        ui.onAllNodes(isToggleable()).onLast()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        tap("Звонок · без длительности · 1")
+        awaitText("Основание · Заказ 12")
+        ui.onNodeWithText("Поездка · 90 мин").assertDoesNotExist()
+        tap("После налогов за час · -200,00 ₽")
+        awaitText("Расшифровка · -300,00 ₽")
+        tap("Назад")
+        awaitText("После налогов за час · -200,00 ₽")
+        awaitText("Основание · Заказ 12")
+        tap("Назад")
+        awaitText("Настройки")
+        ui.waitForIdle()
+    }
+
     @Test fun citySummaryKeepsCutoffOnDrillDownAndSeparatesUnappliedMoney() {
         val db=(ui.activity.application as PilotApplication).db
         val first="2024-01-10"

@@ -356,6 +356,63 @@ class ReportDbTest {
         }
     }
 
+    @Test fun partialSaleUsesOnlyStageAndDealMinutesKnownAtCutoff()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val day="2026-03-05"
+            val late="2026-04-01"
+            db.journal().setup(Profile(),legacyWallets[0])
+            val cat=db.catalogDao()
+            cat.seed()
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Цех"))
+            for(id in listOf("basic","middle","packed"))
+                cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
+            val raw=stock.receive("in","basic","s",day,"",START_STOCK,listOf(Intake("10",10000L))).single()
+            val rules=listOf(Rule(role=STAGE,name="Подготовить"),
+                Rule(role=INPUT,name="Основа",variant="basic",unit="шт",formula="1"),
+                Rule(role=OUTPUT,name="Промежуточный",variant="middle",unit="шт",formula="1"),
+                Rule(role=STAGE,name="Упаковать"),
+                Rule(role=INPUT,name="Промежуточный",variant="middle",unit="шт",formula="1"),
+                Rule(role=OUTPUT,name="Товар",variant="packed",unit="шт",formula="1"))
+            db.recipeDao().save(ProcessPlan(Recipe("p",0,"Цепочка"),rules),stock.snapshot(cat.catalog()),"s","10",false)
+            val batch=Production("run","p",1,"10","s","s")
+            val work=Workshop(db)
+            val dao=db.workshopDao()
+            work.start(batch)
+            work.finish(batch,Completion("first",batch.id,1,day),listOf(Usage("first",raw,"10")),
+                listOf(OutputPart("middle","10")))
+            val second=dao.batches().single()
+            work.finish(second,Completion("second",batch.id,2,day),
+                listOf(Usage("second",dao.output("first").single().item,"10")),listOf(OutputPart("packed","10")))
+            val packed=dao.output("second").single().item
+            dao.record(WorkLog("setup",batch.ref(),day,"Подготовка",90))
+            dao.record(WorkLog("pack",second.ref(),day,"Упаковка",30))
+            db.tradeDao().saveParty(Party("buyer","Клиент",customer=true))
+            val sales=Sales(db)
+            sales.create(Deal("sale","buyer",day),listOf(Sold("sale","packed","5","250","шт")))
+            sales.deliver(Handover("delivery","sale",day,"s"),mapOf(packed to "5"))
+            sales.receipt("buyer",SettlementInput("",day,125000L,"card"),mapOf("sale" to 125000L))
+            dao.record(WorkLog("trip","sale",day,"Поездка",30))
+            dao.record(WorkLog("later",batch.ref(),late,"Подготовка",60))
+            dao.record(WorkLog("call","sale",late,"Связь",30))
+            val a=db.analytics()
+            for(method in methods) {
+                val all=a.report(day,late,method)
+                check(all.hours.label()=="2,5" && all.hourly==48000L)
+                val early=a.report(day,day,method)
+                check(early.net==120000L && early.hours.label()=="1,5" && early.hourly==80000L)
+                check(a.compareWork(early,"Деятельность").single().hourly==80000L)
+                check(a.dealDetail("sale",day,method).result.hours==early.hours)
+                check(a.periodWork(day,day,early).net==48000L)
+                val report=statementRows(a,day,day,method)
+                check(report.table("Журнал работ").rows.map {it[5]}.toSet()==setOf("setup","pack","trip"))
+                check(report.table("Труд · Деятельность").rows.last()[2]=="800.00")
+                check(statementRows(a,day,day,method,"buyer").sheets.none {it.name=="Журнал работ"})
+                check(a.report(day,late,method).hours==all.hours)
+            }
+        }
+    }
+
     @Test fun historicalMarginDoesNotShowLaterCashOrHours()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val march="2026-03-20"

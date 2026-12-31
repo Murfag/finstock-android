@@ -48,6 +48,9 @@ data class SalesState(val trade:TradeState,val data:ClientData,val shop:ShopData
     val receipts=trade.data.links.filter {it.role==CLIENT_PAYMENT}.associateBy {it.document}
     val cash=trade.book.live.associateBy {it.revision.document}
     val minutes by lazy {shop.minutesByItem(stock)}
+    private val lastWorkDay by lazy {shop.times.maxOfOrNull {it.day}.orEmpty()}
+    internal fun minutesThrough(end:String):Map<String,BigDecimal> =
+        if(end>=lastWorkDay) minutes else shop.minutesByItem(stock,end)
     val items by lazy {stock.items.associateBy {it.id}}
     fun personal(client:String,variant:String,unit:String,day:String,currency:String="RUB"):PersonalPrice? {
         val history=data.lines.filter { it.variant==variant && it.unit==unit }.associateBy {it.deal}
@@ -93,15 +96,15 @@ data class SalesState(val trade:TradeState,val data:ClientData,val shop:ShopData
         return DealResult(total,paid,finished,day,profit,effort(d.id,movements,"9999-12-31"),paidOn)
     }
 
-    internal fun hoursThrough(deal:String,end:String):BigDecimal? {
+    internal fun hoursThrough(deal:String,end:String,through:Map<String,BigDecimal> = minutesThrough(end)):BigDecimal? {
         val moves=handovers[deal].orEmpty().filter {it.day<=end}.flatMap {movementsByRef[it.id].orEmpty()}
-        return effort(deal,moves,end)
+        return effort(deal,moves,end,through)
     }
 
-    private fun effort(deal:String,movements:List<StockMove>,end:String):BigDecimal? {
+    private fun effort(deal:String,movements:List<StockMove>,end:String,production:Map<String,BigDecimal> = minutes):BigDecimal? {
         var time=timings[deal].orEmpty().filter {it.day<=end}.sumOf {it.minutes?.toLong() ?: 0L}.toBigDecimal()
         for(m in movements) {
-            val effort=minutes[m.item] ?: continue
+            val effort=production[m.item] ?: continue
             time+=(effort*(number(m.before)-number(m.after))).divide(number(items.getValue(m.item).initial),12,RoundingMode.HALF_UP)
         }
         return time.takeIf {it.signum()>0}?.divide(60.toBigDecimal(),10,RoundingMode.HALF_UP)

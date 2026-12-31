@@ -233,13 +233,15 @@ fun Production.ref()="work/"+id+"/"+stage
 fun Completion.ref()="work/"+batch+"/"+stage
 data class ShopData(val batches:List<Production>,val stages:List<Completion>,val plans:List<Target>,
     val times:List<WorkLog>,val goal:Long?,val outputs:List<YieldRow>) {
-    fun minutesByItem(stock:Stock):Map<String,BigDecimal> {
+    fun minutesByItem(stock:Stock,end:String="9999-12-31"):Map<String,BigDecimal> {
         val result=mutableMapOf<String,BigDecimal>()
         val items=stock.items.associateBy {it.id}
         val events=stock.moves.filter {it.reason==USE}.groupBy {it.reference}
-        val logs=times.groupBy {it.reference}
+        // Filter before carrying work through intermediate products and splitting between outputs.
+        val logs=times.asSequence().filter {it.day<=end}.groupBy {it.reference}
         val made=outputs.groupBy {it.action}
         for(c in stages) {
+            if(c.day>end) continue
             var minutes=logs[c.ref()].orEmpty().sumOf {it.minutes?.toLong() ?: 0L}.toBigDecimal()
             for(event in events[c.id].orEmpty()) {
                 val inherited=result[event.item] ?: continue

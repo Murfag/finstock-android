@@ -18,8 +18,8 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     if(client=="") lines.addAll(listOf(Figure(last,"Общие расходы",r.common.sumKnown()),Figure(last,"До налогов",r.before),
         Figure(last,"Налоги ИП · проверить "+r.adjustments,r.taxes.sumKnown()),Figure(last,"Чистая прибыль",r.net),
         Figure(last,"Личные доходы с ИП",r.personal)))
-    if(client.isBlank()) {
-        val work=a.periodWork(first,last,r)
+    val work=if(client.isBlank()) a.periodWork(first,last,r) else null
+    if(work!=null) {
         if(work.minutes>0) {
             val note=" · "+work.duration+if(work.untimed>0) " · без длительности "+work.untimed else ""
             lines.add(Figure(last,"До налогов за час"+note,work.before))
@@ -190,6 +190,12 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         table("Авансы покупателей сейчас",a.buyerAdvances)
         table("За отправку сейчас",a.carrierDues)
     }
+    if(work!=null && work.entries.isNotEmpty()) {
+        sheets.add(TableData("Журнал работ",listOf("Дата","Вид работы","Минуты","Основание","Комментарий","Код записи"),
+            work.entries.map {entry->
+                listOf(entry.day,entry.activity,entry.minutes?.toString(),entry.reference,entry.note,entry.id)
+            }))
+    }
     return Snapshot(sheets,dataDay)
 }
 
@@ -211,6 +217,7 @@ fun printReport(s:Snapshot):ByteArray {
     val quiet=Paint(body).apply {color=0xff46556a.toInt()}
     val band=Paint().apply {color=0xffe6f4f3.toInt()}
     val header=Paint(body).apply {isFakeBoldText=true}
+    var timePage=false
     var index=0
     var page:PdfDocument.Page?=null
     var y=0f
@@ -235,8 +242,9 @@ fun printReport(s:Snapshot):ByteArray {
             y+=13f
         }
         canvas.drawText("Дата",30f,y+4,header)
-        canvas.drawText("Статья и документ",112f,y+4,header)
-        canvas.drawText("Сумма, ₽",565f-header.measureText("Сумма, ₽"),y+4,header)
+        canvas.drawText(if(timePage) "Работа, основание и комментарий" else "Статья и документ",112f,y+4,header)
+        val column=if(timePage) "Минуты" else "Сумма, ₽"
+        canvas.drawText(column,565f-header.measureText(column),y+4,header)
         y+=25f
     }
     fun title(table:TableData,continued:Boolean=false) {
@@ -253,18 +261,22 @@ fun printReport(s:Snapshot):ByteArray {
     }
     try {
         for(table in s.sheets) {
+            if(timePage!=(table.columns[2]=="Минуты")) {
+                finish()
+                timePage=table.columns[2]=="Минуты"
+            }
             // The context row is already printed on every page.
             val rows=if(table.name=="Итоги") table.rows.drop(1) else table.rows
             title(table)
             for(line in rows) {
-                val label=listOf(line[1],line[3]).filterNot {it.isNullOrBlank()}.joinToString("  ").replace('\n',' ')
+                val label=listOf(line[1],line[3],line.getOrNull(4)).filterNot {it.isNullOrBlank()}.joinToString("  ").replace('\n',' ')
                 var pos=0
                 do {
                     if(y>804f) {start();title(table,true)}
                     val canvas=requireNotNull(page).canvas
                     if(pos==0) {
                         canvas.drawText(line[0].orEmpty(),30f,y,quiet)
-                        val value=line[2].orEmpty()
+                        val value=line[2] ?: if(timePage) "Нет данных" else ""
                         canvas.drawText(value,565f-body.measureText(value),y,body)
                     }
                     val end=body.nextLine(label,pos,317f)

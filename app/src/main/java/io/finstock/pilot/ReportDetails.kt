@@ -97,18 +97,27 @@ fun PurchaseDetails(a:Analytics,row:Figure) {
 fun WorkChart(times:List<WorkLog>) {
     var byDay by rememberSaveable {mutableStateOf(false)}
     ToggleLabel("По дням работы",byDay) {byDay=it}
-    val groups=remember(times,byDay) {times.groupBy {if(byDay) it.day else it.activity}.toSortedMap().toList()}
+    var missingOnly by rememberSaveable {mutableStateOf(false)}
+    val missingCount=remember(times) {times.count {it.minutes==null}}
+    if(missingCount>0) ToggleLabel("Только без длительности · "+missingCount,missingOnly) {missingOnly=it}
+    val groups=remember(times,byDay,missingOnly) {
+        times.asSequence().filter {!missingOnly || missingCount==0 || it.minutes==null}
+            .groupBy {if(byDay) it.day else it.activity}.toSortedMap().toList()
+    }
     val max=groups.maxOfOrNull {(_,rows)->rows.sumOf {it.minutes?.toLong() ?: 0L}}?.coerceAtLeast(1L) ?: 1L
-    key(byDay) {
+    key(byDay,missingOnly) {
         ReportPage(groups) { (title,list)->
             var open by rememberSaveable(title) {mutableStateOf(false)}
             val total=list.sumOf {it.minutes?.toLong() ?: 0L}
             val missing=list.count {it.minutes==null}
-            TextButton({open=!open}) {Text((if(byDay) dateLabel(title) else title)+" · "+total+" мин"+
-                if(missing>0) " · нет времени у "+missing else "")}
-            LinearProgressIndicator(progress={total.toFloat()/max},modifier=Modifier.fillMaxWidth())
+            val duration=if(missing==list.size) "без длительности · "+missing
+                else total.toString()+" мин"+if(missing>0) " · нет времени у "+missing else ""
+            TextButton({open=!open}) {Text((if(byDay) dateLabel(title) else title)+" · "+duration)}
+            if(total>0) LinearProgressIndicator(progress={total.toFloat()/max},modifier=Modifier.fillMaxWidth())
             if(open) ReportPage(list) {r->
-                Text(dateLabel(r.day)+" · "+r.activity+" · "+(r.minutes?.let {"$it мин"} ?: "Время неизвестно")+" · "+r.note)
+                Text(listOf(dateLabel(r.day),r.activity,r.minutes?.let {"$it мин"} ?: "Время неизвестно",r.note)
+                    .filter {it.isNotBlank()}.joinToString(" · "))
+                Text("Основание · "+r.reference,style=MaterialTheme.typography.bodySmall)
             }
         }
     }
