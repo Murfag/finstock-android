@@ -14,7 +14,7 @@ if ($StageDirectory) {
         if (Test-Path -LiteralPath (Join-Path $OutputDirectory $name)) { throw 'Output already exists' }
         $stage += (Resolve-Path -LiteralPath (Join-Path $StageDirectory $name)).Path
     }
-    foreach ($name in @('cards.xlsx','balances.xlsx','materials-march.xlsx','materials-april.xlsx')) {
+    foreach ($name in @('cards.xlsx','balances.xlsx','materials-march.xlsx','materials-april.xlsx','trial-accounts.xlsx','trial-rolls.xlsx')) {
         $source = Join-Path $StageDirectory $name
         if (Test-Path -LiteralPath $source) {
             if (Test-Path -LiteralPath (Join-Path $OutputDirectory $name)) { throw 'Output already exists' }

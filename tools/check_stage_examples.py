@@ -278,6 +278,44 @@ def verify_materials(paths):
     return verified
 
 
+def verify_trial(path):
+    book = openpyxl.load_workbook(path)
+    try:
+        accounts = path.name == "trial-accounts.xlsx"
+        tail = ["Счета", "Займы"] if accounts else ["Наличие", "Рулоны"]
+        require(book.sheetnames == ["Описание", "Итоги", "До переноса", "После переноса", "Изменения"] + tail,
+                "Unexpected trial sheets")
+        require(book["Описание"]["A1"].value == "Отчёт", "Expected report, not backup")
+        result = {}
+        for sheet in book:
+            rows = []
+            for row in sheet:
+                require(all(cell.data_type not in ("f", "e") for cell in row), "Active formula or error")
+                rows.append(tuple(cell.value for cell in row))
+            result[sheet.title] = rows
+        summary = dict(result["Итоги"][1:])
+        require(summary["Дата среза"] == "2026-12-30", "Trial cutoff")
+        if accounts:
+            require(summary["Источник"] == "FinancePM", "Trial source")
+            require(result["Счета"][1:] == [("11", "Дом", "RUB", 9700, 9699.75, -0.25, "Расхождение")],
+                    "Trial account ID, balance or difference")
+            debts = {row[0]: row[1:] for row in result["Займы"][1:]}
+            require(debts == {"loan-out": ("Вам должны", 300, 300, "Совпало"),
+                              "loan-in": ("Закрыт", 0, "—", "Без сверки")}, "Trial debt values or status")
+            require(summary["Без сверки"] == "1" and summary["Расхождения и устаревшие значения"] == "1",
+                    "Trial control totals")
+        else:
+            require(summary["Источник"] == "Блокнот", "Notebook source")
+            require(len(result["Наличие"]) == 2 and result["Наличие"][1][-1] == "Совпало только по весу",
+                    "Length was not independently checked")
+            rolls = result["Рулоны"][1:]
+            require(len(rolls) == 3 and {r[1] for r in rolls} == {"1", "2", "3"}, "Individual rolls")
+            require({r[2:] for r in rolls} == {(4, 190), (4, 185.5), (3.25, "—")}, "Weight and length pairs")
+        return result
+    finally:
+        book.close()
+
+
 def main(folder, excel=None):
     books = [folder / f"stage-{i}.xlsx" for i in range(3)]
     prices = [Decimal(60), Decimal(40), Decimal(20)]
@@ -288,6 +326,12 @@ def main(folder, excel=None):
     statements = verify_cards(cards)
     materials = [folder / f"materials-{month}.xlsx" for month in ("march", "april")]
     carried = verify_materials(materials)
+    trials = [folder / name for name in ("trial-accounts.xlsx", "trial-rolls.xlsx")]
+    # Desktop users may still have the original seven-book sample bundle.
+    if excel is not None and not any(path.exists() for path in trials):
+        trials = []
+        print("SKIP trial workbooks absent in legacy desktop sample bundle")
+    checked = {path.name: verify_trial(path) for path in trials}
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         result = excel or root / "calc"
@@ -295,10 +339,13 @@ def main(folder, excel=None):
             result.mkdir()
             subprocess.run(["soffice", "-env:UserInstallation=" + (root / "profile").as_uri(),
                             "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
-                            "--outdir", result, *books, cutoff, cards, *materials], timeout=120, check=True)
+                            "--outdir", result, *books, cutoff, cards, *materials, *trials], timeout=120, check=True)
         else:
             require(not result.samefile(folder), "Use the directory of Excel copies")
         editor = "Excel" if excel else "Calc"
+        for name, before in checked.items():
+            require(verify_trial(result / name) == before, f"{editor} changed {name}")
+            print(f"PASS Android XLSX and {editor} {name} all cells and numeric controls")
         converted = verify_materials([result / p.name for p in materials])
         for i, (before, after) in enumerate(zip(carried, converted)):
             for j, (left, right) in enumerate(zip(before, after)):

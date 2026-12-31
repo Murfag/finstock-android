@@ -13,6 +13,42 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class MigrationDbTest {
+    @Test fun trialAmountsSurviveExcelAndIncludeSignedDifference()=runBlocking {
+        val books=trialSheets(context)
+        check(books.size==2)
+        for(book in books.values) {
+            val bytes=Exchange.write(book,true)
+            Exchange.checkReport(bytes,book)
+            check(runCatching {Exchange.read(bytes)}.exceptionOrNull() is ImportIssue)
+        }
+        val accounts=books.getValue("trial-accounts.xlsx").table("Счета")
+        check(accounts.rows.single().takeLast(2)==listOf("-0,25","Расхождение"))
+        val rolls=books.getValue("trial-rolls.xlsx").table("Рулоны")
+        check(rolls.rows.size==3 && rolls.rows.count {it[2]=="4"}==2)
+        check(rolls.rows.map {it[3]}.toSet()==setOf("190","185.5","—") ||
+            rolls.rows.map {it[3]}.toSet()==setOf("190","185,5","—"))
+    }
+
+    @Test fun trialNumericCellsRespectPrecisionIdentifiersAndOriginalControls() {
+        val accounts=TableData("Счета",listOf("ID","Введено","Отклонение"),emptyList())
+        check(Exchange.reportNumber(accounts,0,"0011")==null)
+        check(Exchange.reportNumber(accounts,1,"  −42,30 ")=="-42.30")
+        check(Exchange.reportNumber(accounts,2,"+0,25")=="0.25")
+        check(Exchange.reportNumber(accounts,1,"9999999999999,99")=="9999999999999.99")
+        for(value in listOf("99999999999999,99","=1+1","1e13","1,234","—","23/01"))
+            check(Exchange.reportNumber(accounts,1,value)==null)
+        val rolls=TableData("Рулоны",listOf("Вес, кг","Длина, м"),emptyList())
+        check(Exchange.reportNumber(rolls,0,"0,0001")=="0.0001")
+        check(Exchange.reportNumber(rolls,1,"185.5")=="185.5")
+        check(Exchange.reportNumber(rolls,0,"12345678901234.56")==null)
+        check(Exchange.reportNumber(rolls,1,"—")==null)
+        check(Exchange.reportNumber(rolls,1,"0.0000000000001")==null)
+        check(Exchange.reportNumber(accounts.copy(name="Наличие"),1,"205")==null)
+        val sample=accounts.copy(rows=listOf(listOf("0011","=1+1","99999999999999,99")))
+        val book=Snapshot(listOf(sample))
+        Exchange.checkReport(Exchange.write(book,true),book)
+    }
+
     @Test fun trialSpreadsheetSeparatesControlsFromProfileAndBlocksObsoleteChecks()=runBlocking {
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
             val before=db.exportAll()
@@ -1676,21 +1712,3 @@ class MigrationDbTest {
     }
 
 }
-
-// Shared with the report UI test. Includes a repayment on the following day.
-internal val financeLoanSample="""{"version":2,
-            "accounts":[{"id":11,"name":"Дом","active":1,"currencyId":1,"balance":"10000.0"}],
-            "currencies":[{"id":1,"shortName":"руб.","point":0}],
-            "categories":[],"transfers":[],
-            "arrears":[{"id":"out","available":1,"accountId":11,"name":"Выданный"},
-                {"id":"in","available":1,"accountId":11,"name":"Полученный"}],
-            "transactions":[
-                {"id":"a","available":1,"source":2,"type":2,"sum":"500","date":"1704067200000","accountId":11},
-                {"id":"b","available":1,"source":3,"type":1,"sum":"200","date":"1704067300000","accountId":11},
-                {"id":"c","available":1,"source":2,"type":1,"sum":"700","date":"1704067400000","accountId":11},
-                {"id":"d","available":1,"source":3,"type":2,"sum":"700","date":"1704153900000","accountId":11}],
-            "arrear_transaction_relations":[
-                {"id":1,"arrearId":"out","transactionId":"a"},
-                {"id":2,"arrearId":"out","transactionId":"b"},
-                {"id":3,"arrearId":"in","transactionId":"c"},
-                {"id":4,"arrearId":"in","transactionId":"d"}]}"""

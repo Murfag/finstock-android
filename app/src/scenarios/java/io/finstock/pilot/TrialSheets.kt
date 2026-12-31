@@ -1,0 +1,52 @@
+package io.finstock.pilot
+
+import android.content.Context
+import androidx.room.Room
+
+// Shared by Robolectric and the Android instrumentation APK. No working profile.
+internal suspend fun trialSheets(context:Context):Map<String,Snapshot> {
+    val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+    try {
+        val options=Cutover("2026-12-30",2026,"Склад","Europe/Moscow",emptyMap())
+        val initial=db.exportAll()
+        val preview=db.migrate(context,financeLoanSample,true,options)
+        val choices=preview.archive.filter {it.type==LOAN_REVIEW}.map {it.line}.toSet()
+        val finance=db.migrate(context,financeLoanSample,true,options.copy(loans=choices))
+        val accounts=MigrationForm().apply {
+            pm=true
+            result=finance
+            compareBalance("11","9699,75")
+            checkLoan("loan-out","300")
+        }.trialReport()
+        check(db.exportAll().sheets==initial.sheets)
+        db.journal().setup(Profile(),legacyWallets[0])
+        val before=db.exportAll()
+        val source="ПНД Белая\n13см45мк 300р/кг 4кг(190м);4кг(185,5м);3,25кг"
+        val notebook=db.migrate(context,source,false,options)
+        val rolls=MigrationForm().apply {
+            result=notebook
+            countLine(2,notebook.counts.getValue(2),"4;4;3,25")
+        }.trialReport()
+        check(db.exportAll().sheets==before.sheets)
+        return mapOf("trial-accounts.xlsx" to accounts,"trial-rolls.xlsx" to rolls)
+    } finally {
+        db.close()
+    }
+}
+
+internal val financeLoanSample="""{"version":2,
+            "accounts":[{"id":11,"name":"Дом","active":1,"currencyId":1,"balance":"10000.0"}],
+            "currencies":[{"id":1,"shortName":"руб.","point":0}],
+            "categories":[],"transfers":[],
+            "arrears":[{"id":"out","available":1,"accountId":11,"name":"Выданный"},
+                {"id":"in","available":1,"accountId":11,"name":"Полученный"}],
+            "transactions":[
+                {"id":"a","available":1,"source":2,"type":2,"sum":"500","date":"1704067200000","accountId":11},
+                {"id":"b","available":1,"source":3,"type":1,"sum":"200","date":"1704067300000","accountId":11},
+                {"id":"c","available":1,"source":2,"type":1,"sum":"700","date":"1704067400000","accountId":11},
+                {"id":"d","available":1,"source":3,"type":2,"sum":"700","date":"1704153900000","accountId":11}],
+            "arrear_transaction_relations":[
+                {"id":1,"arrearId":"out","transactionId":"a"},
+                {"id":2,"arrearId":"out","transactionId":"b"},
+                {"id":3,"arrearId":"in","transactionId":"c"},
+                {"id":4,"arrearId":"in","transactionId":"d"}]}"""

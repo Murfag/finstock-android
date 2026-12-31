@@ -561,6 +561,9 @@ def main():
         print("\n".join(line for line in errors.splitlines()
                          if "Exception" in line or "Error" in line or "io.finstock.pilot." in line)[-2500:])
         raise RuntimeError("Transfer failed")
+    if "trialBooks=verified" not in result:
+        raise RuntimeError("Missing trial workbook round trip")
+    print("PASS API", sdk, "trial accounts and roll workbooks re-read in memory")
     if "quota=reopened-once" not in result:
         raise RuntimeError("Missing SQLite capacity test")
     print("PASS API", sdk, "SQLITE_FULL, rollback, draft retained, retry once, 3 movements after reopen")
@@ -581,6 +584,11 @@ def main():
                 if not data.startswith(signature) or len(data)>3_000_000:
                     raise RuntimeError("Missing or invalid synthetic report: " + name)
                 (examples / name).write_bytes(data)
+        for name in ("trial-accounts.xlsx", "trial-rolls.xlsx"):
+            data = adb("exec-out", "run-as", package, "cat", "cache/" + name, binary=True)
+            if not data.startswith(b"PK") or len(data) > 500_000:
+                raise RuntimeError("Missing or invalid trial workbook: " + name)
+            (examples / name).write_bytes(data)
         for name in files:
             blob = adb("exec-out", "run-as", package, "cat", "files/" + name, binary=True)
             signatures = {"transfer.fsb": b"FinStock:pilot:1", "control.fsb": b"FinStock:full:1", "control.xlsx": b"PK"}

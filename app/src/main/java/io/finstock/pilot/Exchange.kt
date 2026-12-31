@@ -51,6 +51,24 @@ object Exchange {
         else -> false
     }
 
+    // Convert only designated report cells. IDs, raw control notes and the
+    // restorable workbook remain text, including strings that look like formulas.
+    private val trialAmount=Regex("""[+-]?[0-9]{1,17}(?:[.,][0-9]{1,2})?""")
+    private val rollMeasure=Regex("""[0-9]{1,15}(?:[.,][0-9]{1,12})?""")
+    private val accountAmounts=setOf("Остаток в пробе","Введено","Отклонение")
+    internal fun reportNumber(table:TableData,column:Int,value:String):String? {
+        val header=table.columns[column]
+        if(numeric(header,value)) return value
+        val measure=table.name=="Рулоны" && (header=="Вес, кг" || header=="Длина, м")
+        val amount=table.name=="Счета" && header in accountAmounts ||
+            table.name=="Займы" && (header=="Остаток в пробе, ₽" || header=="Введено, ₽")
+        if(!measure && !amount) return null
+        val token=value.trim().replace('−','-')
+        if(!(if(measure) rollMeasure else trialAmount).matches(token)) return null
+        val number=token.replace(',','.').toBigDecimal()
+        return number.takeIf { it.precision()<=15 }?.toPlainString()
+    }
+
     fun write(data:Snapshot,report:Boolean=false):ByteArray {
         val summary=TableData("Описание",listOf(if(report) "Отчёт" else FORMAT,data.day,"Строк"),
             data.sheets.mapIndexed {i,t->listOf((i+2).toString(),t.name,t.rows.size.toString())})
@@ -103,10 +121,11 @@ object Exchange {
                                 (j==1 || j>=3) -> " s=\"2\""
                                 else -> ""
                             }
+                            val number=if(report && i>0 && n>1 && value!=null) reportNumber(t,j,value) else null
                             if(value==null) append("""<c r="$ref"/>""")
-                            else if(report && i>0 && n>1 && numeric(t.columns[j],value)) {
-                                val style=if(t.columns[j]=="Минуты" || t.columns[j]=="Количество") "" else " s=\"3\""
-                                append("""<c r="$ref"$style t="n"><v>$value</v></c>""")
+                            else if(number!=null) {
+                                val style=if(t.columns[j]=="Минуты" || t.columns[j]=="Количество" || t.name=="Рулоны") "" else " s=\"3\""
+                                append("""<c r="$ref"$style t="n"><v>$number</v></c>""")
                             }
                             else append("""<c r="$ref"$textStyle t="inlineStr"><is><t xml:space="preserve">${safe(if(!report && i>0 && n>1) encodeText(value) else value)}</t></is></c>""")
                         }
@@ -188,10 +207,11 @@ object Exchange {
         for((j,v) in expected.withIndex()) {
             val text=v.orEmpty()
             val actual=line[j].orEmpty()
-            val isNumber=row>0 && numeric(table.columns[j],text)
+            val number=if(row>0) reportNumber(table,j,text) else null
+            val isNumber=number!=null
             val reason=when {
                 isNumber!=numbers[j] -> if(isNumber) "ожидается число" else "ожидается текст"
-                isNumber -> if(text.toBigDecimal().compareTo(actual.toBigDecimal())==0) continue else "другое число"
+                number!=null -> if(number.toBigDecimal().compareTo(actual.toBigDecimal())==0) continue else "другое число"
                 text==actual -> continue
                 row==0 -> "другой заголовок"
                 table.name=="Итоги" && row==1 -> "сверьте период, оценку, фильтры, группировку и сортировку"

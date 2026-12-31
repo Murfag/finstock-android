@@ -233,6 +233,12 @@ class TransferInstrumentation : Instrumentation() {
                     quotaRecovery(ctx)
                     result.putString("quota","reopened-once")
                     acceptance(ctx,true)
+                    for((name,book) in trialSheets(ctx)) {
+                        val bytes=Exchange.write(book,true)
+                        Exchange.checkReport(bytes,book)
+                        File(ctx.cacheDir,name).writeBytes(bytes)
+                    }
+                    result.putString("trialBooks","verified")
                     val isolated=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
                     try {
                         val journal=isolated.journal()

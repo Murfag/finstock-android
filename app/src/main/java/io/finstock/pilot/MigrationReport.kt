@@ -38,10 +38,12 @@ internal fun MigrationForm.trialReport():Snapshot {
     }
     if(pm) {
         val old=staleAccounts()
-        tables+=TableData("Счета",listOf("ID","Счёт","Валюта","Остаток в пробе","Введено","Проверка"),
+        tables+=TableData("Счета",listOf("ID","Счёт","Валюта","Остаток в пробе","Введено","Отклонение","Проверка"),
             stage.statements.map {row->
                 val value=balances[row.id]
+                val difference=if(row.id in old) null else value?.let(row::difference)
                 listOf(row.id,row.name,row.currency,row.closing.toBigInteger().pmMoney(),value ?: "—",
+                    difference?.pmMoney() ?: "—",
                     status(value,row.id in old,value?.let(row::matches)==true))
             })
         val prior=staleLoans()
