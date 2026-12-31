@@ -244,13 +244,18 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                             transfer(Draft(kind=2,wallet=wallet,target=c.other,amount=display(balance),title="Возврат вклада",business=account.business))
                         }) {Text("Перевести весь остаток")}
                         if(connected!=null && balance>0 && LocalDate.now().toString()>=c.end) {
-                            var confirm by remember { mutableStateOf(false) }
-                            OutlinedButton({confirm=true}) {Text("Закрыть вклад")}
-                            if(confirm) AlertDialog(onDismissRequest={confirm=false},
-                                title={Text("Закрыть вклад и отправить счёт в архив?")},
-                                text={Text("Проверьте начисления. На счёт "+connected.name+" поступит "+display(balance)+" "+account.currency+".")},
-                                confirmButton={ TextButton({confirm=false;run { dao.closeDeposit(wallet,c.version,LocalDate.now().toString()) }}) {Text("Закрыть")} },
-                                dismissButton={TextButton({confirm=false}) {Text("Назад")}})
+                            var confirm by remember(c) { mutableStateOf<DepositClosure?>(null) }
+                            OutlinedButton({
+                                val quote=runCatching {c.closure(book,LocalDate.now().toString())}.getOrNull()
+                                if(quote==null) error="Проверьте условия вклада и связанные счета."
+                                else {error="";confirm=quote}
+                            },enabled=!busy) {Text("Закрыть вклад")}
+                            confirm?.let {quote->
+                                DepositCloseDialog(quote,{confirm=null}) {
+                                    confirm=null
+                                    run {dao.closeDeposit(c.wallet,c.version,quote.day,quote)}
+                                }
+                            }
                         }
                     }
                     CREDIT -> {

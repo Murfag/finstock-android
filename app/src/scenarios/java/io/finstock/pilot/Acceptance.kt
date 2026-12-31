@@ -104,6 +104,7 @@ suspend fun acceptance(context:Context,device:Boolean) {
             verifyIndependentReturn(context)
             verifyFinanceCutoff(context)
             verifyCardDates(context)
+            verifyDepositReturn(context)
             verifyPrintedReport(context,report)
             val audit=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
             try {
@@ -444,6 +445,33 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
             file.copyTo(java.io.File(context.cacheDir,name),overwrite=true)
         }
     } finally {file.delete()}
+}
+
+private suspend fun verifyDepositReturn(context:Context) {
+    for(capitalise in listOf(false,true)) {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val dao=db.journal()
+            val c=Contract("s",1,DEPOSIT,"b","2026-01-30","2026-01-31",
+                "30.01.2026 31.01.2026 10",calendar=365,capitalise=capitalise)
+            val day="2026-02-01"
+            dao.setup(Profile(),Wallet("s","Вклад","RUB",3650000,c.start),Wallet("b","Карта","RUB",0,c.start))
+            dao.saveContract(c)
+            check(c.closure(dao.ledger(),c.end).unsettled.single().expected==2000L)
+            dao.settle("s",1,c.end,day,1980,0,"Сверка")
+            val before=dao.ledger()
+            check(c.closure(before,c.end).later==day)
+            check(runCatching {dao.closeDeposit("s",1,c.end)}.isFailure && dao.ledger()==before)
+            val quote=c.closure(before,day)
+            check(quote.ready && quote.amount==(if(capitalise) 3651980L else 3650000L))
+            dao.closeDeposit("s",1,day,quote)
+            val closed=dao.ledger()
+            check(closed.balances["s"]==0L && closed.balances["b"]==3651980L)
+            check(closed.wallets.single {it.id=="s"}.archived)
+            check(dao.commit(requireNotNull(closed.payment("s","CLOSE")).edit(),true))
+            check(dao.ledger().balances==before.balances && c.closure(dao.ledger(),day)==quote)
+        } finally {db.close()}
+    }
 }
 
 private suspend fun verifyCardDates(context:Context) {

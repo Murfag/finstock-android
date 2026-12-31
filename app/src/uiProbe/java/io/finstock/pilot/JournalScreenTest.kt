@@ -934,6 +934,33 @@ class JournalScreenTest {
         }
     }
 
+    @Test fun maturityDialogSeparatesAccruedInterestFromTheActualReturn() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("card",1,DEPOSIT,"out","2024-01-30","2024-01-31",
+            "30.01.2024 31.01.2024 10",calendar=365,capitalise=true)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("out","Получатель","RUB",0,c.start))
+            dao.saveContract(c)
+            dao.settle("card",1,c.end,c.end,500,0,"Фактические проценты")
+        }
+        fun tap(label:String) {
+            awaitText(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Банковские продукты")
+        tap("Закрыть вклад")
+        awaitText("Подтверждено процентов к дате возврата · 5,00 RUB")
+        awaitText("Перевод на счёт «Получатель» · 10005,00 RUB")
+        tap("Закрыть")
+        ui.waitUntil(15000) {
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                db.journal().ledger().payment("card","CLOSE")?.received==1000500L
+            }
+        }
+    }
+
     @Test fun calendarHidesFutureMoneyAndOpensTheChosenCardAndPeriod() {
         val db=(ui.activity.application as PilotApplication).db
         val jan=Contract("extra",1,CREDIT,"card","2024-01-01","2024-01-31",minimumDue=32500,

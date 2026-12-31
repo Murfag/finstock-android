@@ -4,6 +4,29 @@ import java.time.LocalDate
 
 data class DepositView(val planned:Long,val confirmed:Long,val remaining:Long,val balance:Long,val atEnd:Long)
 
+// The payout may be posted on another wallet. A future credit is not a
+// settled interest period on the proposed closing date.
+data class DepositClosure(
+    val contract:Contract, val day:String, val source:Wallet, val target:Wallet,
+    val amount:Long, val periods:List<ModelPeriod>, val later:String?, val draftPending:Boolean
+) {
+    val unsettled get()=periods.filter {it.actual==null && it.expected!=0L}
+    val ready get()=amount>0 && !draftPending && later==null && unsettled.isEmpty()
+}
+
+internal fun Contract.closure(book:Ledger,day:String):DepositClosure {
+    require(type==DEPOSIT || type==SAVINGS)
+    require(LocalDate.parse(day)>=LocalDate.parse(end) && book.payment(wallet,"CLOSE")==null)
+    val source=book.wallets.first {it.id==wallet && !it.archived}
+    val target=book.wallets.first {it.id==other && !it.archived && it.currency==source.currency}
+    val periods=if(terms.isBlank()) emptyList() else projection(book)
+    val laterMovement=book.live.asSequence().filter {it.wallet==wallet || it.target==wallet}
+        .map {it.revision.day}.filter {it>day}.minOrNull()
+    val laterCredit=periods.mapNotNull {it.paidDay}.filter {it>day}.minOrNull()
+    return DepositClosure(this,day,source,target,book.balances.getValue(wallet),periods,
+        listOfNotNull(laterMovement,laterCredit).minOrNull(),book.draft!=null)
+}
+
 // An interim date truncates the rate spans, not the original signed agreement.
 // Later posted movements must not change what was known at this point in time.
 fun Contract.until(day:String):Contract {

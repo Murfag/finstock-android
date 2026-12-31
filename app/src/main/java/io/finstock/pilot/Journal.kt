@@ -255,16 +255,14 @@ abstract class Journal {
     }
 
     @Transaction
-    open suspend fun closeDeposit(wallet:String,version:Int,day:String) {
+    open suspend fun closeDeposit(wallet:String,version:Int,day:String,reviewed:DepositClosure?=null) {
         val book=ledger()
         val agreement=book.contracts.first { it.wallet==wallet }
-        require(agreement.version==version && agreement.type in listOf(DEPOSIT,SAVINGS))
-        require(day>=agreement.end && book.payment(wallet,"CLOSE")==null && book.draft==null)
-        require(book.live.none { it.revision.day>day && (it.wallet==wallet || it.target==wallet) })
-        if(agreement.terms.isNotBlank()) require(agreement.projection(book).all { it.actual!=null || it.expected==0L })
-        val balance=book.balances.getValue(wallet)
-        require(balance>0)
-        val current=book.wallets.first { it.id==wallet }
+        require(agreement.version==version)
+        val quote=agreement.closure(book,day)
+        require(quote.ready && (reviewed==null || reviewed==quote))
+        val balance=quote.amount
+        val current=quote.source
         val row=Draft(kind=2,wallet=wallet,target=agreement.other,day=day,amount=display(balance),
             title="Возврат вклада",business=current.business)
         check(commit(row,source="Закрытие вклада"))

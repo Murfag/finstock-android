@@ -507,6 +507,35 @@ class LedgerTest {
         }
     }
 
+    @Test fun externalInterestMustArriveByClosingDayAndQuoteCannotDrift()=runBlocking {
+        open("close-date").use {db->
+            val dao=db.journal()
+            val c=Contract("s",1,DEPOSIT,"card","2026-01-30","2026-01-31","30.01.2026 31.01.2026 10",calendar=365)
+            dao.setup(Profile(),legacyWallets[0],Wallet("s","Вклад","RUB",3650000,c.start))
+            dao.saveContract(c)
+            val initial=c.closure(dao.ledger(),c.end)
+            check(!initial.ready && initial.unsettled.single().expected==2000L)
+            val later="2026-02-01"
+            dao.settle("s",1,c.end,later,2000,0,"")
+            val pending=dao.ledger()
+            check(pending.live.single().wallet=="card")
+            val early=c.closure(pending,c.end)
+            check(!early.ready && early.later==later && early.amount==3650000L)
+            check(runCatching {dao.closeDeposit("s",1,c.end)}.isFailure && dao.ledger()==pending)
+            val quote=c.closure(pending,later)
+            check(quote.ready && quote.later==null)
+            check(dao.commit(Draft(kind=2,wallet="card",target="s",day=later,amount="1")))
+            val changed=dao.ledger()
+            check(runCatching {dao.closeDeposit("s",1,later,quote)}.isFailure && dao.ledger()==changed)
+            val refreshed=c.closure(changed,later)
+            check(refreshed.ready && refreshed.amount==3650100L)
+            dao.closeDeposit("s",1,later,refreshed)
+            val ledger=dao.ledger()
+            check(ledger.payment("s","CLOSE")!!.received==3650100L)
+            check(ledger.balances["s"]==0L && ledger.balances["card"]==4652000L)
+        }
+    }
+
     @Test fun closeReturnsPrincipalOnceAndRestoresOnReversal() = runBlocking {
         open("close").use { db ->
             val dao=db.journal()
