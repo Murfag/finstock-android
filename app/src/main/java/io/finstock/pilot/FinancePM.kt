@@ -78,7 +78,8 @@ private data class LoanPreview(val account:Wallet,val entries:List<PmRow>,val pr
         display(principal-remaining)+" ₽ · "+(if(lent) "вам должны " else "вы должны ")+display(remaining)+" ₽"
 }
 
-// Only the principal movements observed together in the two 3.5.27 trials.
+// 3.5.27: opening (2) and repayments (3). 4.1.3 also records a separate
+// principal increase (4). The link list need not have transaction order.
 // An orphan, a shared line, fees, inactive records or overpayment make the whole group uncertain.
 private fun reviewLoan(debt:PmRow,links:List<PmRow>,uses:Map<String,Int>,moves:Map<String,PmRow>,
     wallets:Map<String,Wallet>,zone:ZoneId,day:String):LoanPreview?=runCatching {
@@ -91,18 +92,28 @@ private fun reviewLoan(debt:PmRow,links:List<PmRow>,uses:Map<String,Int>,moves:M
     }
     val start=linked.single {it["source"]=="2"}
     val lent=start.kind()==0
-    val entries=linked.sortedBy {it.time()}
+    val entries=linked.sortedWith(compareBy<PmRow> {it.time()}.thenBy {it.line})
     require(entries.first()==start)
-    val principal=start.minor("sum")
+    var principal=start.minor("sum")
     require(principal>0)
     var left=principal
     for(r in entries) {
         require(r.active && r["accountId"]==debt["accountId"] && r.time().atZone(zone).toLocalDate().toString()<=day)
         if(r!=start) {
-            require(r["source"]=="3" && r.kind()!=start.kind())
             val value=r.minor("sum")
-            require(value in 1..left)
-            left-=value
+            require(value>0)
+            when(r["source"]) {
+                "4" -> {
+                    require(r.kind()==start.kind())
+                    principal=Math.addExact(principal,value)
+                    left=Math.addExact(left,value)
+                }
+                "3" -> {
+                    require(r.kind()!=start.kind() && value<=left)
+                    left-=value
+                }
+                else -> error("Unknown loan movement")
+            }
         }
     }
     LoanPreview(w,entries,principal,left,lent)
@@ -243,9 +254,13 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover,
         if(loan!=null) {
             val value=requireNotNull(amount)
             val sent=a.kind()==0
-            val draft=Draft(action="pm-d-"+a.id,day=day,kind=2,
+            val draft=Draft(action=a.loanDocument(),day=day,kind=2,
                 wallet=if(sent) left.id else loan.id,target=if(sent) loan.id else left.id,
-                amount=display(value),title=if(a["source"]=="2") "Открытие займа" else "Возврат займа",
+                amount=display(value),title=when(a["source"]) {
+                    "2" -> "Открытие займа"
+                    "4" -> "Увеличение займа"
+                    else -> "Возврат займа"
+                },
                 note=listOf(a["name"],a["description"]).filter {it.isNotBlank()}.joinToString(" · ").take(256))
             postings.add(draft)
             expected[a["accountId"]]=Math.addExact(expected.getValue(a["accountId"]),if(sent) -value else value)
@@ -257,7 +272,7 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover,
             !known->"Не указано состояние. Сверьте проведение в FinancePM"
             !a.active->"Неактивно"
             day>options.day->"Позже даты среза"
-            a.id in tied || a["source"] in listOf("2","3")->"Долговое движение, нужна отдельная сверка"
+            a.id in tied || a["source"] in listOf("2","3","4")->"Долговое движение, нужна отдельная сверка"
             a["source"] !in listOf("0","1")->"Источник требует проверки"
             p==null && category?.kind()!=a.kind()->"Не разрешена категория"
             amount==null || amount<=0 || (b!=null && (received==null || received<=0))->"Сумма или точность"

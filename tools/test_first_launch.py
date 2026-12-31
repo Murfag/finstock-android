@@ -15,12 +15,25 @@ def setup(bounds):
 
 
 class FirstLaunchTest(unittest.TestCase):
+    def test_save_only_after_two_focused_samples(self):
+        frames = [setup("a"), setup("a"), setup("b"), setup("b"), [{"text": "Начать учёт"}]]
+        focus = iter(["mCurrentFocus=Window{0 io.finstock.pilot/.MainActivity}",
+                      "mCurrentFocus=Window{0 launcher/.Home}",
+                      "mCurrentFocus=Window{0 io.finstock.pilot/.MainActivity}",
+                      "mCurrentFocus=Window{0 io.finstock.pilot/.MainActivity}"])
+        with (patch.object(ui, "screen", side_effect=frames),
+              patch.object(ui, "adb", side_effect=lambda *args: next(focus) if args[-1]=="window" else ""),
+              patch.object(ui, "tap") as tap, patch.object(ui.time, "sleep")):
+            ui.wait_for_first_profile()
+            tap.assert_called_once_with({"bounds": "b"})
+
     def test_wait_for_stable_save_and_leave_empty_profile_for_import(self):
         frames = [setup("a"), setup("b"), setup("b"), setup("c"), setup("c"),
                   [], [{"text": "Начать учёт"}]]
         ime = ["", "mInputShown=true", "", "", ""]
         with (patch.object(ui, "screen", side_effect=frames),
               patch.object(ui, "adb", side_effect=ime),
+              patch.object(ui, "setup_focused", return_value=True),
               patch.object(ui, "hide_keyboard") as hide,
               patch.object(ui, "tap") as tap,
               patch.object(ui, "reveal", return_value=({"bounds": "example"}, 1)) as reveal,
@@ -34,6 +47,7 @@ class FirstLaunchTest(unittest.TestCase):
         frames = [setup("a")]*5 + [[{"text": "Пример M00"}]]
         with (patch.object(ui, "screen", side_effect=frames),
               patch.object(ui, "adb", return_value=""),
+              patch.object(ui, "setup_focused", return_value=True),
               patch.object(ui, "hide_keyboard"),
               patch.object(ui, "tap") as tap,
               patch.object(ui, "reveal", side_effect=AssertionError("Unrequested sample")),

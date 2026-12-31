@@ -2,7 +2,14 @@ package io.finstock.pilot
 
 internal val Wallet.isLoanSettlement get()=id.startsWith("loan-")
 
-// A confirmed FinancePM loan has one principal and zero or more repayments.
+private const val INCREASE="pm-i-"
+internal fun PmRow.loanDocument()=when(this["source"]) {
+    "4" -> INCREASE+id
+    "2","3" -> "pm-d-"+id
+    else -> throw IllegalArgumentException("Unknown loan movement")
+}
+
+// Only an imported and linked increase can add to an existing principal.
 // Never let an everyday payment turn a receivable into spendable funds.
 internal fun Ledger.verifyLoans() {
     val loans=wallets.filter {it.isLoanSettlement}.associateBy {it.id}
@@ -22,7 +29,9 @@ internal fun Ledger.verifyLoans() {
         val old=balances[loan.id]
         val next=Math.addExact(old ?: 0L,change)
         val lent=loan.type!=LOAN
-        require((change>0)==(if(old==null) lent else !lent))
+        val increase=p.revision.document.startsWith(INCREASE)
+        if(increase) require(old!=null && p.revision.source=="FinancePM" && p.revision.version==1)
+        require((change>0)==(if(old==null || increase) lent else !lent))
         require(if(lent) next>=0 else next<=0)
         balances[loan.id]=next
     }

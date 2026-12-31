@@ -167,6 +167,56 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+    @Test fun increasedLoanStaysSeparateFromIncomeOnReplayAndRestore()=runBlocking {
+        val raw="""{"version":2,
+          "accounts":[{"id":1,"name":"Дом","active":1,"currencyId":1,"balance":"0.0"}],
+          "currencies":[{"id":1,"shortName":"RUB","point":0}],
+          "categories":[{"id":19,"type":2,"name":"Другое","parentId":0}],
+          "transfers":[],
+          "arrears":[{"id":"1","available":1,"accountId":1,"name":"Demo","balance":"0.0"}],
+          "transactions":[
+            {"id":"1","available":1,"source":0,"type":2,"categoryId":19,"sum":"123.0","date":"1798675200000","accountId":1},
+            {"id":"2","available":1,"source":2,"type":1,"sum":"500.0","date":"1798761600000","accountId":1},
+            {"id":"3","available":1,"source":4,"type":1,"sum":"100.0","date":"1798761600000","accountId":1},
+            {"id":"4","available":1,"source":3,"type":2,"sum":"200.0","date":"1798761600000","accountId":1}],
+          "arrear_transaction_relations":[
+            {"id":1,"arrearId":"1","transactionId":"4"},
+            {"id":2,"arrearId":"1","transactionId":"2"},
+            {"id":3,"arrearId":"1","transactionId":"3"}]}"""
+        val cutoff=opts.copy(day="2027-01-01")
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            val preview=db.migrate(context,raw,true,cutoff)
+            val choice=preview.archive.single {it.type==LOAN_REVIEW}
+            check("Получено 600,00" in choice.note && "вы должны 400,00" in choice.note)
+            check(preview.statements.single().closing==-12300L && preview.loans.isEmpty())
+            val include=cutoff.copy(loans=setOf(choice.line))
+            for (bad in listOf(raw.replace("\"source\":4","\"source\":2"),
+                raw.replace("\"source\":4","\"source\":5"),
+                raw.replace("\"source\":4,\"type\":1","\"source\":4,\"type\":2"),
+                raw.replace("200.0","600.01"),raw.replace("100.0","0.0"))) {
+                check(runCatching {db.migrate(context,bad,true,include)}.exceptionOrNull() is ImportIssue)
+            }
+            check(db.journal().wallets().isEmpty())
+            val trial=db.migrate(context,raw,true,include)
+            check(trial.statements.single().closing==27700L && trial.loans.single().signed==-40000L)
+            db.replace(trial.trial)
+            val current=db.exportAll()
+            check(db.migrate(context,raw,true,include).trial.same)
+            val copy=Exchange.read(Exchange.write(current))
+            Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {fresh->
+                fresh.replace(fresh.inspect(copy))
+                val ledger=fresh.journal().ledger()
+                check(ledger.balances==mapOf("pm-1" to 27700L,"loan-1" to -40000L))
+                check(ledger.live.count {it.revision.kind==2}==3)
+                check(ledger.live.single {it.revision.kind!=2}.amount==-12300L)
+                check(ledger.live.single {it.revision.title=="Увеличение займа"}.received==10000L)
+                val extra=Draft(day=cutoff.day,kind=2,wallet="loan-1",target="pm-1",amount="1")
+                check(runCatching {fresh.journal().commit(extra)}.isFailure)
+                check(fresh.exportAll()==current)
+            }
+        }
+    }
+
     @Test fun stageAndRestore()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {

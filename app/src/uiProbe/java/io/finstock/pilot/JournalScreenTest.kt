@@ -571,7 +571,8 @@ class JournalScreenTest {
         tap("Назад")
         tap("Назад")
         ui.waitUntil(15000) {ui.onAllNodesWithText(day.take(7)+" · 2500,00 ₽").fetchSemanticsNodes().size==1}
-        ui.onNodeWithTag("monthly-results").assertExists()
+        ui.onNodeWithTag("monthly-results").assertContentDescriptionEquals(
+            "Результат сделок за "+day.take(4)+". Суммы по месяцам ниже.")
         tap("По месяцам · Результат сделок")
         tap("До налогов")
         findChartRow(day.take(7)+" · 2200,00 ₽")

@@ -110,6 +110,13 @@ def setup_state(nodes):
     return ("ready", save["bounds"]) if save else ("not ready", None)
 
 
+def setup_focused():
+    focus = [line for line in adb("shell", "dumpsys", "window").splitlines()
+             if "mCurrentFocus" in line]
+    reject_dialog(focus, "before initial save")
+    return bool(focus) and all(PACKAGE + "/" in line for line in focus)
+
+
 def wait_for_first_profile():
     # Only the disposable, newly installed baseline reaches this step. Never
     # retry a PIN submission, reset storage, or log a node from this screen.
@@ -128,6 +135,10 @@ def wait_for_first_profile():
         if not submitted and state == "ready":
             if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
                 hide_keyboard()
+                previous = None
+            elif not setup_focused():
+                # A cold launcher or transient system window can intercept
+                # a tap even when accessibility still exposes the form.
                 previous = None
             elif bounds == previous:
                 tap({"bounds": bounds})

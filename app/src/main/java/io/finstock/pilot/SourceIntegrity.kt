@@ -135,6 +135,7 @@ internal fun List<SourceRow>.originalPayments(
     }
     if(categoryKinds.keys.any {it.startsWith("pm-") && it !in usedCategories})
         throw ImportIssue("SourceRow · нет исходной строки категории FinancePM")
+    val opened=mutableSetOf<String>()
     for((row,r) in repayments) {
         try {
             val loanId=loanAccounts.remove(r.id)
@@ -142,13 +143,18 @@ internal fun List<SourceRow>.originalPayments(
             val loan="loan-"+loanId
             val wallet="pm-"+r["accountId"]
             val sent=r.kind()==0
+            val lent=wallets.getValue(loan).type!=LOAN
+            if(!r.active || (sent==lent)!=(r["source"]!="3"))
+                mismatch(row.line,"направление движения не соответствует займу")
+            if(r["source"]=="2" && !opened.add(loanId))
+                mismatch(row.line,"повторное открытие займа")
             val sum=r.minor("sum")
-            add("pm-d-"+r.id,ImportedPayment(row.line,row.day,2,-sum,
+            add(r.loanDocument(),ImportedPayment(row.line,row.day,2,-sum,
                 if(sent) wallet else loan,if(sent) loan else wallet,sum))
         } catch(e:ImportIssue) {throw e}
         catch(_:Exception) {mismatch(row.line,"некорректные данные платежа по займу")}
     }
-    if(loanAccounts.isNotEmpty()) throw ImportIssue("SourceRow · отсутствует платёж по займу")
+    if(opened!=loans || loanAccounts.isNotEmpty()) throw ImportIssue("SourceRow · отсутствует открытие или платёж по займу")
     for((row,transfer) in transfers) {
         val from=legs.remove(transfer["transactionIdFrom"]) ?: mismatch(row.line,"нет списания по переводу")
         val to=legs.remove(transfer["transactionIdTo"]) ?: mismatch(row.line,"нет зачисления по переводу")
