@@ -13,18 +13,25 @@ internal data class MovementTag(val value:String?=null) {
     }
 }
 
+// Category labels can be edited or reused in both trees. Select by ID only.
+internal data class CashBranch(val id:String,val kind:Int,val path:String) {
+    val label get()=(if(kind==0) "Расходы" else "Доходы")+" · "+path
+}
+
 internal data class CashSelection(
     val account:String="",
     val purpose:CashPurpose=CashPurpose.ALL,
-    val tag:MovementTag=MovementTag()
+    val tag:MovementTag=MovementTag(),
+    val branch:CashBranch?=null
 ) {
-    val limited get()=purpose!=CashPurpose.ALL || tag.value!=null
+    val limited get()=purpose!=CashPurpose.ALL || tag.value!=null || branch!=null
 
     // Opening/closing balances always explain the entire account. Purpose
     // belongs to a posting, not the wallet used to pay for it.
     fun applyTo(periods:List<WalletPeriod>,group:String):CashView {
         val money=periods.moneyAccounts()
         val names=linkedSetOf<String>()
+        val branches=linkedMapOf<String,CashBranch>()
         val movements=linkedMapOf<String,List<CashLine>>()
         val balances=mutableListOf<WalletPeriod>()
         val lines=mutableListOf<CashLine>()
@@ -34,6 +41,8 @@ internal data class CashSelection(
             for(line in period.entries) {
                 val tags=if(line.tags.isBlank()) emptyList<String>() else splitTags(line.tags).toList()
                 names.addAll(tags)
+                for(node in line.path) branches[node.id]=node
+                if(branch!=null && line.path.none {it.id==branch.id}) continue
                 if(!selected || (purpose.business!=null && line.business!=purpose.business)) continue
                 val requested=tag.value
                 if(requested!=null && (if(requested.isEmpty()) tags.isNotEmpty()
@@ -48,7 +57,8 @@ internal data class CashSelection(
         }
         val choices=names.distinctBy {it.lowercase()}.sortedWith(String.CASE_INSENSITIVE_ORDER).map {MovementTag(it)}
         val sections=lines.groupBy({it.kind},{it.figure})
-        return CashView(balances,choices,movements,sections,groupCashLines(lines,group))
+        return CashView(balances,choices,movements,sections,groupCashLines(lines,group),
+            branches.values.sortedWith(compareBy<CashBranch> {it.kind}.thenBy {it.path.lowercase()}))
     }
 }
 
@@ -57,5 +67,6 @@ internal data class CashView(
     val tags:List<MovementTag>,
     val movements:Map<String,List<CashLine>>,
     val sections:Map<Int,List<Figure>>,
-    val groups:CashGroups
+    val groups:CashGroups,
+    val branches:List<CashBranch> = emptyList()
 )

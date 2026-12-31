@@ -1931,4 +1931,46 @@ class JournalScreenTest {
         show("На конец · 9450,00 RUB")
         show("Всего · Расходы · 350,00 ₽")
     }
+
+    @Test fun cashCategorySearchAndExportKeepOneExpenseTreeAcrossNavigation() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val j=db.journal()
+            j.saveCategory(Category("auto",0,"Авто"))
+            j.saveCategory(Category("parts",0,"Запчасти","auto"))
+            j.saveCategory(Category("refund",1,"Авто"))
+            j.commit(Draft(kind=0,wallet="card",amount="50",categoryId="parts"))
+            j.commit(Draft(kind=1,wallet="card",amount="20",categoryId="refund"))
+        }
+        fun show(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            show(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Деньги")
+        tap("Ветка категорий · Все категории")
+        show("Категории за период")
+        ui.onNode(hasSetTextAction() and hasText("Поиск по названию")).performTextReplacement("авто")
+        show("Расходы · Авто → Запчасти")
+        show("Доходы · Авто")
+        tap("Расходы · Авто")
+        show("Всего · Расходы · 50,00 ₽")
+        show("На конец · 9970,00 RUB")
+        ui.onNodeWithText("Всего · Поступления · 20,00 ₽").assertDoesNotExist()
+        tap("Всего · Расходы · 50,00 ₽")
+        show("Расшифровка · 50,00 ₽")
+        tap("Назад")
+        show("Ветка категорий · Расходы · Авто")
+        tap("Деньги в Excel и PDF")
+        show("Все счета · Все операции · Все метки · Расходы · Авто · Группировка · Категория")
+        tap("Назад")
+        show("Ветка категорий · Расходы · Авто")
+        tap("Сбросить отбор денег")
+        show("Всего · Поступления · 20,00 ₽")
+    }
 }

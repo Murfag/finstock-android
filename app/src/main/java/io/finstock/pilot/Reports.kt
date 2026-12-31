@@ -429,9 +429,12 @@ fun Analytics.comparison(first:String,last:String,method:String,client:String=""
 // A transfer is one document with two independent cash movements. Fees are
 // expenses, including when a second card is used to pay the first one.
 internal data class CashLine(val kind:Int,val wallet:Wallet,val category:String,val tags:String,val figure:Figure,
-                             val business:Boolean=false) {
+                             val business:Boolean=false,val path:List<CashBranch> = emptyList()) {
     fun groupByName(by:String):List<String> = when(by) {
-        "Метка"->splitTags(tags).ifEmpty {listOf("Без меток")}
+        "Метка"->splitTags(tags).map {name->
+            // Quote reserved names, including user-entered quoted strings.
+            if(name.equals("Без меток",true) || name.startsWith("«")) "«"+name+"»" else name
+        }.ifEmpty {listOf("Без меток")}
         "День"->listOf(figure.day)
         "Месяц"->listOf(figure.day.take(7))
         "Кошелёк"->listOf(wallet.name)
@@ -442,22 +445,35 @@ internal data class CashLine(val kind:Int,val wallet:Wallet,val category:String,
 
 internal fun Ledger.cashLines(range:ClosedRange<String>):List<CashLine> {
     val accounts=wallets.associateBy {it.id}
+    val directory=Directory(categories)
+    val nodes=mutableMapOf<String,CashBranch>()
+    val paths=mutableMapOf<String,List<CashBranch>>()
+    fun branch(id:String)=paths.getOrPut(id) {
+        directory.branch(id).map {c->
+            nodes.getOrPut(c.id) {CashBranch(c.id,c.kind,directory.path(c.id))}
+        }
+    }
     return buildList {
         for(p in inPeriod(range)) {
             val r=p.revision
             val cost=valuation.costs.getValue(r.document)
             val source=accounts.getValue(p.wallet)
-            fun leg(kind:Int,w:Wallet,label:String,amount:Long,rub:Long?,peer:String="") {
+            fun leg(kind:Int,w:Wallet,label:String,amount:Long,rub:Long?,peer:String="",path:List<CashBranch> = emptyList()) {
                 val description=listOf(label,r.title,w.name,display(amount)+" "+w.currency,peer)
                     .filter {it.isNotBlank()}.joinToString(" · ")
-                add(CashLine(kind,w,label,r.tags,Figure(r.day,description,rub,r.document),r.business))
+                add(CashLine(kind,w,label,r.tags,Figure(r.day,description,rub,r.document),r.business,path))
             }
             if(r.kind==2) {
                 val other=accounts.getValue(requireNotNull(p.target))
                 val received=requireNotNull(p.received)
                 leg(2,source,"Перевод со счёта",-p.amount,cost.rub,"на "+other.name)
                 leg(3,other,"Зачисление перевода",received,if(other.currency=="RUB") received else cost.rub,"из "+source.name)
-            } else leg(r.kind,source,r.label,kotlin.math.abs(p.amount),cost.rub)
+            } else {
+                // Keep the posted label in the journal. Like history search, reports
+                // follow the current parent and name, even for a hidden category.
+                val path=r.categoryId?.let(::branch).orEmpty()
+                leg(r.kind,source,path.lastOrNull()?.path ?: r.label,kotlin.math.abs(p.amount),cost.rub,path=path)
+            }
             if(p.fee>0) leg(0,source,"Комиссия",p.fee,cost.fee)
         }
     }
@@ -518,9 +534,12 @@ internal fun groupCash(wallets:List<WalletPeriod>,group:String):CashGroups =
 
 internal fun groupCashLines(lines:List<CashLine>,group:String):CashGroups {
     val result=mutableMapOf<Int,MutableMap<String,MutableList<Figure>>>()
+    val tags=java.util.TreeMap<String,String>(String.CASE_INSENSITIVE_ORDER)
     for(line in lines.sortedByDescending {it.figure.day}) {
         val section=result.getOrPut(line.kind) {linkedMapOf()}
-        for(key in line.groupByName(group).distinct()) section.getOrPut(key) {mutableListOf()}.add(line.figure)
+        val names=line.groupByName(group)
+        val keys=if(group=="Метка") names.map {name->tags.getOrPut(name) {name}} else names
+        for(key in keys.distinct()) section.getOrPut(key) {mutableListOf()}.add(line.figure)
     }
     return result.mapValues {it.value.toList()}
 }

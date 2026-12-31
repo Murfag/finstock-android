@@ -26,8 +26,8 @@ internal data class CashExport(
     init {require(filter.account.isEmpty()==accountName.isEmpty())}
     override val section="Деньги"
     override val filePrefix="Cash"
-    override val scope get()=listOf(accountName.ifEmpty {"Все счета"},filter.purpose.label,
-        filter.tag.label,"Группировка · "+group).joinToString(" · ")
+    override val scope get()=listOfNotNull(accountName.ifEmpty {"Все счета"},filter.purpose.label,
+        filter.tag.label,filter.branch?.label,"Группировка · "+group).joinToString(" · ")
     override val sorting get()="Сортировка групп · "+order
     override val contents get()="Отбор действует на движения. В файл попадут полные остатки выбранных счетов, включая личные суммы и суммы ИП. В переводах видны названия обоих счетов."
     override fun snapshot(a:Analytics)=cashStatement(a.book,this)
@@ -37,6 +37,11 @@ internal data class CashExport(
 }
 
 internal fun cashStatement(book:Ledger,request:CashExport):Snapshot {
+    request.filter.branch?.let {node->
+        val category=book.categories.firstOrNull {it.id==node.id}
+        if(category?.kind!=node.kind || Directory(book.categories).path(node.id)!=node.path)
+            throw ImportIssue("Категория изменилась. Вернитесь в отчёт и выберите ветку заново.")
+    }
     val view=request.filter.applyTo(book.walletPeriods(request.first..request.last),request.group)
     if(view.balances.isEmpty() || (request.filter.account.isNotEmpty() &&
         view.balances.single().name!=request.accountName))

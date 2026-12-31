@@ -967,4 +967,63 @@ class ReportDbTest {
         val without=cashStatement(book,request.copy(filter=CashSelection(tag=MovementTag(""))))
         check(without.table("Итоги").rows[1][2]=="0.00")
     }
+
+    @Test fun cashBranchIncludesDescendantsOnceAndTracksMovesWithoutChangingHistory()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            val day="2026-03-14"
+            j.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            val car=Category("car",0,"Авто")
+            val repair=Category("repair",0,"Сервис","car")
+            val oil=Category("oil",0,"Масло","repair")
+            val store=Category("store",0,"Покупки")
+            for(node in listOf(car,repair,oil,store,Category("refund",1,"Авто"))) j.saveCategory(node)
+            fun payment(id:String,value:String,kind:Int=0,business:Boolean=true)=Draft(
+                kind=kind,day=day,wallet="card",categoryId=id,amount=value,business=business,tags="Север, Заказ")
+            j.commit(payment("car","40"))
+            j.commit(payment("repair","60",business=false))
+            j.commit(payment("oil","300"))
+            j.commit(payment("refund","100",kind=1))
+            j.commit(Draft(kind=2,day=day,wallet="card",target="cash",amount="83",received="1",fee="2",business=true))
+            val posted=j.ledger()
+            val branch=CashBranch("car",0,"Авто")
+            val chosen=CashSelection(branch=branch)
+            val before=chosen.applyTo(posted.walletPeriods(day..day),"Категория")
+            check(before.branches.containsAll(listOf(branch,CashBranch("refund",1,"Авто"),CashBranch("oil",0,"Авто → Сервис → Масло"))))
+            check(before.sections.keys==setOf(0) && before.sections.getValue(0).sumKnown()==40000L)
+            check(before.groups.getValue(0).size==3)
+            check(before.balances.single {it.wallet.id=="card"}.end.quantity==961500L)
+            val request=CashExport(day,day,methods.first(),chosen.copy(purpose=CashPurpose.BUSINESS,
+                tag=MovementTag("север")),"","Категория","По сумме")
+            val report=cashStatement(posted,request)
+            check(report.table("Итоги").rows[1][2]=="340.00")
+            check(report.table("Итоги").rows.first()[1]!!.contains("Расходы · Авто"))
+            check(report.table("По группам").rows.first()[1]=="Расходы · Авто → Сервис → Масло")
+            val bytes=Exchange.write(report,true)
+            check(Exchange.checkReport(bytes,report).contains(request.heading))
+            j.saveCategory(oil.copy(name="Смазка",parent="store",hidden=true))
+            val after=j.ledger()
+            check(after.rows==posted.rows)
+            val now=cashStatement(after,request)
+            check(now.table("Итоги").rows[1][2]=="40.00")
+            check(runCatching {Exchange.checkReport(bytes,now)}.exceptionOrNull() is ImportIssue)
+            val moved=cashStatement(after,request.copy(filter=chosen.copy(branch=CashBranch("store",0,"Покупки"))))
+            check(moved.table("По группам").rows.single()[1]=="Расходы · Покупки → Смазка")
+            j.saveCategory(car.copy(name="Машина"))
+            check(runCatching {cashStatement(j.ledger(),request)}.exceptionOrNull() is ImportIssue)
+        }
+    }
+
+    @Test fun tagTotalsSeparateMissingFromLiteralAndMatchTheCaseInsensitiveFilter() {
+        val day="2026-03-14"
+        val wallet=Wallet("card","Карта","RUB",10000L,day)
+        val lines=listOf("","Без меток","Дача","дача","«Без меток»").mapIndexed {i,tags->
+            CashLine(0,wallet,"Быт",tags,Figure(day,"Запись",100L,"doc"+i))
+        }
+        val groups=groupCashLines(lines,"Метка").getValue(0).toMap()
+        check(groups.getValue("Без меток").single().document=="doc0")
+        check(groups.getValue("«Без меток»").single().document=="doc1")
+        check(groups.getValue("««Без меток»»").single().document=="doc4")
+        check(groups.getValue("Дача").sumKnown()==200L && groups.size==4)
+    }
 }

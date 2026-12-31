@@ -223,7 +223,11 @@ internal fun CashDocumentDetails(book:Ledger,row:Posted) {
     val r=row.revision
     val from=book.wallets.first {it.id==row.wallet}
     val to=row.target?.let {id->book.wallets.first {it.id==id}}
-    Text(r.label,style=MaterialTheme.typography.titleMedium)
+    val current=remember(book.categories,r.categoryId) {
+        r.categoryId?.let {Directory(book.categories).path(it)}
+    }
+    Text(current ?: r.label,style=MaterialTheme.typography.titleMedium)
+    if(current!=null && current!=r.label) Text("При записи · "+r.label,style=MaterialTheme.typography.bodySmall)
     if(r.title.isNotBlank()) Text(r.title)
     Text((if(r.business) "ИП" else "Личное")+" · "+r.source+" · версия "+r.version)
     Text("Документ "+r.document,style=MaterialTheme.typography.bodySmall)

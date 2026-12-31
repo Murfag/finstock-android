@@ -322,6 +322,8 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                     Choice("Метка операции",filter.tag,listOf(MovementTag(),MovementTag(""))+view.tags,{it.label}) {
                         cashFilter=filter.copy(tag=it)
                     }
+                    if(view.branches.isNotEmpty() || filter.branch!=null)
+                        CashCategoryPicker(filter.branch,view.branches) {cashFilter=filter.copy(branch=it)}
                     if(filter!=CashSelection()) TextButton({cashFilter=CashSelection()}) {Text("Сбросить отбор денег")}
                     if(client.isNotBlank()) Text("Выбор клиента действует на сделки и доходность. В этом разделе действуют только фильтры денег и период.")
                     if(accounts.size!=wallets.size) Text("Займы из FinancePM вынесены в раздел «Долги». В переводах учтена только сторона денежного счёта.")
@@ -335,7 +337,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                     },enabled=!busy) {Text("Деньги в Excel и PDF")}
                     Text("Остатки на "+last,style=MaterialTheme.typography.titleMedium)
                     Text("Остатки включают начальные суммы и долги по картам. Нажмите на итог в валюте или конечный остаток для полной расшифровки в рублях.")
-                    if(filter.limited) Text("Назначение и метка отбирают движения и графики. Остатки показаны по всем операциям выбранных счетов.")
+                    if(filter.limited) Text("Назначение, метка и категория ограничивают только движения и графики. Остатки показаны по всем операциям выбранных счетов.")
                     for((unit,bucket) in view.balances.groupBy {it.wallet.currency}) {
                         val sum=bucket.fold(java.math.BigDecimal.ZERO) {v,x->v+java.math.BigDecimal.valueOf(x.end.quantity,2)}
                         TextButton({details=bucket.flatMap {it.explain(range.start)}}) {
