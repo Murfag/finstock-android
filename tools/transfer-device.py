@@ -240,7 +240,10 @@ def order_path():
     ui.text("Раздел · Бизнес")
     month = day.group(1)[6:] + "-" + day.group(1)[3:5]
     ui.reveal(month + " · 1948,00 ₽")
-    chart = ui.find("Business chart", lambda n: n.get("content-desc", "").startswith("График результата сделок за "))
+    # Bars exposes the selected metric and year to accessibility services.
+    # Match this month's series, not the adjacent totals or another metric.
+    description = f"Результат сделок за {month[:4]}. Суммы по месяцам ниже."
+    chart = ui.find("Monthly deal result chart", lambda n: n.get("content-desc") == description)
     ui.tap(chart)
     ui.text("Расшифровка · 1948,00 ₽")
     ui.text(day.group(1) + " · Покупатель · Продажа · one · 396,00 ₽")
