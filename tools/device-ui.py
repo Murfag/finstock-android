@@ -19,7 +19,21 @@ def screen():
     if "<hierarchy" not in result or "</hierarchy>" not in result:
         return []
     root = ET.fromstring(result[result.index("<hierarchy"):result.index("</hierarchy>")+12])
-    return [n.attrib for n in root.iter("node") if n.get("package") == PACKAGE]
+    nodes = [n for n in root.iter("node") if n.get("package") == PACKAGE]
+    # Compose can expose the label as an enabled TextView even while the
+    # surrounding Button cannot be pressed. Use the action's bounds and state.
+    for node in nodes:
+        if node.get("text") in ("Сохранить PIN", "Войти"):
+            parent = {child: owner for owner in nodes for child in owner}
+            action = node
+            while action is not None and action.get("clickable") != "true" and action.get("class") != "android.widget.Button":
+                action = parent.get(action)
+            if action is not None:
+                if action.get("enabled") != "true" or action.get("clickable") != "true":
+                    node.set("enabled", "false")
+                elif action.get("bounds"):
+                    node.set("bounds", action.get("bounds"))
+    return [node.attrib for node in nodes]
 
 
 def find(description, match, index=0, ready=None):
@@ -117,6 +131,16 @@ def setup_focused():
     return bool(focus) and all(PACKAGE + "/" in line for line in focus)
 
 
+def press_setup(bounds):
+    # Give the cold, scrollable Compose form a frame between down and up.
+    # Use one stationary touch, well below the long-press threshold.
+    x, y, right, bottom = map(int, re.findall(r"-?\d+", bounds))
+    if right <= x or bottom <= y:
+        raise RuntimeError("Invalid setup button area")
+    point = (str((x+right)//2), str((y+bottom)//2))
+    adb("shell", "input", "swipe", *point, *point, "120")
+
+
 def wait_for_first_profile():
     # Only the disposable, newly installed baseline reaches this step. Never
     # retry a PIN submission, reset storage, or log a node from this screen.
@@ -141,7 +165,7 @@ def wait_for_first_profile():
                 # a tap even when accessibility still exposes the form.
                 previous = None
             elif bounds == previous:
-                tap({"bounds": bounds})
+                press_setup(bounds)
                 submitted = True
             else:
                 previous = bounds
@@ -159,8 +183,22 @@ def credentials(first):
         tap(field)
         # Wait for the selected editor to take focus on a cold emulator.
         # Do not inspect, persist or print a field value.
-        find("focused secret field", lambda n: n["class"] == "android.widget.EditText",
-             index, ready=lambda n: n.get("focused") == "true")
+        def focused_editor():
+            return find("focused secret field", lambda n: n["class"] == "android.widget.EditText",
+                        index, ready=lambda n: n.get("focused") == "true").get("bounds")
+
+        # The IME can still move the first setup editor after it gains focus.
+        # Do not infer success from text or submit a second time on timeout.
+        previous = focused_editor()
+        if first:
+            for _ in range(6):
+                time.sleep(.35)
+                current = focused_editor()
+                if current and current == previous and setup_focused():
+                    break
+                previous = current
+            else:
+                raise RuntimeError("Initial editor never settled")
         adb("shell", "input", "text", "184203")
         hide_keyboard()
     if first:
