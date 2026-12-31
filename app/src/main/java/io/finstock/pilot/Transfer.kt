@@ -289,10 +289,10 @@ private suspend fun PilotDb.verifyState() {
         }.getOrDefault(false),"Wallet · проверьте название, тип, валюту и дату")
     }
     val sources=sourceDao().rows()
-    val originals=sources.originalPayments(wallets)
+    val originals=sources.originalPayments(wallets,book.categories)
     sql.query("""SELECT r.rowid, r.kind, r.version, m.amount, m.wallet, n.amount, n.wallet, fee.amount, fee.wallet,
         EXISTS(SELECT 1 FROM Movement x WHERE x.action=r.action AND x.leg NOT IN (0,1,2)),
-        r.day, r.document, r.voided, r.source
+        r.day, r.document, r.voided, r.source, r.categoryId, r.business, r.title, r.note
         FROM Revision r
         LEFT JOIN Movement m ON m.action=r.action AND m.leg=0
         LEFT JOIN Movement n ON n.action=r.action AND n.leg=1
@@ -326,7 +326,8 @@ private suspend fun PilotDb.verifyState() {
                 val expected=originals.remove(doc)
                     ?: throw ImportIssue(at+" · SourceRow · нет исходной записи FinancePM")
                 checkImport(c.getString(13)=="FinancePM",at+" · SourceRow · изменён источник")
-                expected.check(day,kind,amount,c.getString(4),if(c.isNull(6)) null else c.getString(6),if(c.isNull(5)) null else c.getLong(5),!c.isNull(7))
+                expected.check(day,kind,amount,c.getString(4),if(c.isNull(6)) null else c.getString(6),if(c.isNull(5)) null else c.getLong(5),!c.isNull(7),
+                    if(c.isNull(14)) null else c.getString(14),c.getInt(15),c.getString(16),c.getString(17))
             }
             checkImport(c.isNull(7) || (kind==2 && c.getLong(7)<0 && c.getString(8)==c.getString(4)),at+" · комиссия")
         }

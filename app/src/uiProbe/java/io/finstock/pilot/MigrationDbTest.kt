@@ -1190,6 +1190,62 @@ class MigrationDbTest {
             check(trial.statements.size==2)
         } finally {db.close()}
     }
+
+    @Test fun restoreDetectsChangedCurrencyCategoryAndFirstRevisionText()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val raw=sample.replace("\"id\":\"a\"","\"id\":\"a\",\"name\":\"  Обед  \",\"description\":\"  Заказ  \"")
+            db.replace(db.migrate(context,raw,true,opts).trial)
+            val original=db.exportAll()
+            check(db.inspect(Exchange.read(Exchange.write(original))).same)
+            suspend fun reject(table:String,column:String,old:String,value:String) {
+                val altered=original.copy(sheets=original.sheets.map {t->
+                    if(t.name!=table) t else t.copy(rows=t.rows.map {row->
+                        val i=t.columns.indexOf(column)
+                        val key=if(table=="Wallet") "id" else "document"
+                        val match=if(table=="Wallet") "pm-12" else "pm-t-a"
+                        if(row[t.columns.indexOf(key)]!=match) row else row.toMutableList().apply {
+                            check(get(i)==old)
+                            set(i,value)
+                        }
+                    })
+                })
+                check(altered!=original)
+                val issue=runCatching {db.inspect(altered)}.exceptionOrNull()
+                check(issue is ImportIssue && "SourceRow" in issue.detail) {issue.toString()}
+                check(db.exportAll().sheets==original.sheets)
+            }
+            reject("Wallet","currency","USD","EUR")
+            reject("Revision","categoryId","pm-2","pm-1")
+            reject("Revision","title","Обед","Иное")
+            reject("Revision","note","Заказ","Иное")
+            reject("Revision","business","0","1")
+        } finally {db.close()}
+    }
+
+    @Test fun restorePreservesSelectedCurrencyRenamesAndLaterCategoryChanges()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        val db=fresh()
+        val target=fresh()
+        try {
+            val selected=opts.copy(currencies=mapOf("2" to "EUR"))
+            db.replace(db.migrate(context,sample,true,selected).trial)
+            val dao=db.journal()
+            dao.changeWallet("pm-12","Переименован",false)
+            dao.saveCategory(dao.categories().single {it.id=="pm-2"}.copy(name="Новое имя"))
+            val a=dao.ledger().live.single {it.revision.document=="pm-t-a"}
+            check(dao.commit(a.edit().copy(categoryId="pm-1",title="Позже",note="Исправлено",business=true)))
+            val snapshot=db.exportAll()
+            target.replace(target.inspect(Exchange.read(Exchange.write(snapshot))))
+            val book=target.journal().ledger()
+            val w=book.wallets.single {it.id=="pm-12"}
+            check(w.name=="Переименован" && w.currency=="EUR")
+            check(book.categories.single {it.id=="pm-2"}.name=="Новое имя")
+            val now=book.live.single {it.revision.document=="pm-t-a"}.revision
+            check(now.categoryId=="pm-1" && now.business && now.title=="Позже" && now.note=="Исправлено")
+            check(target.migrate(context,sample,true,selected).trial.same)
+        } finally {target.close();db.close()}
+    }
 }
 
 // Shared with the report UI test. Includes a repayment on the following day.

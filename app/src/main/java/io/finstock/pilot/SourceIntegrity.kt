@@ -45,8 +45,14 @@ internal fun verifyReplaySource(text:String,finance:Boolean,archive:List<SourceR
 private data class Origin(val archive:SourceRow,val pm:PmRow)
 
 internal data class ImportedPayment(val line:Int,val day:String,val kind:Int,val amount:Long,
-    val wallet:String,val target:String?=null,val received:Long?=null) {
-    fun check(day:String,kind:Int,amount:Long,wallet:String,target:String?,received:Long?,fee:Boolean) {
+    val wallet:String,val target:String?=null,val received:Long?=null,
+    val category:String?=null,val original:PmRow?=null) {
+    fun check(day:String,kind:Int,amount:Long,wallet:String,target:String?,received:Long?,fee:Boolean,
+        category:String?,business:Int,title:String,note:String) {
+        if(this.category!=category || business!=0)
+            mismatch(line,"изменена категория или принадлежность первой версии операции")
+        if(original!=null && (title!=original["name"].take(256).trim() || note!=original["description"].take(256).trim()))
+            mismatch(line,"изменено название или описание первой версии операции")
         if(this.day!=day || this.kind!=kind || this.amount!=amount || this.received!=received || fee ||
             this.wallet!=wallet || this.target!=target)
             mismatch(line,"первая версия движения не совпадает с FinancePM")
@@ -55,10 +61,15 @@ internal data class ImportedPayment(val line:Int,val day:String,val kind:Int,val
 
 // Only the first revision comes from FinancePM. Subsequent edits and voids
 // made in FinStock must not be confused with a damaged import.
-internal fun List<SourceRow>.originalPayments(wallets:Map<String,Wallet>):MutableMap<String,ImportedPayment> {
+internal fun List<SourceRow>.originalPayments(
+    wallets:Map<String,Wallet>,categories:List<Category>
+):MutableMap<String,ImportedPayment> {
     val pm=filter {it.source.startsWith("pm-")}
     val payments=mutableMapOf<String,ImportedPayment>()
-    val accounts=mutableSetOf<String>()
+    val accounts=mutableMapOf<String,Pair<Int,String>>()
+    val currencies=mutableMapOf<String,String>()
+    val usedCategories=mutableSetOf<String>()
+    val categoryKinds=categories.associate {it.id to it.kind}
     val legs=mutableMapOf<String,Origin>()
     val transfers=mutableListOf<Origin>()
     val loans=mutableSetOf<String>()
@@ -73,13 +84,26 @@ internal fun List<SourceRow>.originalPayments(wallets:Map<String,Wallet>):Mutabl
         val r=PmRow(section,row.line,row.fields())
         try {
             when(section) {
+                "currencies" -> if(row.type==GUIDE) {
+                    // A custom symbol may have been mapped to an ISO code at cutover.
+                    val code=row.note.substringAfter(" · ","").substringBefore(" · ")
+                    if(code.isBlank() || currencies.put(r.id,code)!=null)
+                        mismatch(row.line,"нет кода валюты или повторяется валюта")
+                }
+                "categories" -> {
+                    val id="pm-"+r.id
+                    if(!usedCategories.add(id) || categoryKinds[id]!=r.kind())
+                        mismatch(row.line,"проверьте идентификатор и направление категории")
+                }
                 "accounts" -> {
                     val id="pm-"+r.id
-                    if(!accounts.add(id) || wallets[id]?.opening!=r.opening())
+                    if(accounts.put(id,row.line to r["currencyId"])!=null || wallets[id]?.opening!=r.opening())
                         mismatch(row.line,"проверьте начальный остаток и идентификатор счёта")
                 }
-                "arrears" -> if(row.type==LOAN_IMPORTED && !loans.add(r.id))
-                    mismatch(row.line,"повтор займа")
+                "arrears" -> if(row.type==LOAN_IMPORTED) {
+                    if(!loans.add(r.id) || wallets["loan-"+r.id]?.currency!="RUB")
+                        mismatch(row.line,"проверьте счёт займа и его валюту")
+                }
                 "arrear_transaction_relations" -> if(row.type==LOAN_IMPORTED &&
                     loanAccounts.put(r["transactionId"],r["arrearId"])!=null)
                     mismatch(row.line,"двойная привязка к займу")
@@ -89,7 +113,8 @@ internal fun List<SourceRow>.originalPayments(wallets:Map<String,Wallet>):Mutabl
                         val money="pm-"+r["accountId"]
                         val sent=r.kind()==0
                         val sum=r.minor("sum")
-                        add("pm-t-"+r.id,ImportedPayment(row.line,row.day,r.kind(),if(sent) -sum else sum,money))
+                        add("pm-t-"+r.id,ImportedPayment(row.line,row.day,r.kind(),if(sent) -sum else sum,
+                            money,category="pm-"+r["categoryId"],original=r))
                     }
                     "Перевод" -> if(legs.put(r.id,Origin(row,r))!=null) mismatch(row.line,"повтор стороны перевода")
                 }
@@ -98,6 +123,18 @@ internal fun List<SourceRow>.originalPayments(wallets:Map<String,Wallet>):Mutabl
         } catch(e:ImportIssue) {throw e}
         catch(_:Exception) {mismatch(row.line,"некорректные данные FinancePM")}
     }
+    // Sections can be in any order in the original file.
+    for((id,ref) in accounts) {
+        val (line,currencyId)=ref
+        if(currencies[currencyId]!=wallets.getValue(id).currency)
+            mismatch(line,"валюта счёта расходится с выбранной при переносе")
+    }
+    for(payment in payments.values) {
+        if(payment.category !in usedCategories || categoryKinds[payment.category]!=payment.kind)
+            mismatch(payment.line,"нет исходной категории операции")
+    }
+    if(categoryKinds.keys.any {it.startsWith("pm-") && it !in usedCategories})
+        throw ImportIssue("SourceRow · нет исходной строки категории FinancePM")
     for((row,r) in repayments) {
         try {
             val loanId=loanAccounts.remove(r.id)
@@ -119,7 +156,7 @@ internal fun List<SourceRow>.originalPayments(wallets:Map<String,Wallet>):Mutabl
             if(from.pm.kind()!=0 || to.pm.kind()!=1 || from.archive.day!=row.day || to.archive.day!=row.day)
                 mismatch(row.line,"проверьте даты и стороны перевода")
             add("pm-p-"+transfer.id,ImportedPayment(row.line,row.day,2,-from.pm.minor("sum"),
-                "pm-"+from.pm["accountId"],"pm-"+to.pm["accountId"],to.pm.minor("sum")))
+                "pm-"+from.pm["accountId"],"pm-"+to.pm["accountId"],to.pm.minor("sum"),original=from.pm))
         } catch(e:ImportIssue) {throw e}
         catch(_:Exception) {mismatch(row.line,"некорректная сумма или номер перевода")}
     }
