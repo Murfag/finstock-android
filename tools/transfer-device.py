@@ -25,17 +25,52 @@ def document_nodes():
             ("com.android.documentsui", "com.google.android.documentsui")]
 
 
+def picker_focus():
+    focus = [line for line in adb("shell", "dumpsys", "window").splitlines()
+             if "mCurrentFocus" in line]
+    ui.reject_dialog(focus, "during synthetic file selection")
+    if len(focus) == 1:
+        if package + "/" in focus[0]:
+            return "app"
+        if any(p + "/" in focus[0] for p in ("com.android.documentsui", "com.google.android.documentsui")):
+            return "picker"
+    return "transition"
+
+
 def pick_example(name):
     # Only interact with the system file picker. No coordinates or raw UI dumps.
     opened = False
     entered = False
-    for _ in range(12):
+    stable = None
+    selected = False
+    for _ in range(20):
         time.sleep(1)
         nodes = document_nodes()
-        match = next((n for n in nodes if n.get("text") in (name, Path(name).stem)), None)
-        if match:
-            ui.tap(match)
+        focus = picker_focus()
+        if selected and focus == "app":
+            # The caller still verifies the PIN prompt before entering anything.
             return
+        if focus != "picker":
+            stable = None
+            continue
+        matches = [n for n in nodes if n.get("text") in (name, Path(name).stem)]
+        if selected:
+            # Do not repeat an input after the OS has started a transition.
+            continue
+        if matches:
+            match = matches[0]
+            bounds = match.get("bounds")
+            if len(matches) != 1 or match.get("enabled") != "true" or not bounds:
+                stable = None
+                continue
+            # The initial Recents listing can be re-sorted as indexing finishes.
+            # A single dump is not proof that a tap still targets the fixture.
+            if stable == bounds:
+                ui.tap(match)
+                selected = True
+            stable = bounds
+            continue
+        stable = None
         if not opened:
             drawer = next((n for n in nodes if n.get("content-desc") in
                            ("Show roots", "Show navigation drawer", "Open navigation drawer",
@@ -50,6 +85,8 @@ def pick_example(name):
             if folder:
                 ui.tap(folder)
                 entered = True
+    if selected:
+        raise RuntimeError("Synthetic picker did not return to the application (focus=" + focus + ")")
     raise RuntimeError(f"Example unavailable in DocumentsUI (drawer={opened}, downloads={entered})")
 
 
