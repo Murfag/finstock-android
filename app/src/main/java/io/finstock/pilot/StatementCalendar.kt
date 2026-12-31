@@ -63,7 +63,7 @@ internal fun StatementCalendar(book:Ledger,open:(Contract)->Unit) {
                     HorizontalDivider()
                     Text(title,style=MaterialTheme.typography.titleMedium)
                     StatementAmounts(row,through)
-                    key(row.wallet.id,c.end,c.version,through,row.credited) {BankCheck(row,through)}
+                    key(row.wallet.id,c.end,c.version,through,row.payments) {BankCheck(row,through)}
                     TextButton({open(c)}) {Text("Вся выписка · "+title)}
                 }
             }

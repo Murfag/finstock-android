@@ -1,6 +1,10 @@
 package io.finstock.pilot
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -77,11 +81,25 @@ internal fun MatchCardScreen(book:Ledger,dao:Journal,account:Wallet,c:Contract,b
         onDismissRequest={selected=null},
         title={Text(if(attach) "Учесть перевод в выписке?" else "Убрать перевод из выписки?")},
         text={
-            androidx.compose.foundation.layout.Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(title)
                 Text(dateLabel(choice.entry.revision.day)+" · "+display(choice.amount)+" "+currency)
                 Text("Зачислено по выписке · "+display(choice.progress.paid())+" → "+display(choice.paidAfter)+" "+currency)
                 Text("Движения денег не изменятся.")
+                HorizontalDivider()
+                Text("Сколько не хватает к каждому сроку",style=MaterialTheme.typography.titleSmall)
+                for(change in remember(choice) {choice.deadlineChanges()}) {
+                    val due=if(change.day.isBlank()) "нет даты" else dateLabel(change.day)
+                    val difference=when {
+                        change.required==null -> "сумма не указана"
+                        change.before==null || change.after==null -> "нужен срок"
+                        else -> display(change.before)+" → "+display(change.after)+" "+currency
+                    }
+                    Text(change.label+" · "+due)
+                    Text(difference)
+                    if(change.before!=null && choice.entry.revision.day>change.day)
+                        Text("Перевод позже срока",color=MaterialTheme.colorScheme.error)
+                }
                 if(choice.needsReason) {
                     Text("До обязательной суммы оставалось "+display(choice.expected)+" "+currency)
                     Field(reason,"Пояснение при расхождении") {if(it.length<=256) reason=it}

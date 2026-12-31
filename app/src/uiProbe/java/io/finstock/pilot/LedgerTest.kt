@@ -767,6 +767,8 @@ class LedgerTest {
             val choice=dao.cardTransfers(jan).single()
             val competing=dao.cardTransfers(feb).single()
             check(choice.needsReason && choice.amount==30000L && choice.paidAfter==30000L)
+            check(choice.deadlineChanges().map {it.before to it.after}==
+                listOf(50000L to 50000L,80000L to 50000L))
             check(runCatching {dao.matchCardTransfer(choice)}.isFailure && dao.ledger()==before)
             dao.matchCardTransfer(choice,"Часть суммы")
             check(dao.ledger().copy(settlements=emptyList())==before)
@@ -789,6 +791,8 @@ class LedgerTest {
             val before=dao.ledger()
             val undo=dao.cardTransfers(jan).single()
             check(undo.linked!=null && undo.paidAfter==0L)
+            check(undo.deadlineChanges().map {it.before to it.after}==
+                listOf(18000L to 50000L,48000L to 80000L))
             dao.matchCardTransfer(undo)
             check(dao.ledger()==before.copy(settlements=emptyList()))
             check(runCatching {dao.matchCardTransfer(undo)}.isFailure)
@@ -801,6 +805,32 @@ class LedgerTest {
         }
     }
 
+    @Test fun deadlinePreviewUsesInclusiveDatesAndKeepsOtherPayments()=runBlocking {
+        open("credit-deadlines").use {db->
+            val dao=db.journal()
+            val c=Contract("card",1,CREDIT,"bank","2024-01-01","2024-01-31",minimumDue=10000,
+                due="2024-02-05",graceAmount=15000,graceDate="2024-02-10")
+            dao.setup(Profile(),Wallet("card","Карта","RUB",-50000,c.start,type=CREDIT),
+                Wallet("bank","Счёт","RUB",50000,c.start))
+            dao.saveContract(c)
+            dao.settle("card",1,c.end,c.end,4000,0,"Часть")
+            dao.commit(Draft(kind=2,wallet="bank",target="card",day=c.due,amount="90",fee="3"))
+            dao.commit(Draft(kind=2,wallet="bank",target="card",day=c.graceDate,amount="20"))
+            fun CardTransfer.gaps()=deadlineChanges().map {it.before to it.after}
+            val first=dao.cardTransfers(c).single {it.entry.revision.day==c.due}
+            check(first.gaps()==listOf(6000L to 0L,11000L to 2000L))
+            dao.matchCardTransfer(first,"С запасом")
+            val second=dao.cardTransfers(c).single {it.linked==null}
+            check(second.gaps()==listOf(0L to 0L,2000L to 0L))
+            dao.matchCardTransfer(second,"До льготной суммы")
+            val remove=dao.cardTransfers(c).single {it.entry.revision.day==c.due}
+            check(remove.gaps()==listOf(0L to 6000L,0L to 9000L))
+            dao.matchCardTransfer(remove)
+            val actual=c.cardProgress(dao.ledger())
+            check(actual.left(c.minimumDue,c.due)==6000L && actual.left(c.graceAmount,c.graceDate)==9000L)
+        }
+    }
+
     @Test fun cardMatchRejectsChangedTermsAndNeverDetachesStatementCreatedPayments()=runBlocking {
         open("credit-terms").use {db->
             val dao=db.journal()
@@ -810,6 +840,7 @@ class LedgerTest {
             dao.saveContract(jan)
             dao.commit(Draft(kind=2,wallet="second",target="card",day=jan.end,amount="100"))
             val original=dao.cardTransfers(jan).single()
+            check(original.deadlineChanges().all {it.before==null && it.after==null})
             val revised=jan.copy(version=2,comment="Исправлено")
             dao.saveContract(revised)
             check(runCatching {dao.matchCardTransfer(original)}.isFailure)

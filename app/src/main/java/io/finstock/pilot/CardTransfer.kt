@@ -11,6 +11,17 @@ data class CardTransfer(
     val expected get()=terms.minimumDue?.let {(it-progress.paid()).coerceAtLeast(0L)} ?: amount
     val needsReason get()=linked==null && amount!=expected
 
+    // Re-evaluate both dates from the actual postings. A payment after the
+    // first deadline can still reduce the shortfall at the second one.
+    internal fun deadlineChanges():List<DeadlineChange> {
+        val after=progress.copy(rows=if(linked==null) progress.rows+entry
+            else progress.rows.filterNot {it.revision.document==entry.revision.document})
+        fun change(label:String,amount:Long?,day:String)=DeadlineChange(
+            label,day,amount,progress.left(amount,day),after.left(amount,day))
+        return listOf(change("Обязательный платёж",terms.minimumDue,terms.due),
+            change("Для льготы",terms.graceAmount,terms.graceDate))
+    }
+
     internal fun settlement(reason:String):Settlement {
         require(linked==null && reason.length<=256 && (!needsReason || reason.isNotBlank()))
         val original=requireNotNull(origin.received)
@@ -21,6 +32,9 @@ data class CardTransfer(
             original,origin.revision.day,note,terms.version)
     }
 }
+
+internal data class DeadlineChange(val label:String,val day:String,val required:Long?,
+                                   val before:Long?,val after:Long?)
 
 internal fun Ledger.cardTransfers(c:Contract,originals:List<Posted>):List<CardTransfer> {
     require(c.type==CREDIT && cardStatements(c.wallet).any {it==c})
