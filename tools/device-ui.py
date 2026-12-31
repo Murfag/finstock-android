@@ -56,6 +56,38 @@ def hide_keyboard():
         time.sleep(0.45)
 
 
+def confirm_recovery_saved():
+    # Test profile only. A closing IME can still be moving the form after
+    # input text returns. Require two matching, keyboard-free observations.
+    bounds = None
+    attempts = 0
+    retry_at = 0.0
+    end = time.monotonic() + 55
+    while time.monotonic() < end:
+        if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+            hide_keyboard()
+            bounds = None
+            continue
+        toggles = [n for n in screen() if n.get("checkable") == "true"]
+        if len(toggles) != 1 or toggles[0].get("enabled") != "true":
+            bounds = None
+        else:
+            node = toggles[0]
+            if node.get("checked") == "true":
+                return
+            current = node.get("bounds")
+            if (current and current == bounds and node.get("checked") == "false"
+                    and attempts < 3 and time.monotonic() >= retry_at):
+                tap(node)
+                attempts += 1
+                retry_at = time.monotonic() + 3
+                bounds = None
+            else:
+                bounds = current
+        time.sleep(0.45)
+    raise RuntimeError("Recovery confirmation remained unavailable")
+
+
 def credentials(first):
     # Synthetic test only. Never save the screen tree, recovery code or login screen.
     text("Создайте PIN" if first else "Введите PIN")
@@ -69,8 +101,7 @@ def credentials(first):
         adb("shell", "input", "text", "184203")
         hide_keyboard()
     if first:
-        tap(find("saved confirmation", lambda n: n.get("checkable") == "true"))
-        find("confirmed backup", lambda n: n.get("checkable") == "true" and n.get("checked") == "true")
+        confirm_recovery_saved()
     action = "Сохранить PIN" if first else "Войти"
     tap(find("enabled PIN action", lambda n: n["text"] == action and n.get("enabled") == "true"))
 
