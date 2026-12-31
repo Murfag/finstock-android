@@ -426,6 +426,18 @@ private suspend fun verifyFinanceCutoff(context:Context) {
         db.replace(first.trial)
         val before=db.exportAll()
         val archive=db.sourceDao().rows()
+        check(financeChecks(archive).isEmpty())
+        val hidden=org.json.JSONObject(source).apply {
+            getJSONArray("transactions").getJSONObject(0).put("customTag","sale").put("description","X".repeat(257))
+        }
+        val hiddenTrial=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val preview=hiddenTrial.migrate(context,hidden.toString(),true,options)
+            val checks=financeChecks(preview.archive).associateBy {it.check}
+            val extra=checks.getValue(PmCheck.EXTRA).items.keys.single()
+            check(extra==checks.getValue(PmCheck.TEXT).items.keys.single())
+            check(hiddenTrial.journal().wallets().isEmpty())
+        } finally {hiddenTrial.close()}
         val report=compareFinanceSource(archive,selected)
         val zone=java.time.ZoneId.of(options.zone)
         val end=java.time.LocalDate.parse(options.day)

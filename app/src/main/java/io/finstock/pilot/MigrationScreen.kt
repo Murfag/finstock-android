@@ -105,7 +105,12 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     var filter by remember(rows) {mutableStateOf(if(LOAN_REVIEW in groups) LOAN_REVIEW else if(REVIEW in groups) REVIEW else "Все")}
     var page by remember(rows) {mutableIntStateOf(0)}
     var query by remember(rows) {mutableStateOf("")}
-    val filtered=remember(rows,filter,query) {filterSources(rows,filter,query)}
+    var fieldCheck by remember(rows) {mutableStateOf<PmCheckGroup?>(null)}
+    val hasFinance=remember(rows) {rows.any {it.source.startsWith("pm-")}}
+    val filtered=remember(rows,filter,query,fieldCheck) {
+        val source=fieldCheck?.items?.keys?.toList() ?: rows
+        filterSources(source,filter,query)
+    }
     val summaries=remember(rows) {historyTotals(rows)}
     val partial=remember(rows) {archivedMassTotals(rows)}
     var showSummary by remember(rows) {mutableStateOf(false)}
@@ -131,6 +136,12 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         key(mode) { ControlLines(lines) }
     }
     Text(groups.entries.joinToString(" · ") {it.key+" "+it.value})
+    if(hasFinance) FinanceChecks(rows,fieldCheck) {issue->
+        fieldCheck=issue
+        filter="Все"
+        query=""
+        page=0
+    }
     if(migration!=null && !migration.trial.same) {
         Text("Строки на сверку останутся в архиве. Их суммы и количества не включены в остатки.")
         if(migration.valuations.isNotEmpty()) ReviewCurrencies(form,migration.valuations,recheck)
@@ -144,6 +155,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
                 if(proposed==null || proposed.title!=entry.title || proposed.rolls!=entry.rolls)
                     TextButton({form.clearCount(line)}) {Text("Убрать прежнюю сверку № "+line)}
                 else TextButton({
+                    fieldCheck=null
                     filter=PRESENT
                     query=""
                     page=rows.filter {it.type==PRESENT}.indexOfFirst {it.line==line}.coerceAtLeast(0)/10
@@ -168,13 +180,16 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             }
         }
     }
-    Choice("Показать",filter,listOf("Все")+groups.keys,{it}) {filter=it;page=0}
+    val focus=fieldCheck
+    if(focus==null) Choice("Показать",filter,listOf("Все")+groups.keys,{it}) {filter=it;page=0}
+    else Text("Отбор · "+focus.check.title,style=MaterialTheme.typography.titleMedium)
     Field(query,"Поиск по тексту, примечанию или дате ГГГГ-ММ-ДД") {query=it;page=0}
     Text(if(filtered.isEmpty()) "Совпадений нет" else "Строк "+filtered.size+" · страница "+(page+1)+" из "+((filtered.size+9)/10))
     if(page>0) TextButton({page--}) {Text("Предыдущие")}
     for(row in filtered.drop(page*10).take(10)) key(row.source,row.line) {
         HorizontalDivider()
         Text("№ "+row.line+" · "+row.type+" "+row.day)
+        focus?.items?.get(row)?.let {Text(it,style=MaterialTheme.typography.titleSmall)}
         SelectionContainer {Text(row.raw)}
         Text(row.note)
         if(form.pm && migration!=null && !migration.trial.same && (row.type==LOAN_REVIEW || row.line in form.loans)) {

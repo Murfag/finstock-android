@@ -119,6 +119,35 @@ class AsyncStateTest {
         ui.onNodeWithText("Свернуть счета · совпало 2 из 2").assertExists()
     }
 
+    @Test fun archiveChecksNarrowToSourceRowsAndClearThePreviousSearch() {
+        val form=MigrationForm().apply {
+            archive=listOf(
+                SourceRow("pm-test",1,"",REVIEW,"""{"id":"a","sum":"0.001"}""","transactions · Сумма или точность"),
+                SourceRow("pm-test",2,"",REVIEW,"""{"id":"b","categoryId":"9"}""","transactions · Не разрешена категория"),
+                SourceRow("note-test",3,"",REVIEW,"Блокнот","Другой источник"))
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        ui.setContent {androidx.compose.foundation.layout.Column {ReviewSources(form,{},{})}}
+        tap("Что проверить после переноса")
+        tap("Сумма или точность · 1")
+        find(form.archive[0].raw)
+        ui.onNodeWithText(form.archive[1].raw).assertDoesNotExist()
+        ui.onNodeWithText("Блокнот").assertDoesNotExist()
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("0.001")
+        tap("Категория не определена · 1")
+        find(form.archive[1].raw)
+        ui.onNodeWithText(form.archive[0].raw).assertDoesNotExist()
+        tap("Снять отбор по замечанию")
+        find("Блокнот")
+        find(form.archive[0].raw)
+    }
+
     @Test fun sourceCutoffClearsStaleTotalsAndOpensMovementChanges() {
         fun account(ms:Long)=PmAuditAccount("Карта","1","1","2","RUB","RUB",100000L,
             false,listOf(PmAuditEvent("a",1,ms,-12550L)))

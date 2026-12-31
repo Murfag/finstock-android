@@ -585,6 +585,54 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+    @Test fun financeArchiveChecklistSurvivesExcelWithoutPostingExtraRows()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        val restored=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val raw=sample.replace("Поездки","Дом")
+                .replace("\"id\":\"a\"","\"id\":\"a\",\"name\":\""+"Х".repeat(257)+"\",\"customTag\":\"A\"")
+                .replace("\"id\":\"d\"","\"id\":\"d\",\"description\":\"Только на входящей стороне\"")
+                .dropLast(1)+""","plans":[{"id":91,"title":"Проверить бюджет"}]}"""
+            val trial=db.migrate(context,raw,true,opts)
+            fun signature(rows:List<SourceRow>)=financeChecks(rows).associate {group->
+                group.check to group.items.entries.associate {it.key.line to it.value}
+            }
+            val first=signature(trial.archive)
+            check(first.getValue(PmCheck.LABEL).size==1)
+            check(first.getValue(PmCheck.TEXT).size==2)
+            check("customTag" in first.getValue(PmCheck.EXTRA).values.single())
+            check(first.getValue(PmCheck.ARCHIVE).size==1 && first.getValue(PmCheck.LOAN).size==1)
+            check(db.journal().wallets().isEmpty())
+            db.replace(trial.trial)
+            val original=db.exportAll()
+            check(db.journal().ledger().live.size==3)
+            restored.replace(restored.inspect(Exchange.read(Exchange.write(original))))
+            val archived=restored.sourceDao().rows()
+            check(signature(archived)==first)
+            check(signature(archived+SourceRow("note-test",1,"",REVIEW,"Плёнка","text"))==first)
+            check(restored.migrate(context,raw,true,opts).trial.same)
+            check(restored.journal().ledger().live.size==3)
+            check(db.exportAll().sheets==original.sheets)
+        } finally {db.close();restored.close()}
+    }
+
+    @Test fun financeChecksSeparateManualReviewFromInactiveHistory()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            suspend fun types(raw:String)=financeChecks(db.migrate(context,raw,true,opts).archive).map {it.check}
+            check(PmCheck.MONEY in types(sample.replaceFirst("125.5","125.501")))
+            check(PmCheck.STATUS in types(sample.replaceFirst("\"available\":1,","")))
+            check(PmCheck.CATEGORY in types(sample.replaceFirst("\"categoryId\":2","\"categoryId\":9")))
+            check(PmCheck.LATER in types(sample.replaceFirst("1704067200000","1893456000000")))
+            val inactive=types(sample.replaceFirst("\"available\":1","\"available\":0"))
+            check(PmCheck.STATUS !in inactive && PmCheck.ARCHIVE !in inactive)
+            val currency=sample.replace("\"balance\":\"0.0\"","\"balance\":\"10.0\"")
+            check(PmCheck.BASIS in types(currency))
+            check(financeChecks(listOf(SourceRow("pm-sample",1,"",REVIEW,"broken","transactions"))).single().check==PmCheck.UNKNOWN)
+            check(db.journal().wallets().isEmpty())
+        } finally {db.close()}
+    }
+
     @Test fun pmDayCutoffKeepsBothSidesOfMidnightAndOpposingMovements()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {
