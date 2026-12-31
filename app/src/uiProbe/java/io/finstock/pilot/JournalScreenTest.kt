@@ -2037,10 +2037,21 @@ class JournalScreenTest {
             dao.addWallet(Wallet("source","Счёт А","RUB",100000,jan.start))
             dao.saveContract(jan)
             dao.commit(Draft(kind=2,wallet="source",target="card",amount="325",fee="2",day="2024-02-06"))
+            check(dao.cardTransfers(jan).single().entry.fee==200L)
             dao.ledger()
         }
         fun find(label:String) {
-            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            try {
+                ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            } catch(e:ComposeTimeoutException) {
+                val visible=listOf("Переводы из журнала","Загрузка переводов…","Выписка изменилась",
+                    "Не удалось проверить переводы","Подходящих переводов нет","Комиссия отдельно",
+                    "Выбрать перевод","Привязать перевод","Снять привязку","Проверьте условия и даты",
+                    "Зачислено по выписке","Снять без отмены перевода","Поиск по дате").filter {
+                    ui.onAllNodesWithText(it,substring=true).fetchSemanticsNodes().isNotEmpty()
+                }
+                throw AssertionError("Missing synthetic label: $label. Visible controls: $visible",e)
+            }
         }
         fun tap(label:String) {
             find(label)
@@ -2049,6 +2060,7 @@ class JournalScreenTest {
         click("Настройки")
         tap("Банковские продукты")
         tap("Переводы из журнала")
+        find("Выбрать перевод")
         find("Комиссия отдельно · 2,00 RUB")
         tap("Выбрать перевод")
         find("Зачислено по выписке · 0,00 → 325,00 RUB")

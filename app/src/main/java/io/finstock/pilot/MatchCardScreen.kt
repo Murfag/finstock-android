@@ -3,14 +3,20 @@ package io.finstock.pilot
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private data class TransferList(val items:List<CardTransfer>?)
 
 @Composable
 internal fun MatchCardScreen(book:Ledger,dao:Journal,account:Wallet,c:Contract,busy:Boolean,
                             submit:(CardTransfer,String)->Unit) {
-    val loaded by rememberLoad<Result<List<CardTransfer>>>(book,c) {
-        try {Result.success(dao.cardTransfers(c))}
-        catch(e:CancellationException) {throw e}
-        catch(_:Exception) {Result.failure(IllegalStateException())}
+    val loaded by rememberLoad<TransferList>(book,c) {
+        withContext(Dispatchers.IO) {
+            try {TransferList(dao.cardTransfers(c))}
+            catch(e:CancellationException) {throw e}
+            catch(_:Exception) {TransferList(null)}
+        }
     }
     val names=remember(book.wallets) {book.wallets.associateBy {it.id}}
     val currency=account.currency
@@ -21,10 +27,11 @@ internal fun MatchCardScreen(book:Ledger,dao:Journal,account:Wallet,c:Contract,b
     Text("Счёт списания · "+names.getValue(c.other).name+" · с "+dateLabel(c.start))
     val result=loaded
     if(result==null) {
+        Text("Загрузка переводов…")
         LinearProgressIndicator()
         return
     }
-    val options=result.getOrNull()
+    val options=result.items
     if(options==null) {
         Text("Не удалось проверить переводы. Откройте выписку заново.",color=MaterialTheme.colorScheme.error)
         return
@@ -45,7 +52,7 @@ internal fun MatchCardScreen(book:Ledger,dao:Journal,account:Wallet,c:Contract,b
     }
     Field(query,"Поиск по дате, сумме, названию или заметке") {query=it}
     if(rows.isEmpty()) Text("Совпадений нет")
-    key(query) {
+    else key(query) {
         ReportPage(rows) {item->
             val row=item.entry
             val from=names.getValue(row.wallet)
