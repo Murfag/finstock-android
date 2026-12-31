@@ -3,11 +3,16 @@ package io.finstock.pilot
 // Retained only while the user selects a file and unlocks the same activity.
 // An empty site means all warehouses. Never broaden an unknown selection.
 internal data class StockExport(
-    val first:String,val last:String,val method:String,val site:String,val siteName:String,
-    val order:String,val returnClient:String=""
-) {
+    override val first:String,override val last:String,override val method:String,val site:String,val siteName:String,
+    override val order:String,override val returnClient:String=""
+):ReportExport {
+    override val section="Склад"
+    override val filePrefix="Stock"
+    override val sorting get()="Сортировка остатков · "+order
+    override val contents="В файле будут остатки, поступления, выбытия, стоимость и количество. Для изменения отбора вернитесь в отчёт."
+    override fun snapshot(a:Analytics)=stockStatement(a,this)
     init {require(site.isEmpty()==siteName.isEmpty())}
-    val scope get()=if(site.isEmpty()) "Все склады" else "Место хранения · "+siteName
+    override val scope get()=if(site.isEmpty()) "Все склады" else "Место хранения · "+siteName
     val heading get()=first+" — "+last+" · "+method+" · "+scope+" · "+order
 }
 

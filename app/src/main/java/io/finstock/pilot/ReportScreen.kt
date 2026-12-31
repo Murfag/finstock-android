@@ -60,7 +60,7 @@ private fun Bars(rows:List<GroupTotal>,metric:ProfitMetric,select:(List<Figure>)
 }
 
 @Composable
-internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((StockExport)->Unit)?=null,close:()->Unit) {
+internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((ReportExport)->Unit)?=null,close:()->Unit) {
     val scope=journalScope()
     val focus=LocalFocusManager.current
     var model by remember {mutableStateOf<Analytics?>(null)}
@@ -70,8 +70,8 @@ internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((Stoc
     var client by remember {mutableStateOf(resume?.returnClient.orEmpty())}
     var compareBy by remember {mutableStateOf("Деятельность")}
     var clientsBy by remember {mutableStateOf("Клиент")}
-    var group by remember {mutableStateOf("Категория")}
-    var mode by remember {mutableStateOf(if(resume==null) "Бизнес" else "Склад")}
+    var group by remember {mutableStateOf((resume as? CashExport)?.group ?: "Категория")}
+    var mode by remember {mutableStateOf(resume?.section ?: "Бизнес")}
     var details by remember {mutableStateOf<List<Figure>?>(null)}
     var statement by remember {mutableStateOf<StatementReview?>(null)}
     var creditEntry by remember {mutableStateOf<Posted?>(null)}
@@ -108,13 +108,13 @@ internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((Stoc
     val taxRows=remember(model,mode,applied) {ReportLoad<List<TaxClosing>>()}
     val cardRows=remember(model,mode,applied) {ReportLoad<List<StatementReview>>()}
     val accountRows=remember(model,mode,applied) {ReportLoad<List<WalletPeriod>>()}
-    var cashFilter by remember {mutableStateOf(CashSelection())}
+    var cashFilter by remember {mutableStateOf((resume as? CashExport)?.filter ?: CashSelection())}
     val cashRows=remember(model,mode,applied,cashFilter,group) {ReportLoad<CashView>()}
     val clientRows=remember(model,mode,applied) {ReportLoad<List<ClientFigures>>()}
     val customerRows=remember(model,mode,applied) {ReportLoad<CustomerClosing>()}
     val carrierRows=remember(model,mode,applied) {ReportLoad<CarrierClosing>()}
     val supplierRows=remember(model,mode,applied) {ReportLoad<SupplierClosing>()}
-    var site by remember {mutableStateOf(resume?.site.orEmpty())}
+    var site by remember {mutableStateOf((resume as? StockExport)?.site.orEmpty())}
     val stockRows=remember(model,mode,applied,site) {ReportLoad<StockSummary>()}
     val materialRows=remember(model,mode,applied) {ReportLoad<MaterialPeriod>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
@@ -301,7 +301,7 @@ internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((Stoc
                     if(accounts==null) {LinearProgressIndicator();return@Sheet}
                     val wallets=remember(accounts) {accounts.moneyAccounts()}
                     Choice("Группировка",group,listOf("Категория","Кошелёк","Месяц","День","Метка"),{it}) {group=it}
-                    val order=chartOrder()
+                    val order=chartOrder((resume as? CashExport)?.order ?: "Как в отчёте")
                     val filter=cashFilter
                     val grouping=group
                     val current by key(range,grouping,filter) {
@@ -329,6 +329,10 @@ internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((Stoc
                         Text("Нет доступных денежных счетов на эту дату.")
                         return@Sheet
                     }
+                    if(exportReport!=null) OutlinedButton({
+                        exportReport(CashExport(range.start,range.endInclusive,method,filter,
+                            if(filter.account.isEmpty()) "" else names.getValue(filter.account),grouping,order,client))
+                    },enabled=!busy) {Text("Деньги в Excel и PDF")}
                     Text("Остатки на "+last,style=MaterialTheme.typography.titleMedium)
                     Text("Остатки включают начальные суммы и долги по картам. Нажмите на итог в валюте или конечный остаток для полной расшифровки в рублях.")
                     if(filter.limited) Text("Назначение и метка отбирают движения и графики. Остатки показаны по всем операциям выбранных счетов.")
@@ -355,7 +359,7 @@ internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((Stoc
                     if(group=="Метка") Text("Одна операция может входить в несколько меток. Общий итог учитывает её один раз.")
                     if(view.sections.isEmpty()) Text("По этому отбору движений нет.")
                     else key(range,group,filter) {
-                        val sections=listOf("Расходы","Поступления","Свои переводы · отправлено","Свои переводы · получено")
+                        val sections=cashSections
                         for((kind,section) in sections.withIndex()) key(kind) {
                             Text(section,style=MaterialTheme.typography.titleMedium)
                             val sectionRows=view.sections[kind].orEmpty()
@@ -372,12 +376,12 @@ internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((Stoc
                                 a.stockTurnover(range.start,range.endInclusive,method),selected)
                         }
                     }
-                    val order=chartOrder(resume?.order ?: "Как в отчёте")
+                    val order=chartOrder((resume as? StockExport)?.order ?: "Как в отчёте")
                     val flow=movement
                     if(flow==null) LinearProgressIndicator() else {
                         metric("Стоимость на "+last,flow.balances)
-                        if(exportStock!=null) OutlinedButton({
-                            exportStock(StockExport(range.start,range.endInclusive,method,selected,
+                        if(exportReport!=null) OutlinedButton({
+                            exportReport(StockExport(range.start,range.endInclusive,method,selected,
                                 if(selected.isEmpty()) "" else a.places.getValue(selected).name,order,client))
                         },enabled=!busy) {Text("Склад в Excel и PDF")}
                         if(selected.isNotEmpty() && method!=methods.first()) {

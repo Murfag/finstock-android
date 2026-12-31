@@ -13,7 +13,7 @@ import kotlinx.coroutines.*
 import java.time.LocalDate
 
 @Composable
-internal fun TransferScreen(app:PilotApplication,visible:Boolean,warehouse:StockExport?=null,close:()->Unit) {
+internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:ReportExport?=null,close:()->Unit) {
     val context=LocalContext.current
     val resolver=context.contentResolver
     val scope=journalScope()
@@ -91,14 +91,14 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,warehouse:Stock
         chosen(uri)
     }
     suspend fun reportSnapshot():Snapshot {
-        val request=warehouse
+        val request=reportRequest
         val start=from
         val end=to
         val valuation=method
         val selected=client
         return withContext(Dispatchers.Default) {
             val model=db.analytics()
-            if(request!=null) stockStatement(model,request)
+            if(request!=null) request.snapshot(model)
             else statementRows(model,parseDate(start),parseDate(end),valuation,selected)
         }
     }
@@ -239,20 +239,20 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,warehouse:Stock
             return@Sheet
         }
         TextButton({leave()},enabled=!busy) {Text(if(pending) "Отменить загрузку" else "Назад")}
-        Text(if(warehouse==null) "Обмен файлами" else "Отчёт по складу",style=MaterialTheme.typography.headlineSmall)
+        Text(if(reportRequest==null) "Обмен файлами" else if(reportRequest is CashExport) "Отчёт о деньгах" else "Отчёт по складу",style=MaterialTheme.typography.headlineSmall)
         if(status.isNotBlank()) Text(status)
         if(busy) {LinearProgressIndicator();return@Sheet}
-        if(warehouse!=null) {
-            Text(warehouse.scope,style=MaterialTheme.typography.titleMedium)
-            Text(dateLabel(warehouse.first)+" — "+dateLabel(warehouse.last))
-            Text("Оценка · "+warehouse.method)
-            Text("Сортировка остатков · "+warehouse.order)
-            Text("В файле будут остатки, поступления, выбытия, стоимость и количество. Для изменения отбора вернитесь в отчёт.")
+        if(reportRequest!=null) {
+            Text(reportRequest.scope,style=MaterialTheme.typography.titleMedium)
+            Text(dateLabel(reportRequest.first)+" — "+dateLabel(reportRequest.last))
+            Text("Оценка · "+reportRequest.method)
+            Text(reportRequest.sorting)
+            Text(reportRequest.contents)
             ToggleLabel("Файлы Excel и PDF будут доступны без пароля",consent) {consent=it}
-            Button({operation="report";excel.launch("Stock-"+warehouse.last+".xlsx")},enabled=consent) {Text("Отчёт Excel")}
-            Button({operation="pdf";pdf.launch("Stock-"+warehouse.last+".pdf")},enabled=consent) {Text("Отчёт PDF")}
+            Button({operation="report";excel.launch(reportRequest.filePrefix+"-"+reportRequest.last+".xlsx")},enabled=consent) {Text("Отчёт Excel")}
+            Button({operation="pdf";pdf.launch(reportRequest.filePrefix+"-"+reportRequest.last+".pdf")},enabled=consent) {Text("Отчёт PDF")}
             HorizontalDivider()
-            Text("Для сверки используйте те же склад, даты, метод и сортировку. Просмотр файла не меняет журнал.")
+            Text("Для сверки используйте те же даты, фильтры, метод, группировку и сортировку. Просмотр файла не меняет журнал.")
             OutlinedButton({reportInput.launch(arrayOf("*/*"))}) {Text("Сверить отчёт Excel с журналом")}
             return@Sheet
         }

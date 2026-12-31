@@ -1884,4 +1884,50 @@ class JournalScreenTest {
         show("Отчёт по складу")
         ui.onNodeWithText("Отчёт Excel").assertIsNotEnabled()
     }
+
+    @Test fun cashExportReturnsToSelectedTagAccountGroupingAndOrder() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val j=db.journal()
+            j.commit(Draft(kind=0,wallet="card",amount="200",label="Продукты",tags="Дом"))
+            j.commit(Draft(kind=0,wallet="card",amount="350",label="Доставка",business=true,tags="Заказ, Юг"))
+        }
+        fun show(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            show(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Деньги")
+        tap("Счёт отчёта · Все счета")
+        tap("Карта · RUB")
+        tap("Назначение · Все операции")
+        tap("ИП")
+        tap("Метка операции · Все метки")
+        tap("«Юг»")
+        tap("Группировка · Категория")
+        tap("День")
+        tap("Сортировка · Как в отчёте")
+        tap("По названию")
+        show("Всего · Расходы · 350,00 ₽")
+        tap("Деньги в Excel и PDF")
+        show("Отчёт о деньгах")
+        show("Карта · RUB · ИП · «Юг» · Группировка · День")
+        show("Сортировка групп · По названию")
+        ui.onNodeWithText("Отчёт Excel").assertIsNotEnabled()
+        ui.onNodeWithText("Отчёт PDF").assertIsNotEnabled()
+        ui.onNodeWithText("Сверить отчёт Excel с журналом").assertIsEnabled()
+        tap("Назад")
+        show("Метка операции · «Юг»")
+        show("Назначение · ИП")
+        show("Счёт отчёта · Карта · RUB")
+        show("Группировка · День")
+        show("Сортировка · По названию")
+        show("На конец · 9450,00 RUB")
+        show("Всего · Расходы · 350,00 ₽")
+    }
 }

@@ -194,7 +194,7 @@ object Exchange {
                 isNumber -> if(text.toBigDecimal().compareTo(actual.toBigDecimal())==0) continue else "другое число"
                 text==actual -> continue
                 row==0 -> "другой заголовок"
-                table.name=="Итоги" && row==1 -> "сверьте период, оценку, клиента или склад и сортировку"
+                table.name=="Итоги" && row==1 -> "сверьте период, оценку, фильтры, группировку и сортировку"
                 else -> "другое значение"
             }
             throw ImportIssue(table.name+" · "+column(j)+(row+1)+" · "+reason+". Журнал не изменён.")

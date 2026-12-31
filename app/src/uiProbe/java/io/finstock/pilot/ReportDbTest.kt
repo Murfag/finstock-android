@@ -907,4 +907,53 @@ class ReportDbTest {
             check(db.exportAll()==original)
         }
     }
+
+    @Test fun cashStatementShowsBothCurrenciesWithoutDoublingTaggedFees()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            val day="2026-03-14"
+            j.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            j.commit(Draft(kind=0,wallet="card",day=day,amount="20",label="Обед"))
+            j.commit(Draft(kind=2,wallet="card",target="cash",day=day,amount="8300",received="100",
+                fee="15",business=true,tags="Заказ, Юг"))
+            val original=db.exportAll()
+            val filter=CashSelection(purpose=CashPurpose.BUSINESS,tag=MovementTag("Юг"))
+            val request=CashExport(day,day,methods.first(),filter,"","Метка","По названию","hidden-client")
+            val book=j.ledger()
+            val both=cashStatement(book,request)
+            check(both.table("Итоги").rows.drop(1).map {it[2]}==listOf("15.00","0.00","8300.00","8300.00"))
+            check(both.table("По группам").rows.take(2).map {it[1]}==listOf("Расходы · Заказ","Расходы · Юг"))
+            check(both.table("Движения по счетам").rows.size==3)
+            check("Обед" !in both.toString() && "hidden-client" !in both.toString())
+            val card=request.copy(filter=filter.copy(account="card"),accountName="Карта · RUB")
+            val report=cashStatement(book,card)
+            check(report.table("Остатки по счетам").rows.map {it[2]}==listOf("10000.00","1665.00"))
+            check(report.table("Движения по счетам").rows.map {it[2]}==listOf("-8300.00","-15.00"))
+            check(report.table("Итоги").rows.last()[2]=="0.00")
+            val bytes=Exchange.write(report,true)
+            check(Exchange.checkReport(bytes,report).contains(card.heading))
+            check(runCatching {Exchange.checkReport(bytes,both)}.exceptionOrNull() is ImportIssue)
+            check(runCatching {Exchange.read(bytes)}.exceptionOrNull() is ImportIssue)
+            check(runCatching {cashStatement(book,card.copy(accountName="Другой счёт"))}.exceptionOrNull() is ImportIssue)
+            val none=cashStatement(book,card.copy(filter=card.filter.copy(tag=MovementTag("Неизвестно"))))
+            check(none.sheets.map {it.name}==listOf("Итоги","Остатки по счетам"))
+            check(none.table("Остатки по счетам")==report.table("Остатки по счетам"))
+            check(db.exportAll()==original)
+        }
+    }
+
+    @Test fun cashStatementKeepsMissingBasisDistinctFromZero() {
+        val day="2026-03-14"
+        val account=Wallet("old","Архив","EUR",10000L,day,business=true,archived=true)
+        val expense=Posted(Revision("a","d",1,day,0,"Кофе",false,false,"Тест",1L,tags="Без меток"),
+            "old",-1000L,null,null)
+        val book=Ledger(listOf(account),listOf(expense),null)
+        val request=CashExport(day,day,methods.first(),CashSelection(tag=MovementTag("Без меток")),"","День","По сумме")
+        val report=cashStatement(book,request)
+        check(report.table("Итоги").rows[1][2]=="Нет полной оценки")
+        check(report.table("Итоги").rows[2][2]=="0.00")
+        check(report.table("Остатки по счетам").rows.last()[1]!!.contains("90,00 EUR"))
+        val without=cashStatement(book,request.copy(filter=CashSelection(tag=MovementTag(""))))
+        check(without.table("Итоги").rows[1][2]=="0.00")
+    }
 }

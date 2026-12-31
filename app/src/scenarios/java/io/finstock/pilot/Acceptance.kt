@@ -127,6 +127,12 @@ suspend fun acceptance(context:Context,device:Boolean,prepaid:Boolean=false) {
             check(stockOnly.table("Итоги").rows[1][2]=="2000.00")
             check(stockOnly.table("Сводка по единицам").rows.any {it[2]=="10" && it[3]=="кг"})
             Exchange.checkReport(Exchange.write(stockOnly,true),stockOnly)
+            val cashOnly=cashStatement(j.ledger(),CashExport(first,last,methods.first(),
+                CashSelection("business"),"ИП · RUB","День","По сумме"))
+            check(cashOnly.table("Остатки по счетам").rows.last()[2]=="49500.00")
+            Exchange.checkReport(Exchange.write(cashOnly,true),cashOnly)
+            verifyPrintedReport(context,cashOnly,lossText=listOf("Остаткипосчетам","Движенияпосчетам",
+                "Погруппам","49500.00","Группировка·День"))
             verifyPrintedReport(context,stockOnly,lossText=listOf("Местохранения·Склад","Сводкапоединицам",
                 "Количествопопозициям","2000.00","Поступлениязапасов","Выбытиязапасов"))
             verifyPrintedReport(context,report)

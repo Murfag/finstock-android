@@ -72,8 +72,8 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     var backup by remember { mutableStateOf(false) }
                     var exchange by rememberSaveable { mutableStateOf(false) }
-                    var warehouse by remember { mutableStateOf<StockExport?>(null) }
-                    if(exchange) TransferScreen(app,unlocked,warehouse) {exchange=false}
+                    var reportRequest by remember { mutableStateOf<ReportExport?>(null) }
+                    if(exchange) TransferScreen(app,unlocked,reportRequest) {exchange=false}
                     if (backup) BackupScreen(app.db.journal(), unlocked) { backup=false }
                     if (!unlocked) key(session) {
                         val generation = session
@@ -85,8 +85,8 @@ class MainActivity : ComponentActivity() {
                         var change by remember { mutableStateOf(false) }
                         if (change) Gate(app.access,true,{change=false},{change=false})
                         else Home(app, initialDeal, lifecycleScope, { change=true }, { backup=true }, { unlocked=false },
-                            {exchange=true},warehouse) {request->
-                            warehouse=request
+                            {exchange=true},reportRequest) {request->
+                            reportRequest=request
                             if(request!=null) exchange=true
                         }
                     }
@@ -180,7 +180,7 @@ fun WalletForm(first: Boolean, dao: Journal, close: () -> Unit) {
 
 @Composable
 private fun Home(app: PilotApplication, initialDeal:String, owner: CoroutineScope, changePin: () -> Unit, backup: () -> Unit, lock: () -> Unit, exchange: () -> Unit,
-                 resume:StockExport?, exportStock:(StockExport?)->Unit) {
+                 resume:ReportExport?, exportReport:(ReportExport?)->Unit) {
     val dao = app.db.journal()
     var state by remember { mutableStateOf<Ledger?>(null) }
     var error by remember { mutableStateOf("") }
@@ -189,8 +189,8 @@ private fun Home(app: PilotApplication, initialDeal:String, owner: CoroutineScop
     var restored by remember {mutableStateOf(resume)}
     var module by remember { mutableStateOf(if(restored!=null) "Отчёты" else if(initialDeal.isEmpty()) "" else "Продажи") }
     // Use the return route once. A later visit to general file exchange must
-    // never inherit the warehouse or write mode from this session.
-    LaunchedEffect(Unit) {if(resume!=null) exportStock(null)}
+    // never inherit the filters or write mode from this session.
+    LaunchedEffect(Unit) {if(resume!=null) exportReport(null)}
     var retry by remember { mutableIntStateOf(0) }
     // Keep Room's Flow collection outside Compose's frame clock. Its lifetime is
     // limited to an unlocked home screen, including after an Activity restart.
@@ -214,7 +214,7 @@ private fun Home(app: PilotApplication, initialDeal:String, owner: CoroutineScop
             Button({ error=""; retry++ }) { Text("Повторить") }
         }
         ledger==null -> Sheet { Text("Загружаем журнал…") }
-        module=="Отчёты" -> ReportScreen(app.db,restored,exportStock) { restored=null;module="" }
+        module=="Отчёты" -> ReportScreen(app.db,restored,exportReport) { restored=null;module="" }
         module=="Налоги" -> TaxScreen(app.db) { module="" }
         module=="Продажи" -> SalesScreen(app.db,targetDeal) { targetDeal="";module="" }
         module=="Закупки" -> TradeScreen(app.db) { module="" }
