@@ -8,13 +8,13 @@ api=${1:-34}
 # Exit 75 is reserved by device-ui.py for an ANR of the pre-install
 # launcher on an empty profile. Run in a child so EXIT tears down that VM
 # before provisioning another. All application failures are terminal.
-if [[ "$api" == 34 && -z "${2:-}" ]]; then
+if [[ -z "${2:-}" ]]; then
     result=0
     marker=$(mktemp -d "$RUNNER_TEMP/launcher-XXXXXXXX")/anr
-    FINSTOCK_COLD_LAUNCHER_MARKER="$marker" bash "$0" 34 initial || result=$?
+    FINSTOCK_COLD_LAUNCHER_MARKER="$marker" bash "$0" "$api" initial || result=$?
     if [[ "$result" != 75 || ! -f "$marker" ]]; then exit "$result"; fi
     echo "::warning::Launcher ANR before APK installation. Replacing the disposable AVD once."
-    exec bash "$0" 34 replacement
+    exec bash "$0" "$api" replacement
 fi
 export ANDROID_USER_HOME="$RUNNER_TEMP/finstock-android-$api-${2:-initial}"
 export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"

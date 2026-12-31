@@ -455,6 +455,8 @@ def main():
     if sdk == 36:
         if package in adb("shell", "pm", "list", "packages", package):
             raise RuntimeError("Not a clean target")
+        # Neither the APK nor any handoff file has reached this AVD yet.
+        ui.check_empty_launcher()
         adb("install", "-t", "app/build/outputs/apk/debug/app-debug.apk")
         fresh_finance_check()
         adb("shell", "run-as", package, "mkdir", "-p", "files")

@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import tempfile
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("device_ui", Path(__file__).with_name("device-ui.py"))
@@ -124,3 +125,26 @@ class LaunchTest(unittest.TestCase):
             with self.assertRaises(RuntimeError) as error:
                 ui.reject_dialog(focus, phase)
             self.assertNotIsInstance(error.exception, ui.ColdLauncherAnr)
+
+    def test_new_avd_signal_requires_preinstall_launcher_and_a_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "anr"
+            environment = {"RUNNER_ENVIRONMENT": "github-hosted",
+                           "FINSTOCK_COLD_LAUNCHER_MARKER": str(marker)}
+            with patch.dict(ui.os.environ, environment, clear=True):
+                with patch.object(ui, "wait_for_home", side_effect=RuntimeError("dialog")):
+                    with self.assertRaisesRegex(RuntimeError, "dialog"):
+                        ui.check_empty_launcher()
+                self.assertFalse(marker.exists())
+                with patch.object(ui, "wait_for_home", side_effect=ui.ColdLauncherAnr("launcher")) as wait:
+                    with self.assertRaises(SystemExit) as error:
+                        ui.check_empty_launcher()
+                    wait.assert_called_once_with("before installation")
+                self.assertEqual(error.exception.code, 75)
+                self.assertEqual(marker.read_text(encoding="ascii"), "before-install")
+            marker.unlink()
+            with patch.dict(ui.os.environ, {"RUNNER_ENVIRONMENT": "github-hosted"}, clear=True), \
+                    patch.object(ui, "wait_for_home", side_effect=ui.ColdLauncherAnr("launcher")):
+                with self.assertRaises(ui.ColdLauncherAnr):
+                    ui.check_empty_launcher()
+            self.assertFalse(marker.exists())

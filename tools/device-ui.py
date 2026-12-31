@@ -132,6 +132,23 @@ def wait_for_home(phase="before baseline launch"):
     raise RuntimeError("Cold emulator never settled on its home screen")
 
 
+def check_empty_launcher():
+    """Run after verifying package absence, before any install or test inputs."""
+    if os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
+        try:
+            wait_for_home("before installation")
+        except ColdLauncherAnr as error:
+            # Reserved for the outer CI supervisor. No installation or UI test
+            # has started yet. Never use this code after adb install.
+            print(error, flush=True)
+            marker = os.environ.get("FINSTOCK_COLD_LAUNCHER_MARKER")
+            if not marker:
+                raise
+            with open(marker, "x", encoding="ascii") as out:
+                out.write("before-install")
+            raise SystemExit(75) from None
+
+
 def check_launch_events():
     # Failure diagnostics for the disposable emulator. Do not dump logcat or
     # task contents, which may contain personal data on other devices.
@@ -291,19 +308,7 @@ def main():
         raise RuntimeError("Only a disposable hosted runner can exercise package replacement")
     apk = os.path.join(trial or os.environ["RUNNER_TEMP"], "finstock-room12.apk") if upgrade else latest
     flags = [] if trial else ["-t"]
-    if os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
-        try:
-            wait_for_home("before installation")
-        except ColdLauncherAnr as error:
-            # Reserved for the outer CI supervisor. No installation or UI test
-            # has started yet. Never use this code after adb install.
-            print(error, flush=True)
-            marker = os.environ.get("FINSTOCK_COLD_LAUNCHER_MARKER")
-            if not marker:
-                raise
-            with open(marker, "x", encoding="ascii") as out:
-                out.write("before-install")
-            raise SystemExit(75) from None
+    check_empty_launcher()
     adb("install", "--no-streaming", *flags, apk, timeout=90)
     try:
         if os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
