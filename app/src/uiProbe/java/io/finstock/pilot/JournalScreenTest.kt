@@ -451,8 +451,21 @@ class JournalScreenTest {
         ui.onNodeWithText("Расшифровка · 0,00 ₽").assertExists()
         tap("Назад")
         ui.onNodeWithText("Сортировка · По сумме").assertExists()
+        tap("Поступления · 1800,00 ₽")
+        val receipt=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.analytics().stockTurnover(day,day,"FIFO").incoming.single()
+        }
+        tap(dateLabel(day)+" · "+receipt.title+" · 1800,00 ₽")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("Движение "+receipt.stockMove).fetchSemanticsNodes().size==1}
+        ui.onNodeWithText("Количество · 0 → 10 кг").assertExists()
+        tap("Назад")
+        tap("Назад")
         val item="Полотно · Ангар · 1800,00 ₽"
         tap(item)
+        tap("Как получилась стоимость FIFO")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("Состав остатка по FIFO").fetchSemanticsNodes().size==1}
+        ui.onNodeWithText(dateLabel(day)+" · 10 кг · 1800,00 ₽").assertExists()
+        tap("Скрыть расчёт FIFO")
         tap("Движения · 1")
         ui.onNodeWithText("0 → 10 кг",substring=true).assertExists()
         tap("Назад")

@@ -108,6 +108,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     val customerRows=remember(model,mode,applied) {ReportLoad<CustomerClosing>()}
     val carrierRows=remember(model,mode,applied) {ReportLoad<CarrierClosing>()}
     val supplierRows=remember(model,mode,applied) {ReportLoad<SupplierClosing>()}
+    val stockRows=remember(model,mode,applied) {ReportLoad<StockTurnover>()}
     val materialRows=remember(model,mode,applied) {ReportLoad<MaterialPeriod>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
     val rows=details
@@ -128,7 +129,8 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     Text(current.title,style=MaterialTheme.typography.titleLarge)
                     Text(dateLabel(current.day)+" · "+if(current.valuation==null) rubles(current.value) else "Изменение · "+rubles(current.value))
                     current.valuation?.let {Text(it.label(applied[2]))}
-                    if(current.materialMove.isNotEmpty()) MaterialMovementDetails(a,current,applied[2],parseDate(applied[1]))
+                    if(current.stockMove.isNotEmpty()) StockProofDetails(a,current,applied[2])
+                    else if(current.materialMove.isNotEmpty()) MaterialMovementDetails(a,current,applied[2],parseDate(applied[1]))
                     else if(current.settlement.isNotBlank()) LoanDetails(a,current)
                     else if(current.lot!=null) LotDetails(a,current,applied[2])
                     else if(current.purchaseRole.isNotBlank()) PurchaseDetails(a,current)
@@ -282,6 +284,17 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 }
                 "Склад"-> {
                     metric("Стоимость на "+last,r.inventory)
+                    val movement by stockRows.read(range,method) {
+                        withContext(Dispatchers.Default) {a.stockTurnover(range.start,range.endInclusive,method)}
+                    }
+                    movement?.let {flow->
+                        if(flow.incoming.isNotEmpty() || flow.outgoing.isNotEmpty()) {
+                            Text("Движения за период",style=MaterialTheme.typography.titleMedium)
+                            Text("Поступления включают введённые начальные остатки. Выбытия уменьшают запас.")
+                            if(flow.incoming.isNotEmpty()) metric("Поступления",flow.incoming)
+                            if(flow.outgoing.isNotEmpty()) metric("Выбытия",flow.outgoing)
+                        }
+                    }
                     Text("Откройте позицию для просмотра партий и движений на конец периода.")
                     val order=chartOrder()
                     val stocks=remember(r) {r.inventory.map {it.title to listOf(it)}}

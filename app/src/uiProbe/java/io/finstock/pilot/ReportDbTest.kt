@@ -225,6 +225,23 @@ class ReportDbTest {
                 check(comparison.expectedChanges().single().document=="service" && comparison.expectedChanges().sumKnown()==0L)
                 val detail=a.dealDetail("goods",date,method)
                 check(detail.inventory==252000L-diff && detail.lines.single().value==detail.inventory)
+                val flow=a.stockTurnover(day,date,method)
+                check(flow.incoming.sumKnown()==432000L && flow.outgoing.sumKnown()==diff-252000L)
+                val movement=flow.outgoing.single()
+                check(movement.document=="ship" && movement.title.contains(second))
+                val trace=a.stockProof(movement,method)
+                check(trace.event?.item==second && trace.physical?.amount==252000L)
+                when(i) {
+                    0->check(trace.fifo.isEmpty() && trace.pooledQuantity==null)
+                    1->check(trace.pooledQuantity?.label()=="22" && trace.pooledAmount==432000L)
+                    2->{
+                        check(trace.fifo.map {it.source.item}==listOf(first,second))
+                        check(trace.fifo.map {it.quantity.label()}==listOf("10","2"))
+                        check(trace.fifo.map {it.amount}==listOf(180000L,42000L))
+                        val layer=a.stockProof(comparison.chosen.inventory.single(),method).fifo.single()
+                        check(layer.source.item==second && layer.quantity.label()=="10" && layer.amount==210000L)
+                    }
+                }
                 check(detail.lines.single().title.endsWith("12 кг"))
                 check(detail.result.earned==comparison.chosen.earned.single().value)
                 check(detail.payments.sumKnown()==354000L && detail.result.due==0L)
@@ -242,8 +259,13 @@ class ReportDbTest {
                 check("12 кг" in lines.first()[1]!! && "1 услуга" in lines.first()[1]!!)
                 check(report.table("Труд · Деятельность").rows.isNotEmpty())
                 check(report.table("Остатки").rows.single()[1]!!.contains("кг"))
+                val out=report.table("Выбытия запасов").rows.single()
+                check(out[0]==date && out[1]!!.endsWith(movement.stockMove) && out[3]=="ship")
+                check(out[2]==display(diff-252000L).replace(',','.'))
+                check(report.table("Поступления запасов").rows.map {it[3]}==listOf("first","second"))
                 val filtered=statementRows(a,day,date,method,"client")
                 check(filtered.table("Расчёт сделок").rows==breakdown)
+                check(filtered.sheets.none {it.name in setOf("Поступления запасов","Выбытия запасов")})
                 if(i==0) check(report.sheets.none {it.name.startsWith("Изменение ")})
                 else {
                     val deltaRow=report.table("Изменение сделок").rows.single()
@@ -261,6 +283,48 @@ class ReportDbTest {
                 }[2]==display(diff).replace(',','.'))
             }
             check(before==db.exportAll() && stock.snapshot(cat.catalog()).active().single().item.id==first)
+        }
+    }
+
+    @Test fun turnoverIncludesDepletedRollsButExcludesReversalsLaterReceiptsAndOtherSites()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            cat.createVariant(Variant("v","film",1,"Рукав","295","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Склад"))
+            dao.savePlace(Place("h","Дом"))
+            val day="2026-03-01"
+            val end="2026-03-31"
+            dao.receive("elsewhere","v","h",day,"",START_STOCK,listOf(Intake("3",400)))
+            val roll=dao.receive("opening","v","s",day,"",START_STOCK,listOf(Intake("3"))).single()
+            dao.issue("cancel","s",end,SHIP,mapOf(roll to "3"))
+            dao.reverseIssue("cancel",1)
+            dao.issue("cut","s",end,USE,mapOf(roll to "1"))
+            dao.issue("dispatch","s",end,SHIP,mapOf(roll to "2"),approveRemainder=true)
+            dao.receive("future","v","s","2026-04-01","",START_STOCK,listOf(Intake("5",900)))
+            val unknown=db.analytics()
+            for(method in methods) {
+                val earlier=unknown.stockTurnover(day,day,method)
+                check(earlier.incoming.size==2 && earlier.outgoing.isEmpty() && earlier.incoming.sumKnown()==null)
+                val sold=unknown.stockTurnover(end,end,method)
+                check(sold.incoming.isEmpty() && sold.outgoing.map {it.document}==listOf("cut","dispatch"))
+                check(sold.outgoing.all {it.value==null} && sold.outgoing.sumKnown()==null)
+                check(unknown.report(day,end,method).inventory.single().lot==("v" to "h"))
+                val last=unknown.stockProof(sold.outgoing.last(),method)
+                check(last.physical?.item==roll && last.physical?.amount==null)
+                if(method=="FIFO") check(last.fifo.single().amount==null && last.fifo.single().source.item==roll)
+            }
+            db.completeOpeningCost(roll,100L,"Уточнение")
+            val priced=db.analytics()
+            for(method in methods) {
+                val sold=priced.stockTurnover(end,end,method)
+                check(sold.outgoing.map {it.value}==listOf(-33L,-67L))
+                val trace=priced.stockProof(sold.outgoing.last(),method)
+                if(method=="FIFO") check(trace.fifo.single().amount==67L && trace.fifo.single().quantity.label()=="2")
+                if(method==methods[1]) check(trace.pooledQuantity?.label()=="2" && trace.pooledAmount==67L)
+                check(unknown.stockTurnover(end,end,method).outgoing.sumKnown()==null)
+            }
         }
     }
 
@@ -290,6 +354,9 @@ class ReportDbTest {
             println("SYNTHETIC_10000_NS first=${loaded-mark} change=${filtered-loaded} detail=${opened-filtered}")
             check(remaining.value==items.takeLast(n/2).sumOf {it.cost!!})
             check(rows.map {it.item}==items.take(n/2))
+            val sources=a.stockProof(remaining,"FIFO").fifo
+            check(sources.map {it.source.item}==items.takeLast(n/2).map {it.id})
+            check(sources.sumOf {it.amount!!}==remaining.value)
             check(rows.sumOf {it.remainingCost!!}==second.actual.inventory.single().value)
             check(a.lotRows(first).size==n && a.lotRows(first).all {it.events.size==1})
             check(a.report(start,start,"FIFO").inventory.single()==first)

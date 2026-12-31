@@ -116,7 +116,7 @@ suspend fun acceptance(context:Context,device:Boolean) {
                 val a=loss.analytics()
                 val gap=statementRows(a,"2026-03-01","2026-03-31",methods.first())
                 val settled=statementRows(a,"2026-04-01","2026-04-30",methods.first())
-                verifyPrintedReport(context,gap,lossText=listOf("Сырьёдозакрытияэтапа","50.00","Сверкасырьябезвыпуска"),
+                verifyPrintedReport(context,gap,lossText=listOf("Сырьёдозакрытияэтапа","50.00","Сверкасырьябезвыпуска","Поступлениязапасов","Выбытиязапасов","-50.00"),
                     lossName="materials-march")
                 verifyPrintedReport(context,settled,lossText=listOf("Этапыпроизводства","потеря","57.00","Влияниепотерьнаприбыль","-57.00"),
                     lossName="materials-april")

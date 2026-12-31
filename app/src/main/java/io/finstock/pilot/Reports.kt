@@ -6,7 +6,7 @@ import java.math.RoundingMode
 
 val methods=listOf("По экземпляру","Средняя","FIFO")
 
-private class CostLayer(var quantity:BigDecimal,var cost:Long?) {
+internal class CostLayer(var quantity:BigDecimal,var cost:Long?,val source:StockMove) {
     fun take(units:BigDecimal):Long? {
         require(units<=quantity && units.signum()>0)
         val amount=cost?.let {(it.toBigDecimal()*units).divide(quantity,0,RoundingMode.HALF_UP).longValueExact()}
@@ -16,6 +16,30 @@ private class CostLayer(var quantity:BigDecimal,var cost:Long?) {
     }
 }
 private fun plusKnown(a:Long?,b:Long?)=if(a==null || b==null) null else Math.addExact(a,b)
+
+// Reporting and drill-down take the same rounded amounts from the same queue.
+// Keep provenance only for the one movement a user is inspecting.
+internal fun ArrayDeque<CostLayer>.addReceipt(method:String,m:StockMove,delta:BigDecimal,price:Long?) {
+    if(method==methods[1] && isNotEmpty()) {
+        first().quantity+=delta
+        first().cost=plusKnown(first().cost,price)
+    } else addLast(CostLayer(delta,price,m))
+}
+
+internal fun ArrayDeque<CostLayer>.issueCost(qty:BigDecimal,details:MutableList<CostLayer>?=null):Long? {
+    var remaining=qty
+    var used:Long?=0L
+    while(remaining.signum()>0) {
+        val layer=first()
+        val units=minOf(layer.quantity,remaining)
+        val part=layer.take(units)
+        details?.add(CostLayer(units,part,layer.source))
+        used=plusKnown(used,part)
+        if(layer.quantity.signum()==0) removeFirst()
+        remaining-=units
+    }
+    return used
+}
 
 data class Evaluation(val movements:Map<String,Long?>,val stockValues:Map<Pair<String,String>,Long?>)
 fun SalesState.replay(method:String,end:String,usage:Map<String,List<Usage>>):Evaluation {
@@ -45,24 +69,10 @@ fun SalesState.replay(method:String,end:String,usage:Map<String,List<Usage>>):Ev
                     products.forEachIndexed {i,r->newCosts[r.item]=result[i]}
                 }
                 val price=if(row.id in newCosts) newCosts[row.id] else m.amount
-                if(method==methods[1] && queue.isNotEmpty()) {
-                    queue.first().quantity+=delta
-                    queue.first().cost=plusKnown(queue.first().cost,price)
-                } else queue.addLast(CostLayer(delta,price))
+                queue.addReceipt(method,m,delta,price)
                 price
             }
-            else->{
-                var remaining=-delta
-                var used:Long?=0L
-                while(remaining.signum()>0) {
-                    val layer=queue.first()
-                    val units=minOf(layer.quantity,remaining)
-                    used=plusKnown(used,layer.take(units))
-                    if(layer.quantity.signum()==0) queue.removeFirst()
-                    remaining-=units
-                }
-                used
-            }
+            else->queue.issueCost(-delta)
         }
         costs[m.id]=charge
         if(m.reason==USE) inputs.getOrPut(m.reference) {mutableListOf()}.add(m.copy(amount=charge))
@@ -86,7 +96,7 @@ enum class ReportOrigin { MONEY, SALE, CURRENT_SALE, TAX, LOSS }
 data class Figure(val day:String,val title:String,val value:Long?,val document:String="",val lot:Pair<String,String>?=null,
     val purchaseRole:String="",val settlement:String="",val origin:ReportOrigin=ReportOrigin.MONEY,
     val hours:BigDecimal?=null,val taxBill:String="",val valuation:ValuationPair?=null,val purchaseThrough:String="",
-    val materialMove:String="")
+    val materialMove:String="",val stockMove:String="")
 fun List<Figure>.sumKnown():Long?=fold<Figure,Long?>(0L) {a,r->plusKnown(a,r.value)}
 data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val common:List<Figure>,
     val taxes:List<Figure>,val privateIncome:List<Figure>,val revenue:List<Figure>,val hours:BigDecimal,
@@ -167,6 +177,11 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         }
     }
     val results by lazy {sales.data.deals.associate {it.id to sales.result(it)}}
+    internal val purchaseIndex by lazy {sales.trade.data.latest.associateBy {it.id}}
+    internal val receiptLines by lazy {
+        sales.trade.data.lines.asSequence().filter {purchaseIndex[it.bill]?.version==it.version}
+            .associateBy {it.bill+"/"+it.position}
+    }
     internal val stageReceipts by lazy {sales.stock.moves.filter {it.reason=="Выпуск"}.groupBy {it.reference}}
     internal val primaryInputs by lazy {
         sales.shop.plans.filter {it.role==INPUT}.groupBy {it.batch to it.stage}

@@ -49,6 +49,11 @@ fun LotDetails(a:Analytics,row:Figure,method:String) {
         withContext(Dispatchers.Default) {a.lotRows(row)}
     }
     Text("Выбранная оценка группы · "+method)
+    if(method=="FIFO") {
+        var expanded by remember(a,row) {mutableStateOf(false)}
+        TextButton({expanded=!expanded}) {Text(if(expanded) "Скрыть расчёт FIFO" else "Как получилась стоимость FIFO")}
+        if(expanded) StockProofDetails(a,row,method)
+    }
     Text("Ниже приведены физические остатки и их собственная себестоимость.")
     val list=items
     if(list==null) LinearProgressIndicator() else {

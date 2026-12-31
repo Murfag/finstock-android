@@ -76,15 +76,13 @@ internal data class IssueKey(val stage:String,val movement:String)
 internal data class PurchaseOrigin(val bill:String,val version:Int,val supplier:String,val position:Int,
                                    val total:Long,val shipping:Long?,val quantity:String)
 
-private fun Analytics.purchaseOrigin(first:StockMove,item:StockItem):PurchaseOrigin? {
+internal fun Analytics.purchaseOrigin(first:StockMove,item:StockItem):PurchaseOrigin? {
     if(first.reason!=RECEIPT) return null
     val t=sales.trade
-    val bill=t.data.latest.firstOrNull {it.id==first.reference && it.day==first.day && it.place==first.place}
+    val bill=purchaseIndex[first.reference]?.takeIf {it.day==first.day && it.place==first.place}
         ?: return null
     // The same variant can occur multiple times in one invoice.
-    val line=t.data.invoice(bill).lines.singleOrNull {
-        it.variant==item.variant && first.action==bill.id+"/"+it.position
-    } ?: return null
+    val line=receiptLines[first.action]?.takeIf {it.bill==bill.id && it.variant==item.variant} ?: return null
     val quantity=line.part().quantities.fold(java.math.BigDecimal.ZERO) {sum,q->sum+number(q)}
     return PurchaseOrigin(bill.id,bill.version,t.name(bill.supplier),line.position,line.total,line.shipping,quantity.label())
 }
@@ -158,13 +156,7 @@ private fun TraceBody(trail:IssueTrace,method:String) {
     Text("Источник · "+first.reason+" · "+dateLabel(first.day))
     if(trail.batch.isNotBlank()) Text("Партия поступления · "+trail.batch)
     Text("Поступило на экземпляр · "+first.after+" "+trail.unit+" · "+rubles(first.amount))
-    trail.purchased?.let {p->
-        Text("Поставщик · "+p.supplier)
-        Text("Закупка "+p.bill+" · версия "+p.version+" · строка "+(p.position+1))
-        Text("Вся строка · "+p.quantity+" "+trail.unit+" · товар "+rubles(p.total)+" · доставка "+rubles(p.shipping))
-        if(p.shipping==null) Text("Доставка ещё не распределена.")
-        else if(p.shipping>0L) Text("Стоимость экземпляра уже учитывает распределённую доставку.")
-    }
+    trail.purchased?.let {PurchaseSourceText(it,trail.unit)}
     Text("История экземпляра до выбранного списания включительно")
     Text("Для каждого движения указана стоимость по экземпляру.")
     ReportPage(trail.history) {event->
@@ -172,6 +164,15 @@ private fun TraceBody(trail:IssueTrace,method:String) {
             " · "+rubles(event.amount))
         Text("Основание · "+event.reference.ifBlank {event.action},style=MaterialTheme.typography.bodySmall)
     }
+}
+
+@Composable
+internal fun PurchaseSourceText(p:PurchaseOrigin,unit:String) {
+    Text("Поставщик · "+p.supplier)
+    Text("Закупка "+p.bill+" · версия "+p.version+" · строка "+(p.position+1))
+    Text("Вся строка · "+p.quantity+" "+unit+" · товар "+rubles(p.total)+" · доставка "+rubles(p.shipping))
+    if(p.shipping==null) Text("Доставка ещё не распределена.")
+    else if(p.shipping>0L) Text("Стоимость экземпляра уже учитывает распределённую доставку.")
 }
 
 @Composable

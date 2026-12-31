@@ -217,9 +217,24 @@ def verify_materials(paths):
                 require(not any("Причина из будущего" in str(c.value) for ws in book for row in ws for c in row),
                         "Future reason in March")
             require(("Сырьё до закрытия этапа" in book.sheetnames) == (index == 0), "Wrong open stock")
+            stock = []
+            if index == 0:
+                for name, day, cost, ref in (("Поступления запасов", "2026-03-29", 100, "in"),
+                                             ("Выбытия запасов", "2026-03-31", -50, "zero")):
+                    row, = material_rows(name)
+                    require(row[0].value == day and row[3].value == ref, "Stock source date or document")
+                    require(row[2].data_type == "n" and row[2].value == cost, "Signed stock movement")
+                    prefix, marker, key = row[1].value.rpartition(" · движение ")
+                    require(prefix and marker and key.strip(), "Missing stock source")
+                    if cost < 0:
+                        require(key in moves, "Production and warehouse disagree on the issue")
+                    stock.append(tuple(c.value for c in row))
+            else:
+                require(not {"Поступления запасов", "Выбытия запасов"}.intersection(book.sheetnames),
+                        "Confirmation must not post the stock movement again")
             # Compare all nonempty summary fields and all four detail fields verbatim.
             verified.append(tuple(tuple(c.value for c in row[:3]) for row in totals) +
-                            tuple(tuple(c.value for c in row) for row in details))
+                            tuple(tuple(c.value for c in row) for row in details) + tuple(stock))
         finally:
             book.close()
     require(len(moves) == 1 and all(moves), "Original movement reference lost")
@@ -249,7 +264,7 @@ def main(folder):
                 for col, (x, y) in enumerate(zip(left, right)):
                     require(x == y, f"Calc changed {materials[i].name} row {j} column {col}: {x!r} -> {y!r}")
         require(converted == carried, "Calc changed material table dimensions")
-        print("PASS Android XLSX and Calc materials: March 50 pending, April -57 profit, one issue")
+        print("PASS Android XLSX and Calc materials: March 50 pending, April -57 profit, one issue, stock +100 -50 once")
         require(verify_cards(result / cards.name) == statements, "Calc changed card statements")
         print("PASS Android XLSX and Calc cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
         require(verify_balances(result / cutoff.name) == verified, "Calc changed balances or document links")

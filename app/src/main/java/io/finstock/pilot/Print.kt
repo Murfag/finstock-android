@@ -120,6 +120,12 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             if(lengths.isNotEmpty() && lengths.size!=group.size) labels+="без длины "+(group.size-lengths.size)
             line.copy(title=labels.joinToString(" · "))
         })
+        val flow=a.stockTurnover(first,last,method)
+        fun inventoryRows(name:String,rows:List<Figure>) {
+            if(rows.isNotEmpty()) table(name,rows.map {it.copy(title=it.title+" · движение "+it.stockMove)})
+        }
+        inventoryRows("Поступления запасов",flow.incoming)
+        inventoryRows("Выбытия запасов",flow.outgoing)
         val cash=a.book.cashLines(first..last)
         val accounts=a.book.walletPeriods(first..last,cash)
         table("Движения",cash.filterNot {it.wallet.isLoanSettlement}.map {it.signed()})

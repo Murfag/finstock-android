@@ -295,6 +295,14 @@ class WorkshopDbTest {
                     check(trail.batch=="B" && trail.made==null && trail.move.item==item.id)
                     check(trail.purchased==PurchaseOrigin("bill",version,"Тестовый поставщик",1,total,300L,"1"))
                     check(trail.physical==total+300 && trail.selected==expected[i])
+                    val movement=a.stockTurnover("2026-03-31","2026-03-31",method).outgoing.single()
+                    val stock=a.stockProof(movement,method)
+                    check(stock.bill==trail.purchased && movement.value== -expected[i])
+                    if(method=="FIFO") {
+                        check(stock.fifo.single().bill==PurchaseOrigin("bill",version,"Тестовый поставщик",0,900L,100L,"1"))
+                        val left=a.report("2026-03-01","2026-03-31",method).inventory.single()
+                        check(a.stockProof(left,method).fifo.single().bill==trail.purchased)
+                    }
                     check(row.value==expected[i] && april.confirmed.single().value==expected[i])
                     check(april.impact.sumKnown()==-expected[i]-700L)
                     check(april.impact.sumKnown()==a.report("2026-04-01","2026-04-30",method).net)
