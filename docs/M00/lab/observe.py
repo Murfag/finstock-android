@@ -989,27 +989,34 @@ def archive_trial(nodes):
     nodes=action(nodes,'Pilot','wallet-details')
     nodes=action(nodes,'Изменить|Редактировать','wallet-edit')
     field=next((n for n in nodes if n['widget']=='EditText' and n['label']=='Pilot'),None)
-    if field:
-        shell('input','tap',*field['point'])
-        shell('input','keyevent',123)
-        type_slowly('Two')
-        keyboard()
-        nodes=snapshot('wallet-new-name')
-        name=next((p['label'] for p in nodes if p['widget']=='EditText' and p['label'] in ('PilotTwo','Two')), None)
-        if name:
-            action(nodes,'Сохранить|Готово','wallet-renamed')
-            nodes=action(restart(),'Кошельки','after-rename')
-            if not find(nodes,name):
-                raise RuntimeError('Missing renamed wallet')
-            expect_amount(nodes,r'9\s*874[.,]50 ₽','after rename')
-            nodes=action(nodes,name,'rename-details')
-            nodes=action(nodes,'Редактировать','edit-renamed')
-            if find(nodes,'Отметить как не активный'):
-                nodes=action(nodes,'Отметить как не активный','archive-wallet')
-                action(nodes,'Сохранить','commit-archive')
-        else:
-            raise RuntimeError('Rename input not verified')
-    action(restart(),'Кошельки','after-archive')
+    if not field:
+        raise RuntimeError('Expected the original wallet name before editing')
+    # A focused field can select the whole current name or put the
+    # cursor at the end. Write a complete, deterministic test name.
+    shell('input','tap',*field['point'])
+    shell('input','keyevent','KEYCODE_MOVE_END')
+    shell('input','keyevent',*['KEYCODE_DEL']*8)
+    type_slowly('PilotTwo')
+    keyboard()
+    nodes=snapshot('wallet-new-name')
+    name=next((p['label'] for p in nodes if p['widget']=='EditText' and p['label']=='PilotTwo'), None)
+    if name:
+        action(nodes,'Сохранить|Готово','wallet-renamed')
+        nodes=action(restart(),'Кошельки','after-rename')
+        if not find(nodes,name):
+            raise RuntimeError('Missing renamed wallet')
+        expect_amount(nodes,r'9\s*874[.,]50 ₽','after rename')
+        nodes=action(nodes,name,'rename-details')
+        nodes=action(nodes,'Редактировать','edit-renamed')
+        if find(nodes,'Отметить как не активный'):
+            nodes=action(nodes,'Отметить как не активный','archive-wallet')
+            action(nodes,'Сохранить','commit-archive')
+    else:
+        raise RuntimeError('Rename input not verified')
+    current=action(restart(),'Кошельки','after-archive')
+    if not find(current,'PilotTwo') or not find(current,'Spare'):
+        raise RuntimeError('Expected both synthetic wallet names before export')
+    print('RENAME verified PilotTwo and Spare before export', flush=True)
     action(restart(),'Денежные перемещения','after-archive-journal')
 
 
