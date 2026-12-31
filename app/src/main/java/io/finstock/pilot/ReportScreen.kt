@@ -322,6 +322,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 "Клиенты"-> {
                     Choice("Сгруппировать по",clientsBy,listOf("Клиент","Город","Канал"),{it}) {clientsBy=it}
                     Text("Отгрузки и услуги учитываются на дату исполнения без возмещения доставки. Оплаты включают авансы.")
+                    Text("Долги и авансы на "+last+" включают остатки до начала периода. Они не вычитаются друг из друга.")
                     val groups by clientRows.read(range,client,clientsBy) {
                         withContext(Dispatchers.Default) {a.clientsFor(range,client,clientsBy,r.revenue)}
                     }
@@ -343,8 +344,9 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         for((unit,q) in g.quantities) Text(q.label()+" "+unit)
                         metric("Передано за период",g.delivered)
                         metric("Признанная выручка",g.recognized)
-                        metric("Поступило",g.received)
-                        metric("Осталось оплатить сейчас",g.open)
+                        metric("Поступило с авансами",g.received)
+                        metric("Осталось по сделкам на дату",g.open)
+                        metric("Свободные авансы на дату",g.advances)
                     }
                 }
                 "Доходность"-> {

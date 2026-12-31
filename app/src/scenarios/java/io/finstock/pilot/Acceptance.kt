@@ -174,8 +174,6 @@ suspend fun <T> PilotDb.withDatabase(block:suspend (PilotDb)->T):T {
     try {return block(this)} finally {close()}
 }
 
-// The month-end statement is built after April settlement. Both sides have
-// debt AND advances in March. Keep this isolated from the transfer profile.
 // Same three historical valuations on Room under Robolectric and on both Android emulators.
 internal suspend fun splitLossExample(db:PilotDb) {
     val day="2026-03-29"
@@ -235,6 +233,8 @@ internal suspend fun splitLossExample(db:PilotDb) {
     }
 }
 
+// The month-end statement is built after April settlement. Both sides have
+// debt AND advances in March. Keep this isolated from the transfer profile.
 internal suspend fun closingExample(db:PilotDb):Snapshot {
     val feb="2026-02-10"
     val mar="2026-03-03"
@@ -275,7 +275,12 @@ internal suspend fun closingExample(db:PilotDb):Snapshot {
     check(report.table("Долги по закупкам на дату").rows.single()[3]=="stock")
     check(report.table("Предоплаты по закупкам на дату").rows.single()[3]==deposit)
     check(report.table("Отправки на дату").rows.map {it[2]}==listOf("415.75","105.30","310.45","123.40","95.20"))
+    for(by in listOf("Клиент","Город","Канал")) {
+        val rows=report.table("Сводка · "+by).rows
+        check(rows.all {it[0]==end} && rows.map {it[2]}==listOf("0.00","0.00","0.00","701.25","113.50"))
+    }
     val settled=statementRows(a,apr,apr,methods.first())
+    check(settled.table("Сводка · Клиент").rows.takeLast(2).all {it[2]=="0.00"})
     check(settled.table("Отправки на дату").rows.map {it[2]}==listOf("539.15","539.15","0.00","0.00","95.20"))
     for(name in listOf("Покупатели на дату","Закупки на дату"))
         check(settled.table(name).rows.map {it[2]}==listOf("0.00","0.00"))
@@ -322,7 +327,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
             if(android.os.Build.VERSION.SDK_INT>=35) {
                 val compact=text.filterNot {it.isWhitespace()}.toString()
                 val expected=if(lossText.isNotEmpty()) lossText else if(balances)
-                    listOf("Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
+                    listOf("Сводка·Клиент","Сводка·Город","Сводка·Канал","Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
                         "Закупкинадату","Долгипозакупкамнадату","Предоплатыпозакупкамнадату",
                         "701.25","113.50","84.75","205.40","visit","stock",
                         "Отправкинадату","Осталосьперевозчикам","Предоплатабудущихотправок",

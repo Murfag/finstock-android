@@ -72,17 +72,19 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         table("Отправки на дату",figures.map { (title,entries)->Figure(last,title,entries.sumKnown()) })
         for((title,entries) in figures) if(entries.isNotEmpty()) table(title,entries)
     }
+    val customers=a.clientActivity(first..last,client,r.revenue,closing)
     for(group in if(client.isBlank()) listOf("Клиент","Город","Канал") else listOf("Клиент")) {
-        val byGroup=a.clientsFor(first..last,client,group,r.revenue)
+        val byGroup=customers.summarizeCustomers(group)
         val rows=byGroup.flatMap {g->
-            if(g.delivered.isEmpty() && g.received.isEmpty() && g.recognized.isEmpty() && g.open.isEmpty()) emptyList()
+            if(g.delivered.isEmpty() && g.received.isEmpty() && g.recognized.isEmpty() && g.open.isEmpty() && g.advances.isEmpty()) emptyList()
             else {
                 val units=g.quantities.toSortedMap().map {it.value.label()+" "+it.key}.joinToString(" · ")
                 val shipment=listOf(g.name,"Передано за период",units).filter {it.isNotBlank()}.joinToString(" · ")
                 listOf(Figure(last,shipment,g.delivered.sumKnown()),
                     Figure(last,g.name+" · Поступило с авансами",g.received.sumKnown()),
                     Figure(last,g.name+" · Признанная выручка",g.recognized.sumKnown()),
-                    Figure(dataDay,g.name+" · Осталось оплатить сейчас",g.open.sumKnown()))
+                    Figure(last,g.name+" · Осталось по сделкам на дату",g.open.sumKnown()),
+                    Figure(last,g.name+" · Свободные авансы на дату",g.advances.sumKnown()))
             }
         }
         if(rows.isNotEmpty()) table("Сводка · "+group,rows)

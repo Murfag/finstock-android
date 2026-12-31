@@ -238,7 +238,7 @@ class ReportDbTest {
                 check(breakdown.sumOf {it[2]!!.toBigDecimal()}.movePointRight(2).longValueExact()==detail.result.earned)
                 check(report.table("Расчёт ожидаемых").rows.single()[2]=="500.00")
                 val lines=report.table("Сводка · Клиент").rows
-                check(lines.map {it[2]}==listOf("4040.00","3740.00","3540.00","300.00"))
+                check(lines.map {it[2]}==listOf("4040.00","3740.00","3540.00","300.00","0.00"))
                 check("12 кг" in lines.first()[1]!! && "1 услуга" in lines.first()[1]!!)
                 check(report.table("Труд · Деятельность").rows.isNotEmpty())
                 check(report.table("Остатки").rows.single()[1]!!.contains("кг"))
@@ -448,6 +448,58 @@ class ReportDbTest {
         val changed=book.copy(rows=rows.reversed())
         check(!changed.orderedDays && changed.inPeriod(days.last()..days.first()).isEmpty())
         checkBoundaries(changed,days)
+    }
+
+    @Test fun groupedCustomersRetainOpeningDebtAndAdvancesDespiteLaterPayments()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val early="2024-01-01"
+            val cut="2024-02-29"
+            val next="2024-03-01"
+            db.journal().setup(Profile(),legacyWallets[0])
+            val sales=Sales(db)
+            for(id in listOf("A","B","C")) {
+                db.tradeDao().saveParty(Party(id,"Клиент "+id,city=if(id=="C") "" else "Город",
+                    channel=if(id=="B") "Магазин" else "Сайт",customer=true))
+            }
+            val receipt=sales.receipt("A",SettlementInput("",early,60000L,"card"),emptyMap())
+            // Deliberately use a receipt ID for an unrelated sale.
+            for((id,who,day) in listOf(Triple("one","A",early),Triple(receipt,"B",early),Triple("future","A",next))) {
+                sales.create(Deal(id,who,day,service="Выезд"),listOf(Sold(id,"work","1","500","услуга")))
+            }
+            sales.assign(receipt,mapOf("one" to 10000L,"future" to 50000L))
+            sales.receipt("A",SettlementInput("",next,40000L,"card"),mapOf("one" to 40000L))
+            sales.receipt("C",SettlementInput("",early,125L,"card"),emptyMap())
+            val a=db.analytics()
+            val before=db.exportAll()
+            val report=statementRows(a,cut,cut,methods.first())
+            for(by in listOf("Клиент","Город","Канал")) {
+                val rows=a.clientsFor(cut..cut,"",by,emptyList())
+                check(rows.all {it.received.isEmpty() && it.delivered.isEmpty() && it.recognized.isEmpty()})
+                check(rows.flatMap {it.open}.sumKnown()==90000L)
+                check(rows.flatMap {it.advances}.sumKnown()==50125L)
+                val table=report.table("Сводка · "+by).rows
+                check(table.size==rows.size*5 && table.all {it[0]==cut})
+                rows.forEachIndexed {index,g->
+                    check(table[5*index+3][2]==display(requireNotNull(g.open.sumKnown())).replace(',','.'))
+                    check(table[5*index+4][2]==display(requireNotNull(g.advances.sumKnown())).replace(',','.'))
+                }
+            }
+            val cities=a.clientsFor(cut..cut,"","Город",emptyList()).associateBy {it.name}
+            check(cities.getValue("Город").open.sumKnown()==90000L)
+            check(cities.getValue("Город").advances.single().document==receipt)
+            check(cities.getValue("Без города").advances.single().value==125L)
+            val channels=a.clientsFor(cut..cut,"","Канал",emptyList()).associateBy {it.name}
+            check(channels.getValue("Сайт").open.single().value==40000L)
+            check(channels.getValue("Сайт").advances.sumKnown()==50125L)
+            check(channels.getValue("Магазин").open.single().document==receipt)
+            check(channels.getValue("Магазин").advances.isEmpty())
+            val only=statementRows(a,cut,cut,methods.first(),"A")
+            check(only.table("Сводка · Клиент").rows.map {it[2]}==listOf("0.00","0.00","0.00","400.00","500.00"))
+            check(only.sheets.none {it.name in listOf("Сводка · Город","Сводка · Канал")})
+            val paid=a.clientsFor(next..next,"A","Клиент",emptyList()).single()
+            check(paid.open.isEmpty() && paid.advances.isEmpty() && paid.received.single().value==40000L)
+            check(db.exportAll().sheets==before.sheets)
+        }
     }
 
     @Test fun customerClosingSeparatesFutureAllocationsAndLatePaymentAcrossClients()=runBlocking {

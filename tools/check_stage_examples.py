@@ -96,6 +96,14 @@ def verify_balances(path):
         section("Авансы покупателей на дату", [("2026-02-10", buyer_advance, "")])
         section("Долги по закупкам на дату", [("2026-03-03", freight_due, "stock")])
         section("Предоплаты по закупкам на дату", [("2026-02-10", supplier_advance, "")])
+        # The selected day contains no deliveries or receipts. The three summaries
+        # must still include the earlier customer balances, without netting.
+        for group, label in (("Клиент", "Клиент"), ("Город", "Без города"), ("Канал", "Без канала")):
+            name = "Сводка · " + group
+            section(name, [(end, Decimal(0), None)] * 3 + [(end, buyer_due, None), (end, buyer_advance, None)])
+            captions = ("Передано за период", "Поступило с авансами", "Признанная выручка",
+                        "Осталось по сделкам на дату", "Свободные авансы на дату")
+            require([r[1] for r in checked[name]] == [label + " · " + title for title in captions], name + " titles")
         outgoing = [
             ("Стоимость отправок ИП", carrier, "2026-03-03", "visit"),
             ("Зачтено перевозчикам", carrier_paid, "2026-03-06", ""),
@@ -132,7 +140,7 @@ def main(folder):
                         "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
                         "--outdir", result, *books, cutoff], timeout=120, check=True)
         require(verify_balances(result / cutoff.name) == verified, "Calc changed balances or document links")
-        print("PASS Android XLSX and Calc balances.xlsx 12 sections, 18 rows, dates, amounts and references")
+        print("PASS Android XLSX and Calc balances.xlsx 15 sections, 33 rows, dates, amounts and references")
         for i, path in enumerate(books):
             require(verify(result / path.name, prices[i]) == original[i], "Calc changed export")
             print("PASS Android XLSX and Calc", path.name, prices[i] + Decimal("3.50"),

@@ -250,11 +250,17 @@ suspend fun PilotDb.analytics()=withTransaction {
 }
 
 data class ClientFigures(val name:String,val quantities:Map<String,BigDecimal>,val delivered:List<Figure>,
-    val received:List<Figure>,val open:List<Figure>,val recognized:List<Figure>)
+    val received:List<Figure>,val open:List<Figure>,val recognized:List<Figure>,val advances:List<Figure>)
+
+internal data class CustomerActivity(val party:Party,val figures:ClientFigures)
+
+fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,revenue:List<Figure>):List<ClientFigures> =
+    clientActivity(range,client,revenue).summarizeCustomers(group)
 
 // Valuation follows the quantity dispatched, regardless of payment. Take the
 // difference of cumulative rounded totals so partial dispatches conserve cents.
-fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,revenue:List<Figure>):List<ClientFigures> {
+internal fun Analytics.clientActivity(range:ClosedRange<String>,client:String,revenue:List<Figure>,
+                                      closing:CustomerClosing=customerClosing(range.endInclusive,client)):List<CustomerActivity> {
     val accounts=sales.clients.filter {client.isBlank() || it.id==client}
     val details=accounts.associateBy {it.id}
     val deals=sales.data.deals.filter {it.customer in details}.associateBy {it.id}
@@ -264,7 +270,9 @@ fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,re
     val dispatch=mutableMapOf<String,MutableList<Figure>>()
     val counts=mutableMapOf<String,MutableMap<String,BigDecimal>>()
     val income=mutableMapOf<String,MutableList<Figure>>()
-    val debt=mutableMapOf<String,MutableList<Figure>>()
+    // Group by immutable identifiers. Deal and cash document IDs belong to different tables.
+    val debt=closing.due.groupBy {deals.getValue(it.document).customer}
+    val credit=closing.advances.groupBy {sales.receipts.getValue(it.document).party}
     val recognized=revenue.groupBy {deals[it.document]?.customer}
     for(h in sales.data.transfers.asReversed().sortedBy {it.day}) {
         if(h.day>range.endInclusive) break
@@ -295,21 +303,26 @@ fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,re
         if(cash.revision.day in range) income.getOrPut(party.id) {mutableListOf()}.add(
             Figure(cash.revision.day,party.name,cash.amount,link.document))
     }
-    for(d in deals.values) {
-        val due=results.getValue(d.id).due
-        if(due>0) debt.getOrPut(d.customer) {mutableListOf()}.add(
-            Figure(d.day,details.getValue(d.customer).name+" · "+d.id.take(6),due,d.id,origin=ReportOrigin.CURRENT_SALE))
+    return accounts.map {p->
+        val name=listOf(p.name,p.city,p.channel).filter {it.isNotBlank()}.joinToString(" · ")
+        CustomerActivity(p,ClientFigures(name,counts[p.id].orEmpty(),dispatch[p.id].orEmpty(),income[p.id].orEmpty(),
+            debt[p.id].orEmpty(),recognized[p.id].orEmpty(),credit[p.id].orEmpty()))
     }
-    return accounts.groupBy {when(group) {
-        "Город"->it.city.trim().ifBlank {"Без города"}
-        "Канал"->it.channel.trim().ifBlank {"Без канала"}
-        else->it.id
-    }}.map { (key,members)->
+}
+
+// Reuse the same as-of balances and cumulative shipment rounding across all three sheets.
+internal fun List<CustomerActivity>.summarizeCustomers(group:String):List<ClientFigures> {
+    if(group=="Клиент") return map {it.figures}
+    require(group=="Город" || group=="Канал")
+    return groupBy {
+        if(group=="Город") it.party.city.trim().ifBlank {"Без города"}
+        else it.party.channel.trim().ifBlank {"Без канала"}
+    }.map { (key,members)->
         val unitTotals=mutableMapOf<String,BigDecimal>()
-        for(p in members) for((unit,q) in counts[p.id].orEmpty()) unitTotals[unit]=(unitTotals[unit] ?: BigDecimal.ZERO)+q
-        val name=if(group=="Клиент") members.single().let {listOf(it.name,it.city,it.channel).filter {v->v.isNotBlank()}.joinToString(" · ")} else key
-        ClientFigures(name,unitTotals,members.flatMap {dispatch[it.id].orEmpty()},members.flatMap {income[it.id].orEmpty()},
-            members.flatMap {debt[it.id].orEmpty()},members.flatMap {recognized[it.id].orEmpty()})
+        for(m in members) for((unit,q) in m.figures.quantities)
+            unitTotals[unit]=(unitTotals[unit] ?: BigDecimal.ZERO)+q
+        ClientFigures(key,unitTotals,members.flatMap {it.figures.delivered},members.flatMap {it.figures.received},
+            members.flatMap {it.figures.open},members.flatMap {it.figures.recognized},members.flatMap {it.figures.advances})
     }
 }
 
