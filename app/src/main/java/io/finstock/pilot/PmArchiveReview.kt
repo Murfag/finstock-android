@@ -13,6 +13,7 @@ internal enum class PmCheck(val title:String,val help:String) {
     CATEGORY("Категория не определена","Сверьте направление и номер категории. Проверьте исходную категорию и её родителя до повторной выгрузки."),
     MONEY("Сумма или точность","Сравните валюту, знак и дробные знаки с исходным файлом. Сумма без точного значения не округляется."),
     LATER("Позже среза","Проверьте дату и часовой пояс. Для другого среза повторите пробу с исходным файлом до подтверждения."),
+    LOAN_LINK("Проблемы связей займов","Проверьте указанные строки в одном исходном файле. Сверьте отсутствующие операции с FinancePM. Счёт возврата может отличаться от счёта выдачи. Не создавайте повторный платёж для исправления связи."),
     LOAN("Займы на сверку","Сопоставьте выдачу, возвраты и остаток. Подтверждайте только полную цепочку. Не записывайте возврат займа как доход."),
     BASIS("Нет оценки в рублях","В пробном переносе укажите подтверждённую стоимость поступления в рублях или оставьте её неизвестной."),
     LABEL("Изменённые названия","Проверьте подписи кошельков и категорий по исходным ID. Пустые, длинные и повторяющиеся названия могли измениться."),
@@ -70,6 +71,7 @@ private fun archiveCaption(section:String,fields:JSONObject):String {
 
 internal fun financeChecks(rows:List<SourceRow>):List<PmCheckGroup> {
     val groups=mutableMapOf<PmCheck,MutableMap<SourceRow,String>>()
+    val loans=mutableMapOf<String,PmLoanLinks>()
     for(r in rows) {
         if(!r.source.startsWith("pm-")) continue
         val section=r.note.substringBefore(" · ")
@@ -80,6 +82,12 @@ internal fun financeChecks(rows:List<SourceRow>):List<PmCheckGroup> {
             flag(PmCheck.UNKNOWN,"Исходную строку не удалось разобрать")
             continue
         }
+        if(section=="transactions" || section=="arrears" || section=="arrear_transaction_relations")
+            loans.getOrPut(r.source) {PmLoanLinks()}.add(section,r,fields)
+        // A rejected source or unresolved loan can also hide a bad amount.
+        if(section=="transactions" && r.type==REVIEW &&
+            runCatching {number(fields.optString("sum"),2).signum()>0}.getOrDefault(false).not())
+            flag(PmCheck.MONEY,"Проверьте сумму и точность исходной операции")
         when {
             r.type==LOAN_REVIEW -> flag(PmCheck.LOAN,"Проверьте цепочку займа")
             r.type==REVIEW -> {
@@ -121,7 +129,52 @@ internal fun financeChecks(rows:List<SourceRow>):List<PmCheckGroup> {
         val extra=fields.keys().asSequence().filter {it !in known && fields.optString(it).isNotBlank()}.sorted().toList()
         if(extra.isNotEmpty()) flag(PmCheck.EXTRA,"Поля исходной записи · "+extra.joinToString(", "))
     }
+    for(source in loans.values) source.review {row,detail->
+        groups.getOrPut(PmCheck.LOAN_LINK) {linkedMapOf()}[row]=detail
+    }
     return PmCheck.values().mapNotNull {kind->groups[kind]?.let {PmCheckGroup(kind,it)}}
+}
+
+// FinancePM identifiers are local to one export. Forward references are legal.
+private class PmLoanLinks {
+    private data class Entry(val line:Int,val wallet:String)
+    private data class Link(val row:SourceRow,val loan:String,val movement:String)
+    private val loans=mutableMapOf<String,Entry>()
+    private val moves=mutableMapOf<String,Entry>()
+    private val links=mutableListOf<Link>()
+
+    fun add(section:String,row:SourceRow,fields:JSONObject) {
+        if(section=="arrear_transaction_relations") {
+            links.add(Link(row,fields.optString("arrearId"),fields.optString("transactionId")))
+            return
+        }
+        val id=fields.optString("id")
+        if(id.isBlank()) return
+        val index=if(section=="arrears") loans else moves
+        index[id]=Entry(row.line,fields.optString("accountId"))
+    }
+
+    fun review(flag:(SourceRow,String)->Unit) {
+        val uses=links.groupingBy {it.movement}.eachCount()
+        for(link in links) {
+            val loan=loans[link.loan]
+            val move=moves[link.movement]
+            val reasons=buildList {
+                if(loan==null) add("Нет записи займа")
+                if(move==null) add("Нет исходной операции")
+                if(move!=null && uses.getValue(link.movement)>1) add("Операция указана в нескольких связях")
+                if(loan!=null && move!=null) {
+                    if(loan.wallet.isBlank() || move.wallet.isBlank()) add("Не указан счёт")
+                    else if(loan.wallet!=move.wallet) add("Разные счета займа и операции")
+                }
+            }
+            if(reasons.isNotEmpty()) flag(link.row,buildList {
+                addAll(reasons)
+                if(loan!=null) add("заём № "+loan.line)
+                if(move!=null) add("операция № "+move.line)
+            }.joinToString(" · "))
+        }
+    }
 }
 
 @Composable

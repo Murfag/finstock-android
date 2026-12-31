@@ -13,6 +13,25 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class MigrationDbTest {
+    @Test fun loanLinkChecksSeparateMissingRepeatedAndCrossAccountReferencesByFile() {
+        fun row(n:Int,section:String,json:String)=SourceRow("pm-a",n,"",REVIEW,json,section+" · Только архив")
+        fun link(n:Int,loan:Int,tx:Int)=row(n,"arrear_transaction_relations","""{"arrearId":$loan,"transactionId":$tx}""")
+        fun move(n:Int,id:Int,wallet:Int,amount:String)=row(n,"transactions","""{"id":$id,"accountId":$wallet,"sum":"$amount"}""")
+        val rows=listOf(link(1,1,40),link(2,1,41),link(3,1,42),link(4,1,42),link(5,2,43),link(6,1,44),
+            row(7,"arrears","""{"id":1,"accountId":20}"""),move(8,40,20,"5.000"),
+            move(9,42,20,"0"),move(10,43,20,"5.004"),move(11,44,21,"6"),
+            move(12,41,20,"5").copy(source="pm-b"))
+        val checks=financeChecks(rows).associate {it.check to it.items.mapKeys {entry->entry.key.line}}
+        val links=checks.getValue(PmCheck.LOAN_LINK)
+        check(links.keys==setOf(2,3,4,5,6))
+        check("Нет исходной операции" in links.getValue(2) && "заём № 7" in links.getValue(2))
+        check(listOf(3,4).all {"нескольких связях" in links.getValue(it)})
+        check("Нет записи займа" in links.getValue(5))
+        check("Разные счета" in links.getValue(6) && "операция № 11" in links.getValue(6))
+        check(checks.getValue(PmCheck.MONEY).keys==setOf(9,10))
+        check(financeChecks(rows.reversed()).single {it.check==PmCheck.LOAN_LINK}.items.keys.map {it.line}.toSet()==links.keys)
+    }
+
     private val context get()=RuntimeEnvironment.getApplication()
     private val opts=Cutover("2026-12-30",2026,"Склад","Europe/Moscow",emptyMap())
     private val sample="""{"version":2,
