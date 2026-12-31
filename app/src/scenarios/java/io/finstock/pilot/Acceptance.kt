@@ -297,10 +297,16 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
             listOf(report.day,"Расход 5,73 кг · ".repeat(310)+"КОНЕЦ","125.50","Пример")))
     val file=java.io.File.createTempFile("statement-",".pdf",context.cacheDir)
     try {
-        file.writeBytes(printReport(if(layout) report.copy(sheets=report.sheets+extra) else report))
+        // Keep the stress rows with the monetary tables. Work logs use their own
+        // units and start on a new page. Each synthetic journal fits on one page.
+        val journal=report.sheets.filter {it.name=="Журнал работ"}
+        val money=report.sheets.filterNot {it.name=="Журнал работ"}+if(layout) listOf(extra) else emptyList()
+        check(journal.size==if(layout || stage!=null) 1 else 0)
+        file.writeBytes(printReport(report.copy(sheets=money+journal)))
         val fd=android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY)
         android.graphics.pdf.PdfRenderer(fd).use {pdf->
-            check(pdf.pageCount in (if(layout) 2..6 else 1..6))
+            val financialPages=pdf.pageCount-journal.size
+            check(financialPages in (if(layout) 2..6 else 1..6)) {"PDF monetary pages "+financialPages+" journal "+journal.size}
             val bitmap=android.graphics.Bitmap.createBitmap(595,842,android.graphics.Bitmap.Config.ARGB_8888)
             val row=IntArray(bitmap.width)
             val text=StringBuilder()
@@ -321,7 +327,14 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                     check(!ink(86,815,93,105) && !ink(86,815,435,442)) {"PDF columns overlap on page "+i}
                     if(i==0) check(ink(103,175,450,560))
                     check(ink(86,815))
-                    if(android.os.Build.VERSION.SDK_INT>=35) page.textContents.forEach {text.append(it.text)}
+                    if(android.os.Build.VERSION.SDK_INT>=35) {
+                        val pageText=page.textContents.joinToString("") {it.text}
+                        text.append(pageText)
+                        val body=pageText.filterNot {it.isWhitespace()}
+                        if(i>=financialPages) {
+                            check("Журналработ" in body && "Минуты" in body && "Сумма,₽" !in body) {"PDF work units on page "+i}
+                        } else check("Журналработ" !in body) {"PDF work rows in money table on page "+i}
+                    }
                 }
             } finally {bitmap.recycle()}
             if(android.os.Build.VERSION.SDK_INT>=35) {

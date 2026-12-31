@@ -514,7 +514,10 @@ def main():
               adb("shell", "am", "instrument", "-w", runner, timeout=100))
     if "result=PASS-TRANSFER" not in result:
         print(result[:800])
-        print(adb("shell", "logcat", "-d", "-s", "FinStockTest:E")[-1400:])
+        # Keep the assertion and its first application frames, not just coroutine internals.
+        errors = adb("shell", "logcat", "-d", "-s", "FinStockTest:E")
+        print("\n".join(line for line in errors.splitlines()
+                         if "Exception" in line or "Error" in line or "io.finstock.pilot." in line)[-2500:])
         raise RuntimeError("Transfer failed")
     if "quota=reopened-once" not in result:
         raise RuntimeError("Missing SQLite capacity test")
