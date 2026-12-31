@@ -2439,4 +2439,38 @@ class JournalScreenTest {
             check(db.taxes().sources(a).single().amount==60000L)
         }
     }
+
+    @Test fun openingBatchPreviewsOriginalSharesAndResetsApprovalAfterEdit() {
+        val db=(ui.activity.application as PilotApplication).db
+        val id=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("f","film",1,"Полотно для проверки","290","кг"),
+                mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            db.stockDao().savePlace(Place("s","Хранение"))
+            db.stockDao().receive("open","f","s",java.time.LocalDate.now().toString(),"Документ",START_STOCK,
+                listOf(Intake("2"),Intake("3"))).first()
+        }
+        click("Настройки")
+        tapBatch("Склад")
+        tapBatch("Полотно для проверки")
+        tapBatch("История · "+id.take(8))
+        tapBatch("Стоимость всей партии · 2 экз.")
+        revealBatch("Исходное количество · 5 кг")
+        fun field(name:String)=ui.onNode(hasText(name) and hasSetTextAction())
+        field("Стоимость всей партии, ₽").performTextReplacement("100")
+        field("Документ или основание").performTextReplacement("Ведомость")
+        revealBatch("Стоимость · 40,00 ₽ · в остатке 40,00 ₽")
+        revealBatch("Стоимость · 60,00 ₽ · в остатке 60,00 ₽")
+        toggleBatch(0)
+        ui.onNodeWithText("Записать стоимость партии").assertIsEnabled()
+        field("Стоимость всей партии, ₽").performTextReplacement("150")
+        ui.onNodeWithText("Записать стоимость партии").assertIsNotEnabled()
+        revealBatch("Стоимость · 90,00 ₽ · в остатке 90,00 ₽")
+        toggleBatch(0)
+        tapBatch("Записать стоимость партии")
+        revealBatch("Выбрать все")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.stockDao().items().map {it.cost}==listOf(6000L,9000L))
+        }
+    }
 }

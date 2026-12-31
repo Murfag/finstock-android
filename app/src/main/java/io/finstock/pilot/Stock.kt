@@ -297,3 +297,46 @@ suspend fun PilotDb.completeOpeningCost(id:String,total:Long,reason:String)=with
     stockDao().supplyCost(id,total,reason)
     Workshop(this@completeOpeningCost).reprice()
 }
+
+// One original intake, never a group inferred from equal names, dates or weights.
+// Keep the reviewed movements so a concurrent issue or correction invalidates it.
+internal data class OpeningGroup(val rows:List<OnHand>) {
+    val initial=rows.fold(BigDecimal.ZERO) {a,row->a+number(row.item.initial)}
+    fun portions(total:Long):List<Long> {
+        require(total>0)
+        val line=PurchasePart(rows.first().item.variant,rows.map {it.item.initial},total)
+        return splitPurchase(listOf(line),0L).single().price.also {values->
+            require(values.all {it>0} && values.fold(0L,Math::addExact)==total)
+        }
+    }
+}
+
+internal fun Stock.openingGroup(id:String):OpeningGroup? {
+    val item=items.firstOrNull {it.id==id} ?: return null
+    if(item.source!=START_STOCK || item.cost!=null) return null
+    val first=moves.firstOrNull {it.item==id} ?: return null
+    if(first.reason!=START_STOCK) return null
+    val events=moves.filter {it.action==first.action}
+    if(events.size<2 || events.any {it.reason!=START_STOCK || it.day!=first.day || it.place!=first.place}) return null
+    val byId=on("9999-12-31").associateBy {it.item.id}
+    val group=events.map {event->
+        val row=byId[event.item] ?: return null
+        val part=row.item
+        if(part.variant!=item.variant || part.source!=START_STOCK || part.place!=item.place ||
+            part.batch!=item.batch || part.cost!=null || row.events.first()!=event) return null
+        row
+    }
+    return OpeningGroup(group)
+}
+
+internal suspend fun PilotDb.completeOpeningGroup(review:OpeningGroup,total:Long,reason:String)=withTransaction {
+    require(reason.isNotBlank())
+    val stock=stockDao()
+    val id=review.rows.first().item.id
+    val current=stock.snapshot(catalogDao().catalog()).openingGroup(id)
+    if(current==null || current!=review) throw IllegalStateException("Партия изменилась")
+    val costs=current.portions(total)
+    val origin="За партию "+display(total)+" ₽ · по исходному количеству · "+reason.trim()
+    for((i,row) in current.rows.withIndex()) stock.supplyCost(row.item.id,costs[i],origin)
+    Workshop(this@completeOpeningGroup).reprice()
+}

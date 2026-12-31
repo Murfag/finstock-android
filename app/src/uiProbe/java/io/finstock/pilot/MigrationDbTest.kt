@@ -1711,4 +1711,62 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+
+    @Test fun oneNotebookReceiptCostsEveryRollOnceAndPreservesOtherLines()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПНД\n14см45мк 280р/кг 4кг;4кг;2кг\n14см45мк 280р/кг 4кг;4кг"
+            db.replace(db.migrate(context,raw,false,opts).trial)
+            val dao=db.stockDao()
+            suspend fun book()=dao.snapshot(db.catalogDao().catalog())
+            val first=book()
+            val ids=first.items.map {it.id}
+            val available=checkNotNull(first.openingGroup(ids[1]))
+            check(ids.size==5 && available.rows.map {it.item.id}==ids.take(3))
+            check(available.portions(10001L)==listOf(4001L,4000L,2000L))
+            check(runCatching {available.portions(1L)}.isFailure)
+            val place=first.items.first().place
+            dao.issue("consume",place,opts.day,USE,mapOf(ids[0] to "1",ids[1] to "4"))
+            val changed=db.exportAll()
+            check(runCatching {db.completeOpeningGroup(available,10001L,"Документ")}.isFailure)
+            check(changed.sheets==db.exportAll().sheets)
+            val current=checkNotNull(book().openingGroup(ids[1]))
+            check(current.rows[1].quantity.signum()==0)
+            val cash=db.journal().ledger().balances
+            db.completeOpeningGroup(current,10001L,"Ведомость")
+            val after=book()
+            check(after.items.map {it.cost}==listOf(4001L,4000L,2000L,null,null))
+            check(after.items.take(3).all {"Ведомость" in it.note})
+            check(after.moves.filter {it.action=="consume"}.sumOf {requireNotNull(it.amount)}==5000L)
+            check(after.active().sumOf {it.remainingCost ?: 0L}==5001L)
+            check(after.openingGroup(ids.first())==null && after.openingGroup(ids.last())!=null)
+            check(db.journal().ledger().balances==cash)
+            check(runCatching {db.completeOpeningGroup(current,10001L,"Повтор")}.isFailure)
+            check(db.migrate(context,raw,false,opts).trial.same)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun openingGroupDoesNotReplaceAnIndividualValueOrPriceOtherIntakes()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            val c=db.catalogDao()
+            c.seed()
+            c.createVariant(Variant("v","tape",1,"Лента","20","шт"),emptyMap())
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Склад"))
+            val lines=listOf(Intake("6"),Intake("3"))
+            val ids=dao.receive("one","v","s",opts.day,"А",START_STOCK,lines)
+            val other=dao.receive("two","v","s",opts.day,"А",RECEIPT,lines)
+            val first=dao.snapshot(c.catalog())
+            check(first.openingGroup(other[0])==null)
+            val group=checkNotNull(first.openingGroup(ids.first()))
+            check(group.portions(900L)==listOf(600L,300L))
+            check(runCatching {db.completeOpeningGroup(group,900L," ")}.isFailure)
+            db.completeOpeningCost(ids[1],300L,"Индивидуальная сумма")
+            val before=dao.snapshot(c.catalog())
+            check(before.openingGroup(ids.first())==null)
+            check(runCatching {db.completeOpeningGroup(group,900L,"Не менять")}.isFailure)
+            check(before==dao.snapshot(c.catalog()))
+        }
+    }
 }

@@ -202,6 +202,21 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                 Text("Начальное количество · "+row.original)
                 Text("Стоимость · "+(row.cost?.let {display(it)+" ₽"} ?: "неизвестна"))
                 if(row.source==START_STOCK && row.cost==null) {
+                    val group=remember(book,row.id) {book.openingGroup(row.id)}
+                    if(group!=null) {
+                        var together by remember {mutableStateOf(false)}
+                        OutlinedButton({together=!together},enabled=!busy) {
+                            Text(if(together) "К одному экземпляру" else "Стоимость всей партии · "+group.rows.size+" экз.")
+                        }
+                        if(together) {
+                            val variant=catalog.variants.single {it.id==row.variant}
+                            Text(variant.name+" · "+book.places.single {it.id==row.place}.name)
+                            OpeningGroupForm(group,catalog.typeOf(variant).unit,busy) {total,proof->
+                                write {db.completeOpeningGroup(group,total,proof)}
+                            }
+                            return@Sheet
+                        }
+                    }
                     var value by remember {mutableStateOf("")}
                     var reason by remember {mutableStateOf("")}
                     var confirmed by remember {mutableStateOf(false)}
@@ -315,6 +330,41 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                 if(item.measured.isNotBlank() || item.estimated.isNotBlank()) Text("При поступлении "+item.measured.ifBlank { "≈ "+item.estimated }+" м")
                 TextButton({history=item.id;mode="history"}) {Text("История · "+item.id.take(8))}
             }
+        }
+    }
+}
+
+@Composable
+private fun OpeningGroupForm(group:OpeningGroup,unit:String,busy:Boolean,save:(Long,String)->Unit) {
+    var value by remember(group) {mutableStateOf("")}
+    var reason by remember(group) {mutableStateOf("")}
+    var approved by remember(group,value,reason) {mutableStateOf(false)}
+    Text("Исходное количество · "+group.initial.label()+" "+unit)
+    Text("Включены все экземпляры одного поступления, даже выбывшие и скрытые отбором. Остатки показаны после всех движений.")
+    Text("Распределение пропорционально исходному количеству. Используйте его только при общей цене за единицу. Если цены различаются, введите сумму каждого экземпляра отдельно.")
+    Field(value,"Стоимость всей партии, ₽") {value=it}
+    Field(reason,"Документ или основание") {reason=it}
+    val preview=remember(group,value) {
+        runCatching {val total=minor(value);total to group.portions(total)}.getOrNull()
+    }
+    if(value.isNotBlank() && preview==null) Text("Проверьте итог. На каждый экземпляр должно приходиться не меньше копейки.",
+        color=MaterialTheme.colorScheme.error)
+    for((i,row) in group.rows.withIndex()) {
+        HorizontalDivider()
+        Text("№ "+(i+1)+" · "+row.item.id.take(8)+" · "+row.item.initial+" "+unit+" · осталось "+row.quantity.label()+" "+unit)
+        if(preview!=null) {
+            val cost=preview.second[i]
+            val priced=row.item.copy(cost=cost)
+            val left=priced.costBetween(row.quantity,java.math.BigDecimal.ZERO)
+            Text("Стоимость · "+rubles(cost)+" · в остатке "+rubles(requireNotNull(left)))
+        }
+    }
+    if(preview!=null) {
+        Text("По документу · "+rubles(preview.first))
+        Text("После записи изменятся затраты и зависимые расчёты. Счета останутся прежними. Повторный ввод для этой партии закроется.")
+        ToggleLabel("Проверил все экземпляры и распределение",approved) {approved=it}
+        Button({save(preview.first,reason)},enabled=!busy && approved && reason.isNotBlank()) {
+            Text("Записать стоимость партии")
         }
     }
 }
