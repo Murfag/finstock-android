@@ -129,6 +129,35 @@ class AsyncStateTest {
         ui.mainClock.advanceTimeBy(100)
     }
 
+    @Test fun migrationParameterResetNeedsConfirmationAndClearsPendingValuation() {
+        val snapshot=Snapshot(emptyList())
+        val stage=MigrationTrial(TransferPreview(snapshot,snapshot,emptyList()),emptyList(),emptyList())
+        val form=MigrationForm().apply {
+            pm=true
+            raw="test"
+            result=stage
+            updateRub(4,"120")
+            retry=true
+        }
+        var changes=0
+        ui.setContent {androidx.compose.foundation.layout.Column {
+            if(form.result!=null) ReopenMigrationOptions(form) {changes++}
+        }}
+        fun tap(label:String) {
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            ui.mainClock.advanceTimeBy(100)
+        }
+        tap("Изменить параметры пробы")
+        tap("Оставить ведомость")
+        check(changes==0 && form.result==stage && form.pendingRub && form.manual[4]=="120")
+        tap("Изменить параметры пробы")
+        tap("Сбросить сверку и изменить параметры")
+        check(changes==1 && form.result==null && form.retry && form.editingOptions)
+        check(form.raw=="test" && form.manual.isEmpty() && !form.pendingRub)
+        form.reset()
+        check(!form.retry && !form.editingOptions && form.raw.isEmpty())
+    }
+
     @Test fun linkedLoanPreviewRequiresBothAmountAndExplicitGapDecision() {
         val gap=PmGapCheck("pm-example","2026-12-30","Europe/Moscow",9,-15000L,listOf(17),false)
         val snapshot=Snapshot(emptyList())

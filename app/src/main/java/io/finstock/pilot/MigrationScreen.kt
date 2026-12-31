@@ -54,6 +54,20 @@ class MigrationForm {
         approved=false
     }
     var massLines by mutableStateOf(emptySet<Int>())
+    var editingOptions by mutableStateOf(false)
+        private set
+    fun beginTrial() {
+        editingOptions=false
+        retry=true
+        approved=false
+    }
+    fun reopenOptions() {
+        check(result!=null && raw.isNotEmpty())
+        clearControls()
+        result=null
+        retry=true
+        editingOptions=true
+    }
     var retry by mutableStateOf(false)
     var approved by mutableStateOf(false)
     var balances by mutableStateOf(emptyMap<String,String>())
@@ -120,17 +134,23 @@ class MigrationForm {
     fun rublesByLine():Map<Int,Long> = manual.mapValues { (line,value)->
         importValue(value) ?: throw ImportIssue("Проверьте сумму в рублях · строка "+line)
     }
-    fun reset() {
+    private fun clearControls() {
         accounts=emptyMap()
-        strict=false
         checkedLoans=emptyMap()
         loanAmounts=emptyMap()
         counts=emptyMap()
-        retry=false;manual=emptyMap();balances=emptyMap();pendingRub=false
-        loans=emptySet();confirmedGaps=emptyMap();massLines=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList();approved=false
+        manual=emptyMap();balances=emptyMap();pendingRub=false
+        loans=emptySet();confirmedGaps=emptyMap();approved=false
+    }
+    fun reset() {
+        clearControls()
+        strict=false
+        retry=false
+        editingOptions=false
+        massLines=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList()
     }
     fun options():Cutover {
-        val entries=codes.split(",").filterNot {it.isBlank()}.map {
+        val entries=(if(pm) codes else "").split(",").filterNot {it.isBlank()}.map {
             val parts=it.split("=")
             if(parts.size!=2 || parts.any {it.isBlank()}) throw ImportIssue("Для каждой валюты укажите ID и код, например 10=RUB")
             parts.first().trim() to parts.last().trim()
@@ -144,6 +164,22 @@ class MigrationForm {
         return Cutover(parseDate(day),archiveYear,place,zone.trim(),map,ignored,edits,loans,rublesByLine(),massLines,confirmedGaps)
     }
 }
+@Composable
+internal fun ReopenMigrationOptions(form:MigrationForm,onReopen:()->Unit) {
+    var asking by remember(form.result) {mutableStateOf(false)}
+    if(!asking) {
+        OutlinedButton({asking=true}) {Text("Изменить параметры пробы")}
+        return
+    }
+    Text(if(form.pm)
+        "Файл останется открытым. Проверьте заново остатки, выбор займов и введённые вручную суммы в рублях. Эти значения будут сброшены."
+    else
+        "Файл, правки строк, исключения и выбор веса сохранятся. Наличие нужно будет сверить заново.")
+    Text("Рабочий журнал не изменится.")
+    TextButton({asking=false}) {Text("Оставить ведомость")}
+    Button({asking=false;form.reopenOptions();onReopen()}) {Text("Сбросить сверку и изменить параметры")}
+}
+
 @Composable
 fun ImportOptions(form:MigrationForm,choose:(Boolean)->Unit,archive:()->Unit) {
     Text("Перенос истории",style=MaterialTheme.typography.titleLarge)

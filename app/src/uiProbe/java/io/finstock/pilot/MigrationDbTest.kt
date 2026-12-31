@@ -13,6 +13,81 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class MigrationDbTest {
+    @Test fun reopeningFinanceTrialDropsApprovalsAndRebuildsGapInNewZone()=runBlocking {
+        val original=org.json.JSONObject(financeLoanSample).apply {
+            getJSONArray("arrear_transaction_relations").put(
+                org.json.JSONObject("""{"id":5,"arrearId":"out","transactionId":"missing"}"""))
+        }.toString()
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            val form=MigrationForm().apply {
+                pm=true
+                raw=original
+                day="30.12.2026"
+                requireAll(true)
+            }
+            suspend fun preview():MigrationTrial {
+                form.beginTrial()
+                val trial=db.migrate(context,form.raw,form.pm,form.options())
+                form.result=trial
+                form.retry=false
+                return trial
+            }
+            val groups=preview().reconciliation
+            val gap=groups.mapNotNull {it.check}.single()
+            form.confirmGap(gap,"300",true)
+            form.loans=setOf(requireNotNull(groups.single {it.kind==PmReviewKind.COMPLETE}.debt))
+            preview()
+            form.compareBalance("11","9700")
+            form.checkLoan("loan-out","300")
+            form.checkLoan("loan-in","0")
+            form.approved=true
+            check(form.readyToApply())
+            form.reopenOptions()
+            check(form.retry && form.editingOptions && form.result==null && !form.readyToApply())
+            check(form.pm && form.raw==original && form.strict && form.loans.isEmpty())
+            check(form.balances.isEmpty() && form.loanAmounts.isEmpty() && form.confirmedGaps.isEmpty())
+            form.zone="UTC"
+            form.codes="2=USD,2=EUR"
+            check(runCatching {preview()}.exceptionOrNull() is ImportIssue)
+            check(form.retry && !form.editingOptions && form.result==null && !form.canApprove())
+            form.codes=""
+            val rebuilt=preview()
+            check(rebuilt.loans.isEmpty() && !form.canApprove() && form.coverage().missing==1)
+            check(rebuilt.reconciliation.mapNotNull {it.check}.single()!=gap)
+            check(runCatching {form.confirmGap(gap,"300",true)}.isFailure)
+            check(db.journal().wallets().isEmpty())
+        }
+    }
+
+    @Test fun reopeningNotebookKeepsEditsButRequiresNewCountsWithoutCurrencyCodes()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            val form=MigrationForm().apply {
+                raw="ПНД Белая\n14см45мк 280р/кг 4кг\n14см45мк 280р/кг 6кг"
+                day="30.12.2026"
+                codes="незаконченный ввод FinancePM"
+                edits=mapOf(2 to "14см45мк 280р/кг 5кг")
+                ignored=setOf(3)
+                requireAll(true)
+            }
+            val trial=db.migrate(context,form.raw,false,form.options())
+            form.result=trial
+            form.countLine(2,trial.counts.getValue(2),"5")
+            form.approved=true
+            check(form.readyToApply())
+            form.reopenOptions()
+            form.day="31.12.2026"
+            form.place="Второй склад"
+            form.beginTrial()
+            val next=db.migrate(context,form.raw,false,form.options())
+            form.result=next
+            form.retry=false
+            check(next.cutoff=="2026-12-31" && next.counts.keys==setOf(2))
+            check(next.counts.getValue(2).amounts==listOf("5"))
+            check(form.strict && form.counts.isEmpty() && !form.canApprove())
+            check(db.journal().wallets().isEmpty())
+        }
+    }
+
     @Test fun confirmedLoanGapOnlyPostsKnownMovementsAndPreservesMissingReferences()=runBlocking {
         val raw=org.json.JSONObject(financeLoanSample).apply {
             getJSONArray("arrear_transaction_relations").put(
@@ -533,6 +608,7 @@ class MigrationDbTest {
             val noFlag=sample.replaceFirst("\"active\":1,","")
             check(runCatching {db.migrate(context,noFlag,true,opts)}.exceptionOrNull() is ImportIssue)
             val form=MigrationForm()
+            form.pm=true
             form.codes="2=USD, 2=EUR"
             check(runCatching {form.options()}.exceptionOrNull() is ImportIssue)
             check(db.journal().wallets().isEmpty())

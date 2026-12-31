@@ -60,8 +60,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
     }
     suspend fun rehearse():String {
         preview=null
-        form.approved=false
-        form.retry=true
+        form.beginTrial()
         replace=false
         val migration=withContext(Dispatchers.IO) {db.migrate(context,form.raw,form.pm,form.options())}
         form.massLines=form.massLines.intersect(migration.massChoices)
@@ -257,6 +256,15 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
             return@Sheet
         }
         val prepared=form.result
+        if(prepared!=null && !prepared.trial.same) {
+            if(form.pm) Text("Часовой пояс · "+form.zone.trim())
+            ReopenMigrationOptions(form) {
+                preview=null
+                replace=false
+                checkFailed=false
+                status=""
+            }
+        }
         if(prepared!=null && !prepared.trial.same && !form.retry) {
             OutlinedButton({task {
                 checkFailed=true
@@ -272,14 +280,18 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         if(countTrial!=null) Button({counting=true}) {Text("Сверить наличие по строкам")}
         val trial=preview
         if(form.retry && trial==null) {
-            Text("Проверка не завершена. Исправьте параметры и повторите без выбора файла.",color=MaterialTheme.colorScheme.error)
-            Field(form.day,"Дата среза ДД.ММ.ГГГГ") {form.day=it}
-            if(form.pm) {
-                Field(form.zone,"Часовой пояс FinancePM") {form.zone=it}
-                Field(form.codes,"Коды валют по ID") {form.codes=it}
-            } else {
-                Field(form.year,"Год записей без года") {form.year=it}
-                Field(form.place,"Склад начальных остатков") {form.place=it}
+            if(form.editingOptions) Text("Измените параметры и повторите проверку того же файла.")
+            else if(prepared==null) Text("Проверка не завершена. Исправьте параметры и повторите без выбора файла.",color=MaterialTheme.colorScheme.error)
+            else Text("Проверка не завершена. Исправьте строки ниже или измените параметры пробы.",color=MaterialTheme.colorScheme.error)
+            if(prepared==null) {
+                Field(form.day,"Дата среза ДД.ММ.ГГГГ") {form.day=it}
+                if(form.pm) {
+                    Field(form.zone,"Часовой пояс FinancePM") {form.zone=it}
+                    Field(form.codes,"Коды валют по ID") {form.codes=it}
+                } else {
+                    Field(form.year,"Год записей без года") {form.year=it}
+                    Field(form.place,"Склад начальных остатков") {form.place=it}
+                }
             }
             Button({task {rehearse()}}) {Text("Повторить проверку")}
             TextButton({leave()}) {Text("Закрыть без переноса")}
