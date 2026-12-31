@@ -42,6 +42,13 @@ object Exchange {
         require(s.length<=32767 && s.none {it<' ' && it !in "\r\n\t"})
         return s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("\r","&#13;")
     }
+    private val money=Regex("-?[0-9]{1,12}[.][0-9]{2}")
+    private fun numeric(header:String,value:String):Boolean=when(header) {
+        "Минуты" -> (value.toIntOrNull() ?: 0) in 1..1440
+        "Сумма, ₽","Сумма" -> money.matches(value)
+        else -> false
+    }
+
     fun write(data:Snapshot,report:Boolean=false):ByteArray {
         val summary=TableData("Описание",listOf(if(report) "Отчёт" else FORMAT,data.day,"Строк"),
             data.sheets.mapIndexed {i,t->listOf((i+2).toString(),t.name,t.rows.size.toString())})
@@ -95,10 +102,10 @@ object Exchange {
                                 else -> ""
                             }
                             if(value==null) append("""<c r="$ref"/>""")
-                            else if(report && i>0 && n>1 && t.columns[j]=="Минуты" && (value.toIntOrNull() ?: 0) in 1..1440)
-                                append("""<c r="$ref" t="n"><v>$value</v></c>""")
-                            else if(report && i>0 && n>1 && (t.columns[j]=="Сумма, ₽" || t.columns[j]=="Сумма") && value.matches(Regex("-?[0-9]{1,12}[.][0-9]{2}")))
-                                append("""<c r="$ref" s="3" t="n"><v>$value</v></c>""")
+                            else if(report && i>0 && n>1 && numeric(t.columns[j],value)) {
+                                val style=if(t.columns[j]=="Минуты") "" else " s=\"3\""
+                                append("""<c r="$ref"$style t="n"><v>$value</v></c>""")
+                            }
                             else append("""<c r="$ref"$textStyle t="inlineStr"><is><t xml:space="preserve">${safe(if(!report && i>0 && n>1) encodeText(value) else value)}</t></is></c>""")
                         }
                         append("</row>")
@@ -170,7 +177,29 @@ object Exchange {
         require(i==expected.size && links.isEmpty())
     }
 
-    private fun rows(parser:XmlPullParser,sheet:String,limit:Int,shared:List<String>):List<List<String?>> {
+    // Reports can lose trailing empty strings on save. Unlike SQL backups they
+    // have no distinct null/empty meaning. Numeric cells must remain numeric.
+    private fun checkReportRow(table:TableData,row:Int,line:List<String?>,numbers:BooleanArray) {
+        val expected=if(row==0) table.columns else table.rows.getOrNull(row-1)
+        if(expected==null || line.size!=expected.size)
+            throw ImportIssue(table.name+" · строка "+(row+1)+" · неверный размер")
+        for((j,v) in expected.withIndex()) {
+            val text=v.orEmpty()
+            val actual=line[j].orEmpty()
+            val isNumber=row>0 && numeric(table.columns[j],text)
+            val reason=when {
+                isNumber!=numbers[j] -> if(isNumber) "ожидается число" else "ожидается текст"
+                isNumber -> if(text.toBigDecimal().compareTo(actual.toBigDecimal())==0) continue else "другое число"
+                text==actual -> continue
+                row==0 -> "другой заголовок"
+                table.name=="Итоги" && row==1 -> "сверьте период, оценку и клиента"
+                else -> "другое значение"
+            }
+            throw ImportIssue(table.name+" · "+column(j)+(row+1)+" · "+reason+". Журнал не изменён.")
+        }
+    }
+
+    private fun rows(parser:XmlPullParser,sheet:String,limit:Int,shared:List<String>,report:TableData?=null):List<List<String?>> {
         val result=mutableListOf<List<String?>>()
         var cells=0
         var line=mutableListOf<String?>()
@@ -180,16 +209,19 @@ object Exchange {
         var inRow=false
         var width=0
         var usedChars=0
+        val numbers=BooleanArray(80)
         while(parser.next()!=XmlPullParser.END_DOCUMENT) {
             val loc=sheet+" · "+column(line.size)+(result.size+1)
             if(parser.eventType==XmlPullParser.START_TAG) when(parser.name) {
                 "worksheet","cols","col","sheetData","is","sheetPr","outlinePr","pageSetUpPr","dimension",
                 "sheetViews","sheetView","selection","sheetFormatPr","pageMargins","pane","printOptions","pageSetup"->Unit
+                "autoFilter"->require(report!=null && !inRow && parser.depth==2)
                 // Calc adds these printing elements even for a blank header.
                 "headerFooter"->require(parser.depth==2 && !inRow)
                 "oddHeader","oddFooter"->require(parser.depth==3 && !inRow && parser.nextText().isBlank())
                 "row"->{
                     require(!inRow && parser.getAttributeValue(null,"r")== (result.size+1).toString())
+                    numbers.fill(false)
                     line=mutableListOf();inRow=true
                 }
                 "c"->{
@@ -222,6 +254,7 @@ object Exchange {
                     if(cellType=="s") require(value!=null)
                     usedChars+=value?.length ?: 0
                     require(usedChars<=32*1024*1024)
+                    numbers[line.size]=cellType=="n" && value!=null
                     line.add(if(cellType=="inlineStr") value.orEmpty() else value)
                     inCell=false
                 }
@@ -231,6 +264,7 @@ object Exchange {
                     cells+=width
                     require(cells<=limit)
                     while(line.size<width) line.add(null)
+                    if(report!=null) checkReportRow(report,result.size,line,numbers)
                     result.add(line)
                     inRow=false
                 }
@@ -258,7 +292,16 @@ object Exchange {
         return Xml.newPullParser().apply {setInput(checked)}
     }
 
-    fun read(bytes:ByteArray):Snapshot {
+    fun read(bytes:ByteArray):Snapshot=readBook(bytes,null)
+
+    // Checking a statement never produces an importable snapshot for the UI.
+    internal fun checkReport(bytes:ByteArray,expected:Snapshot):String {
+        val original=readBook(bytes,expected)
+        return "Отчёт совпадает с журналом · файл от "+original.day+" · листов "+expected.sheets.size+
+            " · строк "+expected.size()+". "+expected.sheets.firstOrNull {it.name=="Итоги"}?.rows?.firstOrNull()?.getOrNull(1).orEmpty()
+    }
+
+    private fun readBook(bytes:ByteArray,expected:Snapshot?):Snapshot {
         require(bytes.size<=MAX_FILE)
         val files=mutableMapOf<String,ByteArray>()
         val names=mutableSetOf<String>()
@@ -301,7 +344,17 @@ object Exchange {
         val fourteen=info.firstOrNull()?.firstOrNull()=="FinStock-14.1"
         val fifteen=info.firstOrNull()?.firstOrNull()=="FinStock-15.1"
         val encoded=info.firstOrNull()?.firstOrNull()==FORMAT
-        if(!legacy && !previous && !fourteen && !fifteen && !encoded && info.firstOrNull()?.firstOrNull()!="FinStock-16.1") throw ImportIssue("Нужна полная книга FinStock "+FORMAT)
+        if(expected!=null) {
+            if(info.firstOrNull()?.firstOrNull()!="Отчёт") throw ImportIssue("Для сверки нужен отчёт Excel. Полную книгу проверяйте отдельно.")
+            if(info.first().size!=3 || info.first()[2]!="Строк" || info.size!=expected.sheets.size+1)
+                throw ImportIssue("Проверьте состав отчёта и выбранного клиента")
+            expected.sheets.forEachIndexed {i,t->
+                val line=info[i+1]
+                if(line.size!=3 || line[1]!=t.name) throw ImportIssue("Лист "+(i+2)+" · ожидается "+t.name)
+                if(line[2]!=t.rows.size.toString()) throw ImportIssue(t.name+" · в журнале строк "+t.rows.size+". Сверьте период и клиента.")
+            }
+        } else if(!legacy && !previous && !fourteen && !fifteen && !encoded && info.firstOrNull()?.firstOrNull()!="FinStock-16.1")
+            throw ImportIssue("Нужна полная книга FinStock "+FORMAT)
         validateWorkbook(files,listOf("Описание")+info.drop(1).map {requireNotNull(it[1])})
         val day=LocalDate.parse(info.first()[1]).toString()
         var left=MAX_CELLS+4096
@@ -316,14 +369,17 @@ object Exchange {
                 val path=zip.nextEntry?.name ?: break
                 val line=index[path] ?: continue
                 val name=requireNotNull(line[1])
-                val entries=rows(sheetParser(zip),name,left,strings)
+                val table=expected?.sheets?.get(requireNotNull(line[0]).toInt()-2)
+                val entries=rows(sheetParser(zip),name,left,strings,table)
                 if(entries.isEmpty() || entries.size-1!=line[2]?.toIntOrNull()) throw ImportIssue(name+" · неверное число строк")
                 left-=entries.sumOf {it.size}
+                if(table!=null) continue
                 val body=entries.drop(1)
                 loaded[path]=TableData(name,entries.first().map {requireNotNull(it)},
                     if(encoded) body.map {row->row.map(::decodeText)} else body)
             }
         }
+        if(expected!=null) return expected.copy(day=day)
         val tables=index.keys.map {key->
             val t=loaded.getValue(key)
             if((legacy || previous || fourteen || fifteen) && t.name=="TradeLink") {

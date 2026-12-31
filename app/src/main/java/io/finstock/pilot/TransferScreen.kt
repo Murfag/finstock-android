@@ -86,6 +86,10 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         operation="transfer-check"
         chosen(uri)
     }
+    val reportInput=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
+        operation="check-report"
+        chosen(uri)
+    }
     fun read(uri:Uri)=requireNotNull(resolver.openInputStream(uri)).use {it.bounded()}
     LaunchedEffect(file,visible) {
         val uri=file
@@ -93,6 +97,17 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         file=null
         task {
             when(operation) {
+                "check-report"->{
+                    val first=parseDate(from)
+                    val last=parseDate(to)
+                    val selected=client
+                    val valuation=method
+                    withContext(Dispatchers.IO) {
+                        val bytes=read(uri)
+                        val source=statementRows(db.analytics(),first,last,valuation,selected)
+                        Exchange.checkReport(bytes,source)
+                    }
+                }
                 "transfer-check"->{
                     transferCheck=withContext(Dispatchers.IO) {
                         reviewFinanceTransfers(read(uri).decodeToString(throwOnInvalidSequence=true))
@@ -338,6 +353,10 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         if(trial==null && form.archive.isEmpty()) {
             HorizontalDivider()
             Text("Проверка на этом телефоне",style=MaterialTheme.typography.titleLarge)
+            Text("Для сверки выберите те же даты, оценку и клиента, что при выгрузке. Проверяются значения и числовые ячейки. Файл и журнал не изменятся.")
+            OutlinedButton({reportInput.launch(arrayOf("*/*"))},enabled=!pending && clients!=null && (client.isEmpty() || client in names)) {
+                Text("Сверить отчёт Excel с журналом")
+            }
             Text("Берутся все клиенты, даты и метод оценки выше. Копия восстанавливается во временной базе без сохранения файла и отправки. Проверка может занять несколько минут.")
             OutlinedButton({task {
                 val first=parseDate(from)

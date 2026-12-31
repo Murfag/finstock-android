@@ -33,6 +33,62 @@ class TransferDbTest {
         check("xl/styles.xml" !in full && "<autoFilter" !in full.getValue("xl/worksheets/sheet2.xml"))
         check(Exchange.read(Exchange.write(data))==data)
     }
+    @Test fun compareReportChecksNumericTypeTextIdAndBlankWithoutImport() {
+        val values=listOf("2026-03-01","=2+3","-15.30","0011","")
+        val table=TableData("Долги",listOf("Дата","Статья","Сумма, ₽","Документ","Примечание"),listOf(values))
+        val snap=Snapshot(listOf(table),"2026-04-01")
+        val source=Exchange.write(snap,true)
+        fun edit(before:String,after:String):ByteArray {
+            val out=java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(out).use {dest->
+                java.util.zip.ZipInputStream(source.inputStream()).use {src->
+                    while(true) {
+                        val entry=src.nextEntry ?: break
+                        dest.putNextEntry(java.util.zip.ZipEntry(entry.name))
+                        val xml=src.readBytes().decodeToString()
+                        if(entry.name=="xl/worksheets/sheet2.xml") {
+                            check(before in xml)
+                            dest.write(xml.replace(before,after).encodeToByteArray())
+                        } else dest.write(xml.encodeToByteArray())
+                        dest.closeEntry()
+                    }
+                }
+            }
+            return out.toByteArray()
+        }
+        fun reject(bytes:ByteArray,where:String) {
+            val error=runCatching {Exchange.checkReport(bytes,snap)}.exceptionOrNull()
+            check(error is ImportIssue && where in error.detail) {error.toString()}
+        }
+        check(Exchange.checkReport(source,snap.copy(day="2026-04-03")).contains("2026-04-01"))
+        Exchange.checkReport(edit("<v>-15.30</v>","<v>-15.3</v>"),snap)
+        Exchange.checkReport(edit("""<c r="E2" s="2" t="inlineStr"><is><t xml:space="preserve"></t></is></c>""",""),snap)
+        reject(edit("<v>-15.30</v>","<v>-15.31</v>"),"Долги · C2")
+        reject(edit("""t="n"><v>-15.30</v>""","""t="inlineStr"><is><t>-15.30</t></is>"""),"ожидается число")
+        reject(edit(">0011</t>",">11</t>"),"Долги · D2")
+        reject(edit("<v>-15.30</v>","<f>3-18.30</f><v>-15.30</v>"),"формулы")
+        reject(Exchange.write(snap),"нужен отчёт")
+        check(runCatching {Exchange.read(source)}.exceptionOrNull() is ImportIssue)
+        check(Exchange.read(Exchange.write(snap))==snap)
+    }
+
+    @Test fun compareReportChecksMinutesFilterAndColumnOrder() {
+        val sheet=TableData("Журнал работ",listOf("Дата","Минуты","Код записи"),
+            listOf(listOf("2026-03-05","30","0001"),listOf("2026-03-06",null,"0002")))
+        val snap=Snapshot(listOf(sheet))
+        val bytes=Exchange.write(snap,true)
+        check(Exchange.checkReport(bytes,snap).contains("строк 2"))
+        fun mismatch(other:TableData,detail:String) {
+            val error=runCatching {Exchange.checkReport(bytes,Snapshot(listOf(other)))}.exceptionOrNull()
+            check(error is ImportIssue && detail in error.detail)
+        }
+        mismatch(sheet.copy(rows=sheet.rows.take(1)),"в журнале строк 1")
+        mismatch(sheet.copy(rows=sheet.rows.reversed()),"A2")
+        mismatch(sheet.copy(columns=sheet.columns.reversed()),"A1")
+        mismatch(sheet.copy(rows=sheet.rows.map {listOf(it[0],"30",it[2])}),"B3")
+        mismatch(sheet.copy(name="Итоги"),"ожидается Итоги")
+    }
+
     @Test fun plannedTransfersValidateCurrencyDateAndOriginalRevision()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val j=db.journal()
