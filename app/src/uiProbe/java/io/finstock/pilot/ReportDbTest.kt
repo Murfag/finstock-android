@@ -781,6 +781,23 @@ class ReportDbTest {
         check(dealPeriodProbe().split(",").map {it.toLong()}.all {it>=0})
     }
 
+    @Test fun compactDatesKeepOpenBoundsEarlyYearsAndFallbackOrder() {
+        val rows=listOf("1999-12-31","0001-01-01","2000-02-29","9999-12-31","2026-01-01")
+            .mapIndexed {i,day->Deal("d"+i,"buyer",day)}
+        val outcomes=rows.associate {it.id to DealResult(500,0,it.day,null,400,null,null)}
+        val index=DealPeriodIndex(rows,outcomes)
+        check(index.select("0001-01-01","9999-12-31","")==rows)
+        check(index.select("0001-01-01","0001-01-01","")==listOf(rows[1]))
+        check(index.select("9999-12-31","9999-12-31","")==listOf(rows[3]))
+        check(index.select("","2000-02-29"," ")==rows.take(3))
+        check(index.select("2000-01-01","9999-12-31","missing").isEmpty())
+        val revised=outcomes+("d1" to outcomes.getValue("d1").copy(fulfilled="0000-01-01"))
+        check(DealPeriodIndex(rows,revised).select("0000-01-01","0000-01-01","")==listOf(rows[1]))
+        val legacy=outcomes+("d1" to outcomes.getValue("d1").copy(fulfilled="1999-12-31T12:00"))
+        check(DealPeriodIndex(rows,legacy).select("1999-12-31","2000-01-01","")==rows.take(2))
+        check(runCatching {index.select("2026-01-02","2026-01-01","")}.isFailure)
+    }
+
     @Test fun fulfillmentAndRecognitionShareOneRowAndKeepJournalOrder() {
         val day="2024-02-29"
         val later="2024-03-07"

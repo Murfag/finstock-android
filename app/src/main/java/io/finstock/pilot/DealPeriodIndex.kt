@@ -1,41 +1,68 @@
 package io.finstock.pilot
 
-// One immutable Analytics snapshot owns the index. An order date alone cannot
-// identify a reporting period: fulfillment and recognition can be months apart.
+// Canonical ISO dates already sort in calendar order. Keep that order in a
+// compact integer without allocating substrings or parsing calendar objects.
+// Unusual keys use the original string comparison, including open bounds.
+private fun dateOrderKey(day:String):Int {
+    if(day.length!=10 || day[4]!='-' || day[7]!='-') return -1
+    var value=0
+    for(i in 0..9) {
+        if(i==4 || i==7) continue
+        val digit=day[i]-'0'
+        if(digit !in 0..9) return -1
+        value=value*10+digit
+    }
+    return value
+}
+
+// The arrays are owned by one immutable Analytics snapshot. Position i always
+// refers to deals[i], so client filters and valuation comparisons stay aligned.
 internal class DealPeriodIndex(private val deals:List<Deal>,private val results:Map<String,DealResult>) {
-    private val events=java.util.TreeMap<String,MutableList<Int>>()
+    private val delivered=IntArray(deals.size)
+    private val earned=IntArray(deals.size)
+    private val compact:Boolean
+
     init {
-        for((position,deal) in deals.withIndex()) {
+        var valid=true
+        for((i,deal) in deals.withIndex()) {
             val result=results.getValue(deal.id)
-            val delivered=result.fulfilled ?: continue
-            events.getOrPut(delivered) {mutableListOf()}.add(position)
-            val earned=result.recognized
-            if(earned!=null && earned!=delivered) events.getOrPut(earned) {mutableListOf()}.add(position)
+            val date=result.fulfilled
+            val paid=result.recognized
+            delivered[i]=if(date==null) Int.MAX_VALUE else dateOrderKey(date)
+            earned[i]=when {
+                paid==null -> Int.MAX_VALUE
+                paid==date -> delivered[i]
+                else -> dateOrderKey(paid)
+            }
+            if(delivered[i]<0 || earned[i]<0) {
+                valid=false
+                break
+            }
         }
+        compact=valid
     }
 
     fun select(first:String,last:String,client:String):List<Deal> {
         require(first<=last)
-        if(events.isEmpty()) return emptyList()
-        // When the entire timeline is visible each fulfilled deal qualifies.
-        if(first<=events.firstKey() && last>=events.lastKey()) return deals.filter {
-            (client.isBlank() || it.customer==client) && results.getValue(it.id).fulfilled!=null
+        val start=dateOrderKey(first)
+        val end=dateOrderKey(last)
+        val all=client.isBlank()
+        if(!compact || start<0 || end<0) return deals.filter {deal->
+            if(!all && deal.customer!=client) return@filter false
+            val result=results.getValue(deal.id)
+            val done=result.fulfilled ?: return@filter false
+            done<=last && (result.recognized?.takeIf {it<=last} ?: done)>=first
         }
-        val positions=mutableListOf<Int>()
-        for((day,bucket) in events.subMap(first,true,last,true)) {
-            for(position in bucket) {
-                val deal=deals[position]
-                if(client.isNotBlank() && deal.customer!=client) continue
-                val result=results.getValue(deal.id)
-                // A delivery that is still unpaid at the cutoff is expected
-                // on its delivery date. Once recognized, count it once on the
-                // recognition date even if both events are inside the window.
-                val effective=result.recognized?.takeIf {it<=last} ?: result.fulfilled
-                if(day==effective) positions.add(position)
-            }
+        val rows=ArrayList<Deal>()
+        for(i in delivered.indices) {
+            val done=delivered[i]
+            if(done>end) continue
+            // Until full payment, include a delivery only in its own period.
+            val paid=earned[i]
+            if((if(paid<=end) paid else done)<start) continue
+            val deal=deals[i]
+            if(all || client==deal.customer) rows.add(deal)
         }
-        // Keep Room's original row order for drill-down and valuation comparisons.
-        positions.sort()
-        return positions.map {deals[it]}
+        return rows
     }
 }

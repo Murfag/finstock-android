@@ -548,10 +548,10 @@ def main():
     if not series or not extended or "result=PASS-TRANSFER" not in timing:
         print(adb("shell", "logcat", "-d", "-s", "FinStockTest:E")[-1400:])
         raise RuntimeError("Synthetic volume check failed")
-    matches = re.search(r"dealWindows=([0-9]+,[0-9]+,[0-9]+)", timing)
+    matches = re.search(r"dealWindows=([0-9]+(?:,[0-9]+){11})", timing)
     if not matches:
-        raise RuntimeError("Missing deal index check")
-    print("PASS API", sdk, "12600 deals 12 weekly windows us (build,full,indexed)", matches.group(1))
+        raise RuntimeError("Missing deal selector comparison")
+    print("PASS API", sdk, "12600 deals medians us (scan,tree,compact x build,first,queries,total)", matches.group(1))
     for rows, key in ((4200, "shortWindows"), (12600, "longWindows")):
         bounds = re.search(key + r"=([0-9]+,[0-9]+)", timing)
         if not bounds:
