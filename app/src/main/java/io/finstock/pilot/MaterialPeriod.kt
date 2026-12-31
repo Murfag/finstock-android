@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 // The signed effect is shown only when the stage is confirmed.
 internal fun Analytics.confirmedLoss(c:Completion,valuation:Evaluation):Figure {
     require(c.totalLoss)
-    val moves=events[c.id].orEmpty().filter {it.reason==USE}
+    val moves=stageDebits[c.id].orEmpty()
     val amount=if(moves.isEmpty()) null else moves.fold<StockMove,Long?>(c.direct) {sum,m->
         val cost=valuation.movements[m.id]
         if(sum==null || cost==null) null else Math.addExact(sum,cost)
@@ -47,8 +47,8 @@ internal fun Analytics.materialPeriod(first:String,last:String,method:String):Ma
     val impact=mutableListOf<Figure>()
     for(c in sales.shop.stages) {
         if(!c.totalLoss || c.day<first) continue
-        for(m in events[c.id].orEmpty()) {
-            if(m.reason!=USE || m.day>last) continue
+        for(m in stageDebits[c.id].orEmpty()) {
+            if(m.day>last) continue
             val item=sales.items.getValue(m.item)
             val variant=sales.trade.item(item.variant)
             val unit=sales.stock.catalog.typeOf(variant).unit
@@ -94,7 +94,7 @@ internal fun Analytics.issueTrace(row:Figure,method:String,end:String)=
 
 internal fun Analytics.issueTrace(key:IssueKey,method:String,end:String):IssueTrace {
     require(key.movement.isNotBlank())
-    val m=events.getValue(key.stage).single {it.id==key.movement && it.reason==USE && it.day<=end}
+    val m=stageDebits.getValue(key.stage).single {it.id==key.movement && it.day<=end}
     val item=sales.items.getValue(m.item)
     val history=mutableListOf<StockMove>()
     for(event in sales.stock.moves) {
@@ -160,7 +160,7 @@ private fun TraceBody(trail:IssueTrace,method:String) {
     Text("История экземпляра до выбранного списания включительно")
     Text("Для каждого движения указана стоимость по экземпляру.")
     ReportPage(trail.history) {event->
-        Text(dateLabel(event.day)+" · "+event.reason+" · "+event.before+" → "+event.after+" "+trail.unit+
+        Text(dateLabel(event.day)+" · "+event.reasonLabel+" · "+event.before+" → "+event.after+" "+trail.unit+
             " · "+rubles(event.amount))
         Text("Основание · "+event.reference.ifBlank {event.action},style=MaterialTheme.typography.bodySmall)
     }

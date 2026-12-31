@@ -81,6 +81,15 @@ const val RECEIPT="Приход"
 const val SHIP="Отгрузка"
 const val USE="На производство"
 
+// Completion and Handover IDs are local to their own tables. Both can debit
+// material using USE, so a reference alone cannot identify the source.
+internal val StockMove.stageDebit:Boolean
+    get()=reason==USE && action=="use/"+reference+"/"+place
+internal val StockMove.handoverDebit:Boolean
+    get()=(reason==SHIP || reason==USE) && action=="delivery/"+reference
+internal val StockMove.reasonLabel:String
+    get()=if(reason==USE && handoverDebit) "На услугу" else reason
+
 data class StockDocument(val movement:String,val bill:String?,val production:String?,val sale:String?) {
     val caption get()=when {
         bill!=null -> "Открыть закупку"

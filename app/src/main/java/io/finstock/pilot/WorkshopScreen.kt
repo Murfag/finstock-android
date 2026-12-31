@@ -315,7 +315,7 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
                 for(c in history) {
                     HorizontalDivider()
                     Text(dateLabel(c.day)+" · Этап "+c.stage+" · "+c.note,style=MaterialTheme.typography.titleMedium)
-                    val movements=s.moves.filter {it.reference==c.id}
+                    val movements=s.moves.filter {it.reference==c.id && (it.stageDebit || it.reason=="Выпуск")}
                     if(c.totalLoss) {
                         Text("Полная потеря")
                         movements.firstOrNull {it.reason==USE}?.let {Text(lossDates(it.day,c.day))}
@@ -357,7 +357,7 @@ private fun StageEditor(dao:WorkshopDao,s:Stock,d:ShopData,c:Completion,submit:(
     val main=d.plans.first {it.batch==c.batch && it.stage==c.stage && it.role==INPUT}
     var day by remember(c) {mutableStateOf(dateLabel(c.day))}
     var consumedOn by remember(c,s) {mutableStateOf(
-        s.moves.firstOrNull {it.reference==c.id && it.reason==USE && it.day!=c.day}?.let {dateLabel(it.day)}.orEmpty()
+        s.moves.firstOrNull {it.reference==c.id && it.stageDebit && it.day!=c.day}?.let {dateLabel(it.day)}.orEmpty()
     )}
     var span by remember(c) {mutableStateOf(c.span)}
     var estimated by remember(c) {mutableStateOf(c.estimated)}

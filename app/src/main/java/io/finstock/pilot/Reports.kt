@@ -75,7 +75,7 @@ fun SalesState.replay(method:String,end:String,usage:Map<String,List<Usage>>):Ev
             else->queue.issueCost(-delta)
         }
         costs[m.id]=charge
-        if(m.reason==USE) inputs.getOrPut(m.reference) {mutableListOf()}.add(m.copy(amount=charge))
+        if(m.stageDebit) inputs.getOrPut(m.reference) {mutableListOf()}.add(m.copy(amount=charge))
     }
     // A report only needs the closing value. Folding all open layers after every
     // receipt would visit n*(n+1)/2 entries for n rolls on the same shelf.
@@ -189,7 +189,7 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
     }
     internal val stageProducts by lazy {sales.shop.outputs.groupBy {it.action}}
     internal val stageHours by lazy {sales.shop.times.groupBy {it.reference}}
-    val events by lazy {sales.stock.moves.filter {it.reason in listOf(SHIP,USE)}.groupBy {it.reference}}
+    internal val stageDebits by lazy {sales.stock.moves.filter {it.stageDebit}.groupBy {it.reference}}
     val shipments by lazy {sales.data.transfers.groupBy {it.deal}}
     // An Analytics value is an immutable database snapshot. Keep only the last
     // closing date and at most one replay per method. A new snapshot (or copy)
@@ -351,7 +351,7 @@ fun Analytics.compareWork(result:PeriodResult,by:String):List<WorkResult> {
     val orders=sales.data.orders.associateBy {it.id}
     val products=sales.stock.catalog.variants.associateBy {it.id}
     val transfers=sales.data.transfers.associate {it.id to it.deal}
-    val sources=sales.stock.moves.filter {it.reason==SHIP}.groupBy {transfers[it.reference]}
+    val sources=sales.stock.moves.filter {it.reason==SHIP && it.handoverDebit}.groupBy {transfers[it.reference]}
     fun key(d:Deal):String=when(by) {
         "Заказ"->if(d.orderId.isBlank()) "Вне заказов" else d.orderId
         "Товар или услуга"->when {

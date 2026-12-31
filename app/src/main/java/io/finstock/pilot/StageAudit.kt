@@ -25,7 +25,7 @@ internal fun Analytics.pendingMaterials(method:String,end:String)=
 internal fun Analytics.stageAudit(c:Completion,method:String,end:String):StageAudit {
     require(c.day<=end)
     val values=closing(method,end).movements
-    val issued=events[c.id].orEmpty().filter {it.reason==USE && c.validConsumptionDay(it.day)}.associateBy {it.item}
+    val issued=stageDebits[c.id].orEmpty().filter {c.validConsumptionDay(it.day)}.associateBy {it.item}
     val received=stageReceipts[c.id].orEmpty().filter {it.day==c.day}.associateBy {it.item}
     fun line(id:String,qty:String,move:StockMove?,note:String):StageLine {
         val x=sales.items.getValue(id)

@@ -13,7 +13,9 @@ internal fun SalesState.checkSales() {
     val customers=trade.data.directory.map {it.id}.toSet()
     val variants=stock.catalog.variants.associateBy {it.id}
     val units=stock.catalog.units.associateBy {it.symbol}
-    val dispatched=stock.moves.filter {it.reason==SHIP || it.reason==USE}.groupBy {it.reference}
+    // Exclude only valid stage issues. A damaged delivery must still be
+    // rejected, including a service whose consumables are optional.
+    val dispatched=stock.moves.filter {(it.reason==SHIP || it.reason==USE) && !it.stageDebit}.groupBy {it.reference}
     fun expect(ok:Boolean,where:String) {if(!ok) throw ImportIssue(where)}
     fun product(p:Sold,at:String) {
         val v=variants[p.variant] ?: throw ImportIssue(at+" · variant · нет товара")

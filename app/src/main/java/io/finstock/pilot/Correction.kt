@@ -21,7 +21,7 @@ internal fun reviewStage(s:Stock,d:ShopData,c:Completion,used:List<Usage>,change
     val batch=d.batches.single {it.id==c.batch}
     val history=d.stages.filter {it.batch==batch.id}
     guard(history.lastOrNull()==c,"Завершение изменено или есть следующий этап. Обновите задание.")
-    val oldDay=s.moves.first {it.reference==c.id && it.reason==USE}.day
+    val oldDay=s.moves.first {it.reference==c.id && it.stageDebit}.day
     val consumed=change.consumptionDay ?: if(oldDay==c.day) day else oldDay
     guard(c.copy(day=day).validConsumptionDay(consumed),"Проверьте даты расхода и подтверждения потери")
     guard(history.dropLast(1).all {it.day<=consumed},"Нельзя перенести раньше предыдущего этапа")
@@ -41,7 +41,7 @@ internal fun reviewStage(s:Stock,d:ShopData,c:Completion,used:List<Usage>,change
         guard(qty.signum()>0,"Количество должно быть положительным")
         val prefix=(if(input) "Расход" else "Выпуск")+" · "+v.name+" · "+id.take(8)
         val rows=events.getValue(id)
-        guard(rows.last().reference==c.id && rows.last().reason==(if(input) USE else "Выпуск"),
+        guard(rows.last().reference==c.id && (if(input) rows.last().stageDebit else rows.last().reason=="Выпуск"),
             prefix+". Есть последующее движение. Исправление заблокировано.")
         guard(rows.dropLast(1).all {it.day<=consumed},prefix+". Дата раньше поступления или списания.")
         guard(s.places.any {it.id==x.place && !it.archived},prefix+". Склад в архиве.")

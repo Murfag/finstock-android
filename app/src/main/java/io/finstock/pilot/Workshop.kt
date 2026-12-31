@@ -222,7 +222,7 @@ class Workshop(val db:PilotDb) {
     suspend fun reprice()=db.withTransaction {
         for(c in dao.finished().filterNot {it.totalLoss}) {
             val out=dao.output(c.id)
-            val events=stock.moves().filter {it.reference==c.id && it.reason==USE}
+            val events=stock.moves().filter {it.reference==c.id && it.stageDebit}
             val costs=costsByOutput(c.direct,dao.used(c.id),events,out.map {number(it.weight,12)},out.map {it.direct})
             out.forEachIndexed {i,p->stock.revalue(p.item,costs[i])}
         }
@@ -236,7 +236,7 @@ data class ShopData(val batches:List<Production>,val stages:List<Completion>,val
     fun minutesByItem(stock:Stock,end:String="9999-12-31"):Map<String,BigDecimal> {
         val result=mutableMapOf<String,BigDecimal>()
         val items=stock.items.associateBy {it.id}
-        val events=stock.moves.filter {it.reason==USE}.groupBy {it.reference}
+        val events=stock.moves.filter {it.stageDebit}.groupBy {it.reference}
         // Filter before carrying work through intermediate products and splitting between outputs.
         val logs=times.asSequence().filter {it.day<=end}.groupBy {it.reference}
         val made=outputs.groupBy {it.action}

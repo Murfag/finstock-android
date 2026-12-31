@@ -317,6 +317,66 @@ class WorkshopDbTest {
         }
     }
 
+    @Test fun matchingStageAndServiceNumbersKeepSeparateCostsThroughWorkbookRestore()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val issue="2026-03-31"
+        val visit="2026-04-02"
+        val close="2026-04-04"
+        suspend fun verify(db:PilotDb) {
+            val a=db.analytics()
+            val source=a.sales.stock.items.single()
+            val stage=a.sales.shop.stages.single()
+            val service=a.sales.data.deals.single()
+            val charges=a.dealMoves(service.id,close)
+            check(charges.single().action=="delivery/zero" && charges.single().reasonLabel=="На услугу")
+            check(a.results.getValue(service.id).earned==5000L)
+            for(method in methods) {
+                val cost=a.materialPeriod(issue,close,method)
+                check(cost.issued.single().day==issue && cost.impact.sumKnown()==-5700L)
+                check(a.stageAudit(stage,method,close).total==5700L)
+                check(a.dealDetail(service.id,close,method).inventory==5000L)
+                check(a.report(visit,visit,method).net==5000L)
+                check(a.report(visit,close,method).net== -700L)
+                val flow=a.stockTurnover(issue,close,method)
+                check(flow.outgoing.sumKnown()==-10000L && flow.outgoing.size==2)
+                check(flow.outgoing.map {it.document}.toSet()==setOf("zero"))
+                check(flow.outgoing.map {it.stockMove}.toSet().size==2)
+                check(flow.outgoing.last().title.contains("На услугу"))
+                val statement=statementRows(a,issue,close,method)
+                check(statement.table("Этапы производства").rows.single()[2]=="57.00")
+                check(statement.table("Расчёт сделок").rows.size==2)
+            }
+            val change=StageChange(close,mapOf(source.id to "1"),"",false,"Недопустимая правка",consumptionDay=issue)
+            val failure=runCatching {reviewStage(a.sales.stock,a.sales.shop,stage,db.workshopDao().used(stage.id),change)}
+            check(failure.exceptionOrNull() is StageIssue && failure.exceptionOrNull()?.message.orEmpty().contains("последующее движение"))
+        }
+        fresh().withDatabase {db->
+            splitLossExample(db)
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.tradeDao().saveParty(Party("client","Клиент",supplier=false,customer=true))
+            val sales=Sales(db)
+            val item=db.stockDao().items().single()
+            sales.create(Deal("visit","client",visit,service="Уход"),listOf(Sold("visit","work","1","100","услуга")))
+            sales.deliver(Handover("zero","visit",visit,"s"),mapOf(item.id to "1"))
+            sales.receipt("client",SettlementInput("",visit,10000L,"card"),mapOf("visit" to 10000L))
+            verify(db)
+            val saved=Exchange.read(Exchange.write(db.exportAll()))
+            fresh().withDatabase {copy->
+                copy.replace(copy.inspect(saved))
+                verify(copy)
+                check(copy.inspect(saved).same)
+                val bad=saved.copy(sheets=saved.sheets.map {sheet->
+                    if(sheet.name!="StockMove") sheet else sheet.copy(rows=sheet.rows.map {row->
+                        val col=sheet.columns.indexOf("action")
+                        if(row[col]=="delivery/zero") row.toMutableList().apply {set(col,"delivery/unrelated")} else row
+                    })
+                })
+                check(runCatching {copy.inspect(bad)}.exceptionOrNull() is ImportIssue)
+                check(copy.inspect(saved).same)
+            }
+        }
+    }
+
     @Test fun confirmedTotalLossIsExpensedOnce()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val day="2026-04-04"

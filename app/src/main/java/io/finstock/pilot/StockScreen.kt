@@ -166,7 +166,7 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                 }
                 for(m in events) {
                     HorizontalDivider()
-                    Text(dateLabel(m.day)+" · "+m.reason)
+                    Text(dateLabel(m.day)+" · "+m.reasonLabel)
                     Text(m.before+" → "+m.after+" · "+(m.amount?.let { display(it)+" ₽" } ?: "Стоимость неизвестна"))
                     Text(m.reference.ifBlank { m.action },style=MaterialTheme.typography.bodySmall)
                     links[m.id]?.let {link->

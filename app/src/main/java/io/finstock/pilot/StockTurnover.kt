@@ -25,7 +25,7 @@ internal fun Analytics.stockTurnover(first:String,last:String,method:String):Sto
         }
         val delta=number(m.after)-number(m.before)
         val adding=delta.signum()>0
-        val title=name+" · "+places.getValue(m.place).name+" · "+m.reason+" · "+delta.abs().label()+" "+unit+
+        val title=name+" · "+places.getValue(m.place).name+" · "+m.reasonLabel+" · "+delta.abs().label()+" "+unit+
             (if(item.batch.isBlank()) "" else " · "+item.batch)+" · "+item.id
         val amount=amounts[m.id]?.let {if(adding) it else Math.negateExact(it)}
         val line=Figure(m.day,title,amount,m.reference.ifBlank {m.action},item.variant to m.place,stockMove=m.id)
@@ -103,7 +103,7 @@ internal fun StockProofDetails(a:Analytics,row:Figure,method:String) {
         val first=requireNotNull(trace.physical)
         Text("Поступление экземпляра · "+dateLabel(first.day)+" · "+first.after+" "+unit+" · "+rubles(first.amount))
         trace.bill?.let {PurchaseSourceText(it,unit)}
-        if(m.reason==USE && m.action.startsWith("use/") && a.events[m.reference].orEmpty().any {it.id==m.id}) {
+        if(m.stageDebit) {
             var show by remember(m.id) {mutableStateOf(false)}
             TextButton({show=!show}) {Text(if(show) "Скрыть историю" else "Проследить расход сырья")}
             if(show) MaterialSource(a,IssueKey(m.reference,m.id),method,row.day)

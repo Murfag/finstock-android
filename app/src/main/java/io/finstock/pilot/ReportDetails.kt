@@ -70,7 +70,7 @@ fun LotDetails(a:Analytics,row:Figure,method:String) {
             var open by remember(x.item.id) {mutableStateOf(false)}
             TextButton({open=!open}) {Text(if(open) "Свернуть" else "Движения · "+x.events.size)}
             if(open) ReportPage(x.events) {m->
-                Text(dateLabel(m.day)+" · "+m.reason+" · "+m.before+" → "+m.after+" "+unit+" · "+rubles(m.amount)+" · "+m.action.take(8))
+                Text(dateLabel(m.day)+" · "+m.reasonLabel+" · "+m.before+" → "+m.after+" "+unit+" · "+rubles(m.amount)+" · "+m.action.take(8))
             }
         }
     }

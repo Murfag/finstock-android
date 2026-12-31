@@ -6,7 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal fun Analytics.dealMoves(id:String,end:String):List<StockMove> =
-    shipments[id].orEmpty().filter {it.day<=end}.flatMap {events[it.id].orEmpty()}
+    shipments[id].orEmpty().filter {it.day<=end}.flatMap {sales.movementsByRef[it.id].orEmpty()}
 
 private fun inventoryCost(moves:List<StockMove>,valuation:Evaluation?):Long? {
     var total=0L

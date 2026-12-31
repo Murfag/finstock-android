@@ -66,7 +66,7 @@ data class SalesState(val trade:TradeState,val data:ClientData,val shop:ShopData
     private val shipmentsById by lazy {data.delivered.groupBy {it.delivery}}
     private val paymentsByDeal by lazy {data.credits.groupBy {it.deal}}
     private val timings by lazy {shop.times.groupBy {it.reference}}
-    private val movementsByRef by lazy {stock.moves.filter {it.reason==SHIP || it.reason==USE}.groupBy {it.reference}}
+    internal val movementsByRef by lazy {stock.moves.filter {it.handoverDebit}.groupBy {it.reference}}
     fun sold(id:String)=byDeal[id].orEmpty()
     fun shipments(id:String):List<Delivered> {
         return handovers[id].orEmpty().flatMap {shipmentsById[it.id].orEmpty()}
