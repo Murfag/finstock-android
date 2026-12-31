@@ -106,6 +106,19 @@ class MigrationDbTest {
             check(loanFlow.incoming.pmMoney()=="900,00" && loanFlow.outgoing.pmMoney()=="1200,00")
             check(transfer.statements.single().closing==970000L)
             db.replace(transfer.trial)
+            val source=db.exportAll()
+            val crossed=source.copy(sheets=source.sheets.map {table->
+                if(table.name!="SourceRow") table else table.copy(rows=table.rows.map {row->
+                    val index=table.columns.indexOf("raw")
+                    row.toMutableList().apply {
+                        set(index,row[index]?.replace("\"arrearId\":\"out\"","\"arrearId\":\"in\""))
+                    }
+                })
+            })
+            check(crossed!=source)
+            val rejected=runCatching {db.inspect(crossed)}.exceptionOrNull()
+            check(rejected is ImportIssue && "SourceRow" in rejected.detail)
+            check(db.exportAll().sheets==source.sheets)
             val book=db.journal().ledger()
             check(book.balances==mapOf("pm-11" to 970000L,"loan-out" to 30000L,"loan-in" to 0L))
             check(book.wallets.single {it.archived}.id=="loan-in")
@@ -1050,25 +1063,7 @@ class MigrationDbTest {
             check(db.exportAll().sheets==changed.sheets && db.sourceDao().rows().isEmpty())
         } finally {db.close()}
     }
-}
 
-// Shared with the report UI test. Includes a repayment on the following day.
-internal val financeLoanSample="""{"version":2,
-            "accounts":[{"id":11,"name":"Дом","active":1,"currencyId":1,"balance":"10000.0"}],
-            "currencies":[{"id":1,"shortName":"руб.","point":0}],
-            "categories":[],"transfers":[],
-            "arrears":[{"id":"out","available":1,"accountId":11,"name":"Выданный"},
-                {"id":"in","available":1,"accountId":11,"name":"Полученный"}],
-            "transactions":[
-                {"id":"a","available":1,"source":2,"type":2,"sum":"500","date":"1704067200000","accountId":11},
-                {"id":"b","available":1,"source":3,"type":1,"sum":"200","date":"1704067300000","accountId":11},
-                {"id":"c","available":1,"source":2,"type":1,"sum":"700","date":"1704067400000","accountId":11},
-                {"id":"d","available":1,"source":3,"type":2,"sum":"700","date":"1704153900000","accountId":11}],
-            "arrear_transaction_relations":[
-                {"id":1,"arrearId":"out","transactionId":"a"},
-                {"id":2,"arrearId":"out","transactionId":"b"},
-                {"id":3,"arrearId":"in","transactionId":"c"},
-                {"id":4,"arrearId":"in","transactionId":"d"}]}""
     @Test fun replayChecksUnpostedValuesAndOriginalFinanceRevisions()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {
@@ -1143,3 +1138,21 @@ internal val financeLoanSample="""{"version":2,
         } finally {db.close()}
     }
 }
+
+// Shared with the report UI test. Includes a repayment on the following day.
+internal val financeLoanSample="""{"version":2,
+            "accounts":[{"id":11,"name":"Дом","active":1,"currencyId":1,"balance":"10000.0"}],
+            "currencies":[{"id":1,"shortName":"руб.","point":0}],
+            "categories":[],"transfers":[],
+            "arrears":[{"id":"out","available":1,"accountId":11,"name":"Выданный"},
+                {"id":"in","available":1,"accountId":11,"name":"Полученный"}],
+            "transactions":[
+                {"id":"a","available":1,"source":2,"type":2,"sum":"500","date":"1704067200000","accountId":11},
+                {"id":"b","available":1,"source":3,"type":1,"sum":"200","date":"1704067300000","accountId":11},
+                {"id":"c","available":1,"source":2,"type":1,"sum":"700","date":"1704067400000","accountId":11},
+                {"id":"d","available":1,"source":3,"type":2,"sum":"700","date":"1704153900000","accountId":11}],
+            "arrear_transaction_relations":[
+                {"id":1,"arrearId":"out","transactionId":"a"},
+                {"id":2,"arrearId":"out","transactionId":"b"},
+                {"id":3,"arrearId":"in","transactionId":"c"},
+                {"id":4,"arrearId":"in","transactionId":"d"}]}"""

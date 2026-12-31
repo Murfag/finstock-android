@@ -45,11 +45,10 @@ internal fun verifyReplaySource(text:String,finance:Boolean,archive:List<SourceR
 private data class Origin(val archive:SourceRow,val pm:PmRow)
 
 internal data class ImportedPayment(val line:Int,val day:String,val kind:Int,val amount:Long,
-    val wallet:String?,val target:String?=null,val received:Long?=null) {
+    val wallet:String,val target:String?=null,val received:Long?=null) {
     fun check(day:String,kind:Int,amount:Long,wallet:String,target:String?,received:Long?,fee:Boolean) {
         if(this.day!=day || this.kind!=kind || this.amount!=amount || this.received!=received || fee ||
-            (this.wallet?.let {it!=wallet} ?: !wallet.startsWith("loan-")) ||
-            (this.target?.let {it!=target} ?: if(kind==2) target?.startsWith("loan-")!=true else target!=null))
+            this.wallet!=wallet || this.target!=target)
             mismatch(line,"первая версия движения не совпадает с FinancePM")
     }
 }
@@ -62,6 +61,9 @@ internal fun List<SourceRow>.originalPayments(wallets:Map<String,Wallet>):Mutabl
     val accounts=mutableSetOf<String>()
     val legs=mutableMapOf<String,Origin>()
     val transfers=mutableListOf<Origin>()
+    val loans=mutableSetOf<String>()
+    val loanAccounts=mutableMapOf<String,String>()
+    val repayments=mutableListOf<Origin>()
     fun add(id:String,payment:ImportedPayment) {
         if(payments.put(id,payment)!=null) mismatch(payment.line,"повтор документа")
     }
@@ -76,14 +78,18 @@ internal fun List<SourceRow>.originalPayments(wallets:Map<String,Wallet>):Mutabl
                     if(!accounts.add(id) || wallets[id]?.opening!=r.opening())
                         mismatch(row.line,"проверьте начальный остаток и идентификатор счёта")
                 }
+                "arrears" -> if(row.type==LOAN_IMPORTED && !loans.add(r.id))
+                    mismatch(row.line,"повтор займа")
+                "arrear_transaction_relations" -> if(row.type==LOAN_IMPORTED &&
+                    loanAccounts.put(r["transactionId"],r["arrearId"])!=null)
+                    mismatch(row.line,"двойная привязка к займу")
                 "transactions" -> when(row.type) {
-                    "Операция",LOAN_IMPORTED -> {
+                    LOAN_IMPORTED -> repayments.add(Origin(row,r))
+                    "Операция" -> {
                         val money="pm-"+r["accountId"]
                         val sent=r.kind()==0
                         val sum=r.minor("sum")
-                        if(row.type==LOAN_IMPORTED) add("pm-d-"+r.id,ImportedPayment(row.line,row.day,2,-sum,
-                            if(sent) money else null,if(sent) null else money,sum))
-                        else add("pm-t-"+r.id,ImportedPayment(row.line,row.day,r.kind(),if(sent) -sum else sum,money))
+                        add("pm-t-"+r.id,ImportedPayment(row.line,row.day,r.kind(),if(sent) -sum else sum,money))
                     }
                     "Перевод" -> if(legs.put(r.id,Origin(row,r))!=null) mismatch(row.line,"повтор стороны перевода")
                 }
@@ -92,6 +98,20 @@ internal fun List<SourceRow>.originalPayments(wallets:Map<String,Wallet>):Mutabl
         } catch(e:ImportIssue) {throw e}
         catch(_:Exception) {mismatch(row.line,"некорректные данные FinancePM")}
     }
+    for((row,r) in repayments) {
+        try {
+            val loanId=loanAccounts.remove(r.id)
+            if(loanId==null || loanId !in loans) mismatch(row.line,"не найден исходный заём")
+            val loan="loan-"+loanId
+            val wallet="pm-"+r["accountId"]
+            val sent=r.kind()==0
+            val sum=r.minor("sum")
+            add("pm-d-"+r.id,ImportedPayment(row.line,row.day,2,-sum,
+                if(sent) wallet else loan,if(sent) loan else wallet,sum))
+        } catch(e:ImportIssue) {throw e}
+        catch(_:Exception) {mismatch(row.line,"некорректные данные платежа по займу")}
+    }
+    if(loanAccounts.isNotEmpty()) throw ImportIssue("SourceRow · отсутствует платёж по займу")
     for((row,transfer) in transfers) {
         val from=legs.remove(transfer["transactionIdFrom"]) ?: mismatch(row.line,"нет списания по переводу")
         val to=legs.remove(transfer["transactionIdTo"]) ?: mismatch(row.line,"нет зачисления по переводу")
