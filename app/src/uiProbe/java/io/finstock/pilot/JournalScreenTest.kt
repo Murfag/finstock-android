@@ -567,6 +567,47 @@ class JournalScreenTest {
         ui.onNodeWithTag("monthly-results").assertExists()
     }
 
+    @Test fun accountPurposeAndTagKeepOneExpenseAndTheFullClosingBalance() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val j=db.journal()
+            j.commit(Draft(kind=0,wallet="card",amount="200",label="Продукты",tags="Дом"))
+            j.commit(Draft(kind=0,wallet="card",amount="350",label="Доставка",business=true,tags="Заказ, Юг"))
+            j.commit(Draft(kind=0,wallet="card",amount="40",label="Тара",business=true,tags="Заказ"))
+            j.commit(Draft(kind=1,wallet="card",amount="90",label="Подарок"))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Деньги")
+        revealBatch("Всего · Расходы · 590,00 ₽")
+        tapBatch("Счёт отчёта · Все счета")
+        tapBatch("Карта · RUB")
+        tapBatch("Назначение · Все операции")
+        tapBatch("ИП")
+        revealBatch("Всего · Расходы · 390,00 ₽")
+        tapBatch("Метка операции · Все метки")
+        tapBatch("«Юг»")
+        revealBatch("Движения по отбору · Карта · -350,00 ₽")
+        revealBatch("На конец · 9500,00 RUB")
+        ui.onNodeWithText("Всего 0,00 USD").assertDoesNotExist()
+        tapBatch("Всего · Расходы · 350,00 ₽")
+        revealBatch("Расшифровка · 350,00 ₽")
+        ui.onNodeWithText("Доставка",substring=true).assertExists()
+        ui.onNodeWithText("Тара",substring=true).assertDoesNotExist()
+        tapBatch("Назад")
+        revealBatch("Счёт отчёта · Карта · RUB")
+        revealBatch("Метка операции · «Юг»")
+        tapBatch("Назначение · ИП")
+        tapBatch("Личные")
+        revealBatch("По этому отбору движений нет.")
+        revealBatch("На конец · 9500,00 RUB")
+        tapBatch("Сбросить отбор денег")
+        revealBatch("Всего · Расходы · 590,00 ₽")
+        revealBatch("Всего 0,00 USD")
+        revealBatch("Всего · Поступления · 90,00 ₽")
+    }
+
     @Test fun walletReportKeepsCurrencyAndTransferLegOnReturn() {
         val db=(ui.activity.application as PilotApplication).db
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {

@@ -109,7 +109,8 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     val taxRows=remember(model,mode,applied) {ReportLoad<List<TaxClosing>>()}
     val cardRows=remember(model,mode,applied) {ReportLoad<List<StatementReview>>()}
     val accountRows=remember(model,mode,applied) {ReportLoad<List<WalletPeriod>>()}
-    val cashRows=remember(model,mode,applied) {ReportLoad<CashGroups>()}
+    var cashFilter by remember {mutableStateOf(CashSelection())}
+    val cashRows=remember(model,mode,applied,cashFilter,group) {ReportLoad<CashView>()}
     val clientRows=remember(model,mode,applied) {ReportLoad<List<ClientFigures>>()}
     val customerRows=remember(model,mode,applied) {ReportLoad<CustomerClosing>()}
     val carrierRows=remember(model,mode,applied) {ReportLoad<CarrierClosing>()}
@@ -268,18 +269,45 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     Bars(r.earned,::selectRows)
                 }
                 "Деньги"-> {
-                    Text("Остатки на "+last,style=MaterialTheme.typography.titleMedium)
-                    Text("Суммы в валюте счёта и их учётная стоимость. Остатки включают начальные суммы и долги по картам.")
-                    Text("Нажмите на итог в валюте или конечный остаток. В расшифровке суммы показаны в рублях с учётом начального остатка. Движения показаны отдельно.")
-                    if(client.isNotBlank()) Text("Здесь показаны все кошельки. Выбор клиента действует на сделки и доходность.")
                     val periods by accountRows.read(range) {
                         withContext(Dispatchers.Default) {a.book.walletPeriods(range)}
                     }
                     val accounts=periods
                     if(accounts==null) {LinearProgressIndicator();return@Sheet}
                     val wallets=remember(accounts) {accounts.moneyAccounts()}
+                    Choice("Группировка",group,listOf("Категория","Кошелёк","Месяц","День","Метка"),{it}) {group=it}
+                    val order=chartOrder()
+                    val filter=cashFilter
+                    val grouping=group
+                    val current by key(range,grouping,filter) {
+                        cashRows.read(range,grouping) {
+                            withContext(Dispatchers.Default) {filter.applyTo(accounts,grouping)}
+                        }
+                    }
+                    val view=current
+                    if(view==null) {LinearProgressIndicator();return@Sheet}
+                    val names=remember(wallets) {wallets.associate {it.wallet.id to it.name}}
+                    Choice("Счёт отчёта",filter.account,listOf("")+names.keys,
+                        {if(it.isEmpty()) "Все счета" else names[it] ?: "Нет в периоде"}) {
+                        cashFilter=filter.copy(account=it)
+                    }
+                    Choice("Назначение",filter.purpose,CashPurpose.values().toList(),{it.label}) {
+                        cashFilter=filter.copy(purpose=it)
+                    }
+                    Choice("Метка операции",filter.tag,listOf(MovementTag(),MovementTag(""))+view.tags,{it.label}) {
+                        cashFilter=filter.copy(tag=it)
+                    }
+                    if(filter!=CashSelection()) TextButton({cashFilter=CashSelection()}) {Text("Сбросить отбор денег")}
+                    if(client.isNotBlank()) Text("Выбор клиента действует на сделки и доходность. В этом разделе действуют только фильтры денег и период.")
                     if(accounts.size!=wallets.size) Text("Займы из FinancePM вынесены в раздел «Долги». В переводах учтена только сторона денежного счёта.")
-                    for((unit,bucket) in wallets.groupBy {it.wallet.currency}) {
+                    if(view.balances.isEmpty()) {
+                        Text("Нет доступных денежных счетов на эту дату.")
+                        return@Sheet
+                    }
+                    Text("Остатки на "+last,style=MaterialTheme.typography.titleMedium)
+                    Text("Остатки включают начальные суммы и долги по картам. Нажмите на итог в валюте или конечный остаток для полной расшифровки в рублях.")
+                    if(filter.limited) Text("Назначение и метка отбирают движения и графики. Остатки показаны по всем операциям выбранных счетов.")
+                    for((unit,bucket) in view.balances.groupBy {it.wallet.currency}) {
                         val sum=bucket.fold(java.math.BigDecimal.ZERO) {v,x->v+java.math.BigDecimal.valueOf(x.end.quantity,2)}
                         TextButton({details=bucket.flatMap {it.explain(range.start)}}) {
                             Text("Всего "+sum.toPlainString().replace('.',',')+" "+unit,style=MaterialTheme.typography.titleMedium)
@@ -291,25 +319,23 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                                 Text("На конец · "+display(x.end.quantity)+" "+unit+
                                     if(unit=="RUB") "" else " · "+rubles(x.end.rub))
                             }
-                            if(x.entries.isNotEmpty()) metric("Движения · "+x.wallet.name,x.changes())
+                            val entries=view.movements.getValue(x.wallet.id)
+                            if(entries.isNotEmpty()) {
+                                val title=if(filter.limited) "Движения по отбору" else "Движения"
+                                metric(title+" · "+x.wallet.name,entries.map {it.signed()})
+                            }
                         }
                     }
                     HorizontalDivider()
-                    Choice("Группировка",group,listOf("Категория","Кошелёк","Месяц","День","Метка"),{it}) {group=it}
-                    val order=chartOrder()
                     if(group=="Метка") Text("Одна операция может входить в несколько меток. Общий итог учитывает её один раз.")
-                    key(range,group) {
-                        val grouped by cashRows.read(range,group) {
-                            withContext(Dispatchers.Default) {groupCash(wallets,group)}
-                        }
+                    if(view.sections.isEmpty()) Text("По этому отбору движений нет.")
+                    else key(range,group,filter) {
                         val sections=listOf("Расходы","Поступления","Свои переводы · отправлено","Свои переводы · получено")
-                        val result=grouped
-                        if(result==null) LinearProgressIndicator()
-                        else for((kind,section) in sections.withIndex()) key(kind) {
+                        for((kind,section) in sections.withIndex()) key(kind) {
                             Text(section,style=MaterialTheme.typography.titleMedium)
-                            val sectionRows=remember(wallets,kind) {wallets.flatMap {w->w.entries.filter {it.kind==kind}.map {it.figure}}}
+                            val sectionRows=view.sections[kind].orEmpty()
                             if(sectionRows.isNotEmpty()) metric("Всего · "+section,sectionRows)
-                            GroupChart(section,result[kind].orEmpty(),order,::selectRows)
+                            GroupChart(section,view.groups[kind].orEmpty(),order,::selectRows)
                         }
                     }
                 }

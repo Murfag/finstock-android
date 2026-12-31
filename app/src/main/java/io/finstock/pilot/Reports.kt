@@ -423,7 +423,8 @@ fun Analytics.comparison(first:String,last:String,method:String,client:String=""
 
 // A transfer is one document with two independent cash movements. Fees are
 // expenses, including when a second card is used to pay the first one.
-internal data class CashLine(val kind:Int,val wallet:Wallet,val category:String,val tags:String,val figure:Figure) {
+internal data class CashLine(val kind:Int,val wallet:Wallet,val category:String,val tags:String,val figure:Figure,
+                             val business:Boolean=false) {
     fun groupByName(by:String):List<String> = when(by) {
         "Метка"->splitTags(tags).ifEmpty {listOf("Без меток")}
         "День"->listOf(figure.day)
@@ -444,7 +445,7 @@ internal fun Ledger.cashLines(range:ClosedRange<String>):List<CashLine> {
             fun leg(kind:Int,w:Wallet,label:String,amount:Long,rub:Long?,peer:String="") {
                 val description=listOf(label,r.title,w.name,display(amount)+" "+w.currency,peer)
                     .filter {it.isNotBlank()}.joinToString(" · ")
-                add(CashLine(kind,w,label,r.tags,Figure(r.day,description,rub,r.document)))
+                add(CashLine(kind,w,label,r.tags,Figure(r.day,description,rub,r.document),r.business))
             }
             if(r.kind==2) {
                 val other=accounts.getValue(requireNotNull(p.target))
@@ -507,9 +508,12 @@ internal fun Ledger.fullWalletPeriods(range:ClosedRange<String>,lines:List<CashL
 // Keep only the groups of the current selection. The same document can be
 // visible under two distinct tags but contributes once to the account total.
 internal typealias CashGroups=Map<Int,List<Pair<String,List<Figure>>>>
-internal fun groupCash(wallets:List<WalletPeriod>,group:String):CashGroups {
+internal fun groupCash(wallets:List<WalletPeriod>,group:String):CashGroups =
+    groupCashLines(wallets.flatMap {it.entries},group)
+
+internal fun groupCashLines(lines:List<CashLine>,group:String):CashGroups {
     val result=mutableMapOf<Int,MutableMap<String,MutableList<Figure>>>()
-    for(line in wallets.flatMap {it.entries}.sortedByDescending {it.figure.day}) {
+    for(line in lines.sortedByDescending {it.figure.day}) {
         val section=result.getOrPut(line.kind) {linkedMapOf()}
         for(key in line.groupByName(group).distinct()) section.getOrPut(key) {mutableListOf()}.add(line.figure)
     }

@@ -89,6 +89,54 @@ class ReportDbTest {
         } finally {db.close()}
     }
 
+    @Test fun moneyFilterTracksPurposeOnBothLegsAndFeeWithoutInventingBalances()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val j=db.journal()
+            val day="2026-03-14"
+            j.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            j.commit(Draft(kind=0,wallet="card",day=day,amount="20",label="Обед"))
+            val fx=Draft(kind=2,wallet="card",target="cash",day=day,amount="8300",received="100",
+                fee="15",business=true,tags="Заказ, Юг")
+            j.commit(fx)
+            val periods=j.ledger().walletPeriods(day..day)
+            val filter=CashSelection(purpose=CashPurpose.BUSINESS,tag=MovementTag("юг"))
+            val both=filter.applyTo(periods,"Метка")
+            check(both.sections.keys==setOf(0,2,3) && both.sections.getValue(0).sumKnown()==1500L)
+            check(both.groups.getValue(0).size==2 && both.groups.getValue(0).all {it.second.single().document==fx.document})
+            val card=filter.copy(account="card").applyTo(periods,"День")
+            check(card.balances.single().end.quantity==166500L && card.sections.keys==setOf(0,2))
+            check(card.balances.single().explain(day).sumKnown()==166500L)
+            check(card.movements.getValue("card").map {it.signed()}.sumKnown()==-831500L)
+            val usd=filter.copy(account="cash").applyTo(periods,"Кошелёк")
+            check(usd.balances.single().end.quantity==10000L && usd.sections.keys==setOf(3))
+            check(usd.sections.getValue(3).single().value==830000L)
+            val personal=CashSelection("card",CashPurpose.PERSONAL,MovementTag("")).applyTo(periods,"Категория")
+            check(personal.sections.getValue(0).single().value==2000L && personal.sections.size==1)
+            check(filter.copy(tag=MovementTag("За")).applyTo(periods,"Метка").sections.isEmpty())
+            val correction=j.ledger().live.single {it.revision.document==fx.document}.edit().copy(business=false)
+            check(j.commit(correction))
+            val updated=j.ledger().walletPeriods(day..day)
+            check(filter.applyTo(updated,"Метка").sections.isEmpty())
+            check(filter.copy(purpose=CashPurpose.PERSONAL).applyTo(updated,"Метка").sections.getValue(0).single().value==1500L)
+        } finally {db.close()}
+    }
+
+    @Test fun cashSelectionSeparatesLiteralTagMissingBasisAndAbsentAccounts() {
+        val day="2026-03-14"
+        val account=Wallet("old","Архив","EUR",10000L,day,business=true,archived=true)
+        val expense=Posted(Revision("a","d",1,day,0,"Кофе",false,false,"Тест",1L,tags="Без меток"),
+            "old",-1000L,null,null)
+        val periods=Ledger(listOf(account),listOf(expense),null).walletPeriods(day..day)
+        val filter=CashSelection("old",CashPurpose.PERSONAL,MovementTag("Без меток"))
+        val result=filter.applyTo(periods,"Категория")
+        check(result.sections.getValue(0).single().value==null)
+        check(result.balances.single().end.quantity==9000L)
+        check(filter.copy(tag=MovementTag("")).applyTo(periods,"День").sections.isEmpty())
+        check(filter.copy(account="missing").applyTo(periods,"День").balances.isEmpty())
+        check(filter.copy(purpose=CashPurpose.BUSINESS).applyTo(periods,"День").sections.isEmpty())
+    }
+
     @Test fun movementsKeepBothCurrenciesAndChargeOnlyTheFee()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {
