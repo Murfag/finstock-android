@@ -42,6 +42,15 @@ abstract class TaxDao {
     @Query("SELECT * FROM TaxPayment") abstract suspend fun payments():List<TaxPayment>
     @Query("SELECT * FROM TaxScope ORDER BY version DESC,rowid DESC") abstract suspend fun scopes():List<TaxScope>
     @Query("SELECT * FROM TaxBinding") abstract suspend fun bindings():List<TaxBinding>
+    // Read the exact journal revision that justified the decision. Later edits
+    // and cancellations must never change either side of a historical comparison.
+    @Query("""SELECT b.*, r.day, r.label, r.title, r.kind, r.business, m.wallet,
+              m.amount AS posting FROM TaxBasis b
+              JOIN Revision r ON r.document=b.document AND r.version=b.revision
+              JOIN Movement m ON m.action=r.action AND m.leg=0
+              WHERE b.bill=:bill AND b.version IN (:versions) AND r.voided=0
+              ORDER BY r.day DESC,b.document""")
+    abstract suspend fun recordedEvidence(bill:String,versions:List<Int>):List<RecordedEvidence>
     @Insert abstract suspend fun addScope(row:TaxScope)
     @Insert abstract suspend fun assign(t:TaxBinding)
     @Insert abstract suspend fun add(h:TaxBill)

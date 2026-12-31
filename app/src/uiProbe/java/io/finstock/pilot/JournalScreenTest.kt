@@ -1691,4 +1691,49 @@ class JournalScreenTest {
         find("Настройки")
         ui.waitForIdle()
     }
+
+    @Test fun compareTaxDecisionsUsesRecordedAmountsAndFiltersLaterChanges() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-01"
+        val h=TaxBill("review",1,true,regimes[0],"Тест сверки",day,day,"2024-03-31","Торговля",1000,source="Документ")
+        val cost=Draft(kind=0,wallet="card",day=day,business=true,amount="900",label="Поставка")
+        val cash=Draft(kind=1,wallet="card",day=day,business=true,amount="1200",label="Покупатель")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val j=db.journal()
+            val t=TaxBook(db)
+            check(j.commit(cost))
+            check(j.commit(cash))
+            val expense=TaxBasis(h.id,1,cost.document,1,40000,true,"Часть расхода")
+            val income=TaxBasis(h.id,1,cash.document,1,120000,true,"Выписка")
+            t.record(h,listOf(expense,income))
+            check(j.commit(j.history(cash.document).first().edit().copy(amount="1500")))
+            t.record(h.copy(version=2,adjustment=850,reason="Повторная сверка"),listOf(
+                expense.copy(version=2),income.copy(version=2,revision=2,amount=140000,reason="По документу")))
+            check(j.commit(j.history(cash.document).first().edit().copy(amount="1600")))
+        }
+        click("Настройки")
+        tapBatch("Налоги")
+        tapBatch("31.03.2024 · ИП · Тест сверки · Осталось 8,50 ₽")
+        tapBatch("Сравнить версии 1 и 2")
+        revealBatch("Изменение начисления · -1,50 ₽")
+        revealBatch("Изменение разницы доходов и расходов · 200,00 ₽")
+        revealBatch("Итог версии 1 · 10,00 ₽")
+        revealBatch("Итог версии 2 · 8,50 ₽")
+        revealBatch("После версии 2 изменено или отменено в журнале · 1")
+        revealBatch("Показано · 2 из 2")
+        tapBatch("Показать · Все строки")
+        tapBatch("Изменено в журнале")
+        revealBatch("Показано · 1 из 2")
+        revealBatch("Поступление · 1200,00 ₽")
+        revealBatch("Поступление · 1500,00 ₽")
+        revealBatch("Включено · 1400,00 ₽ · По документу")
+        revealBatch("Сейчас в журнале · версия 3 · 01.03.2024")
+        ui.onNodeWithText("Поставка",substring=true).assertDoesNotExist()
+        tapBatch("Назад")
+        tapBatch("Исходные операции версии 1")
+        revealBatch("Итог версии 1 · 10,00 ₽")
+        ui.onNodeWithText("Итог версии 2 · 8,50 ₽").assertDoesNotExist()
+        tapBatch("Назад")
+        revealBatch("Уточнить начисление")
+    }
 }
