@@ -12,6 +12,25 @@ internal fun List<PickedUnit>.quantity():String {
     return if(isEmpty()) "" else fold(java.math.BigDecimal.ZERO) {sum,x->sum+number(x.amount)}.label()
 }
 
+internal data class RollPrice(val total:Long,val perKg:String?)
+
+// A fixed price per roll can be represented by one per-kg rate only when
+// the selected weights agree and no rounding of the rate is necessary.
+internal fun List<PickedUnit>.fromRollPrice(price:String):RollPrice {
+    val amount=number(price,6)
+    require(amount.signum()>0 && isNotEmpty())
+    val weight=number(quantity())
+    require(all {number(it.amount).signum()>0})
+    val total=Sold("",first().variant,size.toString(),price,"рулон").total()
+    val rate=if(all {number(it.amount).compareTo(number(first().amount))==0}) runCatching {
+        val exact=(amount*size.toBigDecimal()).divide(weight,6,java.math.RoundingMode.UNNECESSARY)
+        val result=number(exact.label(),6).label()
+        require(Sold("",first().variant,quantity(),result,"кг").total()==total)
+        result
+    }.getOrNull() else null
+    return RollPrice(total,rate)
+}
+
 // This suggestion is scoped to the currently opened sale. It is not a reservation.
 internal fun SalesState.reviewSelection(deal:String,chosen:List<PickedUnit>):List<PickedUnit> {
     if(chosen.isEmpty()) return emptyList()
@@ -48,6 +67,11 @@ internal fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolea
     var usePriceUnit by remember(v) {mutableStateOf(false)}
     val qty=if(usePriceUnit) units?.quantity(input).orEmpty() else input
     var picked by remember(v) {mutableStateOf(emptyList<PickedUnit>())}
+    var usedRollPrice by remember(v,previous) {mutableStateOf(false)}
+    fun clearRollPrice() {
+        if(usedRollPrice) price=existing?.price ?: previous?.amount ?: suggested.orEmpty()
+        usedRollPrice=false
+    }
     var assigned by remember {mutableStateOf(emptyList<PickedUnit>())}
     var lines by remember {mutableStateOf(emptyList<Sold>())}
     var clientPays by remember {mutableStateOf(false)}
@@ -94,6 +118,7 @@ internal fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolea
                 val mark=if(x.partial) " · остаток" else ""
                 val title=place.name+" · "+item.amount+" "+type.unit+" · "+item.id.take(6)+mark
                 OutlinedButton({
+                    clearRollPrice()
                     picked=if(item in picked) picked-item else picked+item
                     usePriceUnit=false
                     input=picked.quantity()
@@ -122,19 +147,25 @@ internal fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolea
             },enabled=alternative!=null) {Text("Переключить на · "+(if(usePriceUnit) type.unit else v.priceUnit))}
             if(alternative==null) Text("Для смены единицы исправьте или очистите количество")
         }
-        Field(input,"Количество, "+(if(usePriceUnit) v.priceUnit else type.unit)) {input=it;picked=emptyList()}
+        Field(input,"Количество, "+(if(usePriceUnit) v.priceUnit else type.unit)) {clearRollPrice();input=it;picked=emptyList()}
         if(usePriceUnit && input.isNotBlank()) {
             if(qty.isBlank()) Text("Проверьте точность количества в "+type.unit,color=MaterialTheme.colorScheme.error)
             else Text("К отгрузке · "+qty+" "+type.unit)
         }
     } else if(picked.isEmpty()) Text("Для продажи выберите целые экземпляры")
     if(v.priceUnit!=type.unit && v.price.isNotBlank()) {
-        val total=runCatching {units?.total(number(qty),v.price)}.getOrNull()
+        val perRoll=if(v.priceUnit=="рулон" && type.unit=="кг" && type.individual && picked.isNotEmpty())
+            runCatching {picked.fromRollPrice(v.price)}.getOrNull() else null
+        val total=perRoll?.total ?: runCatching {units?.total(number(qty),v.price)}.getOrNull()
         Text("По каталогу · "+v.price+" ₽/"+v.priceUnit+(total?.let {" · "+display(it)+" ₽"} ?: ""))
-        if(suggested==null && existing==null && previous==null)
+        if(perRoll?.perKg!=null) TextButton({
+            price=perRoll.perKg
+            usedRollPrice=true
+        }) {Text("Взять цену каталога · "+perRoll.perKg+" ₽/кг")}
+        else if(suggested==null && existing==null && previous==null)
             Text("Точного пересчёта цены нет. Укажите согласованную цену за "+type.unit)
     }
-    Field(price,"Цена за "+type.unit+", ₽") {price=it}
+    Field(price,"Цена за "+type.unit+", ₽") {usedRollPrice=false;price=it}
     OutlinedButton({
         try {
             require(!mustPick || (picked.isNotEmpty() && picked.quantity()==qty))

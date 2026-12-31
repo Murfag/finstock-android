@@ -13,6 +13,80 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class SalesDbTest {
+    @Test fun wholeRollPriceNeedsEqualWeightsAndExactRate() {
+        val one=PickedUnit("i1","v","s","5")
+        val two=one.copy(id="i2",amount="5.00")
+        check(listOf(one,two).fromRollPrice("1250")==RollPrice(250000L,"250"))
+        check(listOf(one,two.copy(amount="4,5")).fromRollPrice("1250")==RollPrice(250000L,null))
+        check(listOf(one.copy(amount="3")).fromRollPrice("100")==RollPrice(10000L,null))
+        check(runCatching {listOf(one,one).fromRollPrice("1250")}.isFailure)
+    }
+    @Test fun customerCardKeepsWorkRemindersAndCashAtSeparateDates()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dec="2025-12-31"
+            val jan="2026-01-03"
+            val feb="2026-02-01"
+            db.journal().setup(Profile(),legacyWallets[0])
+            val s=Sales(db)
+            for(id in listOf("a","b")) {
+                db.tradeDao().saveParty(Party(id,"Клиент "+id,customer=true))
+                s.create(Deal(id,id,jan,service="Уход"),listOf(Sold(id,"pets","1","1000","услуга")))
+                db.workshopDao().record(WorkLog("work"+id,id,jan,"Услуга",30))
+                s.deliver(Handover("done"+id,id,jan),emptyMap())
+                s.setNotice(DueNotice(id,feb+"T12:00","Уточнить"))
+            }
+            val first=s.receipt("a",SettlementInput("",dec,40000L,"card"),mapOf("a" to 40000L))
+            s.receipt("a",SettlementInput("",feb,30000L,"card"),mapOf("a" to 30000L))
+            val state=db.salesState()
+            val previous=state.historyFor("a",historyRange("2025","",""))
+            check(previous.figures.advances.single().document==first && previous.credits.isEmpty())
+            check(previous.figures.open.isEmpty() && previous.work.isEmpty())
+            val card=state.historyFor("a",historyRange("","03.01.2026","31.01.2026"))
+            check(card.work.single().minutes==30 && card.reminders.single().deal=="a")
+            check(card.figures.delivered.single().value==100000L && card.figures.received.isEmpty())
+            check(card.figures.open.single().value==60000L && card.figures.advances.isEmpty())
+            check(state.historyFor("a",historyRange("","","")).figures.open.single().value==30000L)
+            check(runCatching {historyRange("26","","")}.isFailure)
+            check(runCatching {historyRange("","02.02.2026","01.02.2026")}.isFailure)
+        }
+    }
+
+    @Test fun stockOffersRespectDatesAndNeverCopyPrivateDetails()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val cat=db.catalogDao()
+            cat.seed()
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Дом"))
+            val day="2026-03-01"
+            for((id,width) in listOf("A" to "23,5","B" to "9","C" to "11")) {
+                cat.createVariant(Variant(id,"film",1,"Плёнка "+id,"295","кг"),mapOf(
+                    "material" to "ПВД","width" to width,"gauge" to (if(id=="C") "75" else "80"),"note" to "Секрет"))
+                stock.receive("receipt"+id,id,"s",day,"Поставка",START_STOCK,listOf(Intake("5",12345),Intake("5",12345),Intake("4,5",12345)))
+            }
+            val book=stock.snapshot(cat.catalog())
+            val filter=StockSelection("film",mapOf("material" to "ПВД","gauge" to "80"),"width","5","5.00")
+            val groups=filter.groups(book,book.active(),"")
+            check(groups.map {it.first.id}==listOf("B","A") && groups.all {it.second.size==2})
+            check(filter.copy(descending=true).groups(book,book.active(),"").first().first.id=="A")
+            check(filter.copy(filters=mapOf("width" to "23.50")).groups(book,book.active(),"").single().first.id=="A")
+            check(runCatching {filter.copy(high="4").groups(book,book.active(),"")}.isFailure)
+            val (product,rows)=groups.last()
+            db.tradeDao().saveParty(Party("p","Покупатель",customer=true))
+            val sales=Sales(db)
+            sales.create(Deal("one","p",day),listOf(Sold("one","A","1","250","кг")))
+            sales.create(Deal("two","p","2026-03-03"),listOf(Sold("two","A","1","270","кг")))
+            val dao=db.salesDao()
+            val price=dao.stockPrice("p","A","кг",day)
+            check(price==PersonalPrice("250",day) && dao.stockPrice("p","A","кг","2026-03-03")?.amount=="270")
+            check(dao.stockPrice("p","A","кг","2026-02-28")==null && dao.stockPrice("other","A","кг",day)==null)
+            check(dao.stockPrice("p","A","шт",day)==null && dao.stockPrice("p","B","кг",day)==null)
+            val (text,total)=book.clientQuote(product,rows,price)
+            check(total==250000L && book.clientQuote(product,rows,null).second==295000L)
+            check(listOf("Покупатель","Секрет","Дом","Поставка","123,45").none {it in text})
+            check("250 ₽/кг" in text && "5 кг, 5 кг" in text)
+        }
+    }
 
     @Test fun carrierCutoffShowsAdvancesAndNeverOffsetsCustomerCompensation()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->

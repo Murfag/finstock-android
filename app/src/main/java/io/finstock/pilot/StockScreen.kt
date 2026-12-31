@@ -5,8 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import java.time.LocalDate
 import kotlinx.coroutines.launch
 
@@ -28,7 +26,7 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
     var opened by remember { mutableStateOf<StockDocument?>(null) }
     var zero by remember { mutableStateOf(false) }
     var all by remember { mutableStateOf(false) }
-    val clipboard=LocalClipboardManager.current
+    var criteria by remember {mutableStateOf(StockSelection())}
     suspend fun reload() {
         val catalog=db.catalogDao().catalog()
         state=dao.snapshot(catalog)
@@ -190,26 +188,36 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                 ToggleLabel("Показывать выбывшие",zero) {zero=it}
             }
             if(date==null) {Text("Введите дату в формате ДД.ММ.ГГГГ");return@Sheet}
-            val available=book.on(date).filter { (all || it.item.place==site.id) && (zero || it.quantity.signum()>0) }
+            val available=remember(book,date,all,site.id,zero) {
+                book.on(date).filter { (all || it.item.place==site.id) && (zero || it.quantity.signum()>0) }
+            }
             val product=catalog.variants.find { it.id==focus }
             if(product==null) {
                 Field(query,"Поиск по названию и свойствам") {query=it}
+                StockFilters(catalog,criteria) {criteria=it;selection=emptySet()}
+            }
+            val groups=remember(book,available,criteria,query) {
+                try {criteria.groups(book,available,query)} catch(_:IllegalArgumentException) {null}
+            }
+            if(groups==null) {Text("Проверьте границы остатка. Укажите неотрицательные числа от меньшего к большему.");return@Sheet}
+            if(product==null) {
                 if(available.isEmpty()) Text("На эту дату остатков нет")
-                for((id,group) in available.groupBy { it.item.variant }) {
-                    val variant=catalog.variants.first { it.id==id }
+                else if(groups.isEmpty()) Text("Нет совпадений по заданным условиям")
+                for((variant,group) in groups) {
                     val label=book.label(variant)
-                    if(!(label+" "+variant.name+" "+catalog.values[id].orEmpty().values.joinToString()).contains(query.trim(),true)) continue
                     val type=catalog.typeOf(variant)
                     val sum=group.fold(java.math.BigDecimal.ZERO) { a,item->a+item.quantity }
                     HorizontalDivider()
-                    TextButton({focus=id;selection=emptySet()}) {Text(variant.name)}
+                    TextButton({focus=variant.id;selection=emptySet()}) {Text(variant.name)}
                     Text(label)
                     Text((if(type.individual) group.count { it.quantity.signum()>0 }.toString()+" экз. · " else "")+sum.label()+" "+type.unit)
                 }
                 return@Sheet
             }
             val type=catalog.typeOf(product)
-            val rows=available.filter { it.item.variant==product.id }.sortedBy { it.quantity }.let { if(descending) it.asReversed() else it }
+            val rows=groups.firstOrNull {it.first.id==product.id}?.second.orEmpty()
+                .sortedBy { it.quantity }.let { if(descending) it.asReversed() else it }
+            if(criteria!=StockSelection()) Text("Показаны только остатки по отбору · "+rows.size)
             val chosen=rows.filter { it.item.id in selection && it.quantity.signum()>0 }
             Text(book.label(product),style=MaterialTheme.typography.titleMedium)
             if(mode=="issue") {
@@ -237,11 +245,7 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
             }
             ToggleLabel("Сначала большие",descending) {descending=it}
             if(chosen.isNotEmpty()) {
-                val quote=runCatching { book.quote(product,chosen) }.getOrNull()
-                if(quote!=null) {
-                    Text(quote.first)
-                    TextButton({clipboard.setText(AnnotatedString(quote.first))}) {Text("Скопировать наличие")}
-                }
+                StockOffer(db,book,product,chosen,date)
                 if(!all) Button({mode="issue"}) {Text("Оформить выбытие")}
                 else Text("Для выбытия выберите один склад.")
             }

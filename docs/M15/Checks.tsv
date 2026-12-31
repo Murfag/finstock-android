@@ -52,7 +52,7 @@ C05	orderAndPartialPayment	Частичная оплата, долг и напо
 C06	clientPricesAndServiceWithoutGoods	Услуга 2 500 ₽ за 120 минут	1 250 ₽ в час, склад без изменений
 R01	orderAndPartialPayment	Продажа на 10 000 ₽ с первым платежом 5 000 ₽	До доплаты прибыль остаётся ожидаемой
 R02	k01ThroughK08	Сделки 4 000 ₽, аренда 800 ₽, обязательство 200 ₽	После расходов и налога 3 000 ₽
-R03	extendedJournalExceedsPreviousExchangeLimit	Журнал 12 600 операций и обмен книгой	Чтение и запись большого журнала без потерь
+R03	annualChartOpensRecognizedMonthAndServiceTime	Годовой график, услуга 2 500 ₽ за 120 минут, аренда 300 ₽ и начисление 150 ₽	За месяц до налогов 2 200 ₽, чистая прибыль 2 050 ₽, из графика открываются услуга и время
 D01	optInLoansRequireCompleteLinksAndNeverEnterIncome	Синтетический JSON с двумя займами	После возврата на карте 9 700 ₽, к получению 300 ₽
 D02	separateNotesMessagesLengthsSettingsAndUncertainStockBeforeApplying	Неоднозначная запись из блокнота	Справка и спорные строки не зачислены на склад автоматически
 D03	migrateEncryptedVersions12To16	Предыдущие схемы и актуальная книга	Старая копия читается и переносится в действующую схему

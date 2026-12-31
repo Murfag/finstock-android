@@ -177,11 +177,16 @@ data class MoneyFilter(
 }
 
 data class CashSummary(val income:Long=0,val expense:Long=0)
-fun totals(wallets:List<Wallet>, rows:List<Posted>): Map<String,CashSummary> {
+fun totals(wallets:List<Wallet>, rows:List<Posted>,wallet:String=""): Map<String,CashSummary> {
     val result=linkedMapOf<String,CashSummary>()
     val units=wallets.associate { it.id to it.currency }
     for (row in rows) {
         if(row.revision.voided) continue
+        // The receiving account sees the transfer, but does not pay its fee.
+        if(wallet.isNotEmpty() && wallet!=row.wallet) {
+            if(wallet==row.target) result.putIfAbsent(units.getValue(wallet),CashSummary())
+            continue
+        }
         val unit=units.getValue(row.wallet)
         val old=result[unit] ?: CashSummary()
         result[unit]=CashSummary(

@@ -19,6 +19,9 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
     var page by remember {mutableStateOf("list")}
     var query by remember {mutableStateOf("")}
     var year by remember {mutableStateOf(LocalDate.now().year.toString())}
+    var customPeriod by remember {mutableStateOf(false)}
+    var from by remember {mutableStateOf("")}
+    var to by remember {mutableStateOf("")}
     var client by remember {mutableStateOf("")}
     var edit by remember {mutableStateOf<Party?>(null)}
     var picks by remember {mutableStateOf(emptyList<PickedUnit>())}
@@ -168,7 +171,7 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                     Button({go("service")}) {Text("Новая услуга")}
                     OutlinedButton({deal="";go("receipt")}) {Text("Платёж или аванс")}
                     val debt=history.fold(0L) {a,h->Math.addExact(a,s.result(h).due)}
-                    Text("Долг покупателя "+display(debt)+" ₽",style=MaterialTheme.typography.titleMedium)
+                    Text("Долг покупателя за всё время "+display(debt)+" ₽",style=MaterialTheme.typography.titleMedium)
                     if(c.supplier) {
                         val t=s.trade.data
                         val owed=t.latest.sumOf {h->
@@ -178,24 +181,48 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                         }
                         Text("Наш долг поставщику "+display(owed)+" ₽")
                     }
-                    Field(year,"Год или пусто для всех дат") {year=it}
-                    for(h in s.data.orders.filter {it.customer==client && it.day.startsWith(year)}) {
+                    ToggleLabel("Произвольный период истории",customPeriod) {customPeriod=it}
+                    if(customPeriod) {
+                        Field(from,"С · ДД.ММ.ГГГГ") {from=it}
+                        Field(to,"По · ДД.ММ.ГГГГ") {to=it}
+                    } else Field(year,"Год или пусто для всех дат") {year=it}
+                    val range=runCatching {
+                        if(customPeriod) historyRange("",from,to) else historyRange(year,"","")
+                    }.getOrNull()
+                    if(range==null) {Text("Проверьте год или границы периода");return@Sheet}
+                    val review=remember(s,client,range) {s.historyFor(client,range)}
+                    val summary=review.figures
+                    Text("Исполнено за период · "+rubles(summary.delivered.sumKnown()))
+                    Text("Поступило за период · "+rubles(summary.received.sumKnown()))
+                    Text("На конец периода · долг "+rubles(summary.open.sumKnown())+" · аванс "+rubles(summary.advances.sumKnown()))
+                    for(row in summary.open) TextButton({deal=row.document;go("deal")}) {
+                        Text("Осталось · "+caption(row.document)+" · "+rubles(row.value))
+                    }
+                    for(row in summary.advances) Text("Свободный аванс · "+dateLabel(row.day)+" · "+rubles(row.value))
+                    if(review.reminders.isNotEmpty()) Text("Активные напоминания за все даты")
+                    for(n in review.reminders) TextButton({deal=n.deal;go("deal")}) {
+                        Text(n.due.replace("T"," ")+" · "+n.note+" · "+caption(n.deal))
+                    }
+                    for(h in review.orders) {
                         TextButton({order=h.id;go("order")}) {Text("Заказ "+h.id.take(6)+" · "+dateLabel(h.day)+" · "+h.note)}
                     }
-                    val shipments=s.data.transfers.filter {h->history.any {it.id==h.deal} && h.day.startsWith(year)}
-                    val quantities=s.data.delivered.filter {l->shipments.any {it.id==l.delivery}}.groupBy {it.unit}
-                    for((unit,rows) in quantities) Text("Исполнено · "+rows.fold(java.math.BigDecimal.ZERO) {a,l->a+number(l.quantity)}.label()+" "+unit)
-                    for(x in shipments) TextButton({deal=x.deal;go("deal")}) {Text(dateLabel(x.day)+" · Исполнение · "+caption(x.deal))}
-                    for(h in history.filter {it.day.startsWith(year)}) {
-                        val r=s.result(h)
-                        TextButton({deal=h.id;go("deal")}) {Text(h.caption()+" · "+display(r.total)+" ₽ · долг "+display(r.due)+" ₽")}
+                    for((unit,qty) in summary.quantities) Text("Исполнено · "+qty.label()+" "+unit)
+                    for(x in summary.delivered.asReversed()) TextButton({deal=x.document;go("deal")}) {
+                        Text(dateLabel(x.day)+" · Исполнение · "+caption(x.document)+" · "+rubles(x.value))
                     }
-                    for(link in s.receipts.values.filter {it.party==client}) {
-                        val cash=s.cash.getValue(link.document)
-                        if(!cash.revision.day.startsWith(year)) continue
+                    for(x in review.work) TextButton({deal=x.reference;go("deal")}) {
+                        Text(dateLabel(x.day)+" · "+x.activity+" · "+(x.minutes?.let {"$it мин"} ?: "Время не указано"))
+                    }
+                    val due=summary.open.associate {it.document to it.value}
+                    for(h in review.deals) {
+                        TextButton({deal=h.id;go("deal")}) {Text(h.caption()+" · "+rubles(s.dealTotal(h))+" · долг на конец "+rubles(due[h.id] ?: 0L))}
+                    }
+                    val credits=summary.advances.associate {it.document to it.value}
+                    for(payment in summary.received.sortedByDescending {it.day}) {
+                        val link=s.receipts.getValue(payment.document)
                         HorizontalDivider()
-                        Text(dateLabel(cash.revision.day)+" · "+display(cash.amount)+" ₽ · свободно "+display(s.advance(link.document))+" ₽")
-                        for(a in s.data.credits.filter {it.document==link.document}) Text("Зачтено "+display(a.amount)+" ₽ · "+caption(a.deal))
+                        Text(dateLabel(payment.day)+" · "+rubles(payment.value)+" · свободно на конец "+rubles(credits[link.document] ?: 0L))
+                        for(a in review.credits[link.document].orEmpty()) Text("Зачтено "+display(a.amount)+" ₽ · "+caption(a.deal))
                         TextButton({correcting=link.document;go("correct")}) {Text("Исправить дату или сумму")}
                         TextButton({unlink=link.document}) {Text("Снять зачёты и отвязать")}
                     }

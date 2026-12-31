@@ -796,6 +796,40 @@ class JournalScreenTest {
         ui.onNodeWithText("Партия · Тест").assertExists()
     }
 
+    @Test fun stockRangeSurvivesNavigationAndCustomerPriceResets() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("client","Точка",customer=true))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("f","film",1,"Рукав","295","кг"),
+                mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            db.stockDao().savePlace(Place("s","Склад образцов"))
+            db.stockDao().receive("r","f","s",day,"",START_STOCK,listOf(Intake("5"),Intake("4,7")))
+            Sales(db).create(Deal("a","client",day),listOf(Sold("a","f","1","250","кг")))
+        }
+        fun tap(label:String) {
+            val button=hasText(label) and hasClickAction()
+            ui.waitUntil(15000) {ui.onAllNodes(button).fetchSemanticsNodes().size==1}
+            ui.onNode(button).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Склад")
+        tap("Свойства и остаток")
+        ui.onNode(hasText("Остаток от") and hasSetTextAction()).performTextReplacement("5")
+        tap("Рукав")
+        tap("Выбрать все")
+        tap("Цена для клиента · Из каталога")
+        tap("Точка · client")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("1250,00 ₽",substring=true).fetchSemanticsNodes().size==1}
+        ui.onNodeWithText("4,7 кг",substring=true).assertDoesNotExist()
+        tap("Назад")
+        tap("Рукав")
+        tap("Выбрать все")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("1475,00 ₽",substring=true).fetchSemanticsNodes().size==1}
+        ui.onNodeWithText("1250,00 ₽",substring=true).assertDoesNotExist()
+    }
+
     @Test fun selectWholeUnitsAndReviewBeforeDelivery() {
         val db=(ui.activity.application as PilotApplication).db
         val ids=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {

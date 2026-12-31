@@ -280,7 +280,12 @@ fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,re
 // Valuation follows the quantity dispatched, regardless of payment. Take the
 // difference of cumulative rounded totals so partial dispatches conserve cents.
 internal fun Analytics.clientActivity(range:ClosedRange<String>,client:String,revenue:List<Figure>,
-                                      closing:CustomerClosing=customerClosing(range.endInclusive,client)):List<CustomerActivity> {
+                                      closing:CustomerClosing=customerClosing(range.endInclusive,client)):List<CustomerActivity> =
+    sales.customerActivity(range,client,revenue,closing)
+
+internal fun SalesState.customerActivity(range:ClosedRange<String>,client:String,revenue:List<Figure>,
+                                        closing:CustomerClosing=closingFor(range.endInclusive,client)):List<CustomerActivity> {
+    val sales=this
     val accounts=sales.clients.filter {client.isBlank() || it.id==client}
     val details=accounts.associateBy {it.id}
     val deals=sales.data.deals.filter {it.customer in details}.associateBy {it.id}
@@ -549,7 +554,10 @@ internal data class CustomerClosing(val due:List<Figure>,val advances:List<Figur
 // The allocation table records amounts but has no posting date of its own.
 // Apply today's links only when both their receipt and deal exist at the cutoff.
 // Earlier receipts for later deals remain advances. Never net across documents.
-internal fun Analytics.customerClosing(end:String,client:String=""):CustomerClosing {
+internal fun Analytics.customerClosing(end:String,client:String=""):CustomerClosing=sales.closingFor(end,client)
+
+internal fun SalesState.closingFor(end:String,client:String):CustomerClosing {
+    val sales=this
     val names=sales.trade.data.directory.associate {it.id to it.name}
     val deals=sales.data.deals.filter {it.day<=end && (client.isBlank() || it.customer==client)}.associateBy {it.id}
     val receipts=sales.receipts.filter { (id,link)->
@@ -565,7 +573,7 @@ internal fun Analytics.customerClosing(end:String,client:String=""):CustomerClos
         applied[part.document]=Math.addExact(applied[part.document] ?: 0L,part.amount)
     }
     val due=deals.values.mapNotNull {d->
-        val total=results.getValue(d.id).total
+        val total=sales.dealTotal(d)
         val amount=Math.subtractExact(total,paid[d.id] ?: 0L)
         if(amount==0L) null else Figure(d.day,names.getValue(d.customer)+" · "+d.service.ifBlank {"Продажа"}+
             " · "+d.id.take(6),amount,d.id,origin=ReportOrigin.SALE)

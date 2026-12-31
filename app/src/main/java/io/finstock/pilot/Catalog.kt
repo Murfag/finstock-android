@@ -145,7 +145,7 @@ data class Catalog(val units:List<Measure>,val types:List<ItemType>,val fields:L
     val values=attributes.groupBy { it.variant }.mapValues { (_,items)->items.associate { it.key to it.value } }
     fun template(type:ItemType)=Template(type,fields.filter { it.type==type.id && it.version==type.version }.sortedBy { it.position })
     fun typeOf(v:Variant)=types.first { it.id==v.type && it.version==v.version }
-    fun search(id:String,query:String,filters:Map<String,String>,sort:String,archived:Boolean=false):List<Variant> {
+    fun search(id:String,query:String,filters:Map<String,String>,sort:String,archived:Boolean?=false):List<Variant> {
         val view=CatalogFields(this,id)
         val properties=view.current.mapValues {it.value.format}
         val numeric=properties.filterValues {it=="Число" || it=="Расчёт"}.keys
@@ -158,7 +158,7 @@ data class Catalog(val units:List<Measure>,val types:List<ItemType>,val fields:L
         }
         fun decimal(raw:String)=raw.trim().replace(',','.').toBigDecimalOrNull()
         val rows=variants.filter { v->
-            if(v.type!=id || v.archived!=archived) return@filter false
+            if(v.type!=id || (archived!=null && v.archived!=archived)) return@filter false
             val row=values[v.id].orEmpty()
             (term.isEmpty() || v.name.contains(term,true) || row.values.any {it.contains(term,true)}) &&
                 terms.all { (key,expected)->

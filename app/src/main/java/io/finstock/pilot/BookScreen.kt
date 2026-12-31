@@ -408,7 +408,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
         }
         if(filter!=MoneyFilter()) item {
             Text("Найдено · "+visible.size)
-            totals(wallets,visible).forEach { (currency,total) ->
+            totals(wallets,visible,filter.wallet).forEach { (currency,total) ->
                 Text("+ "+display(total.income)+"   − "+display(total.expense)+" "+currency)
             }
             TextButton({filter=MoneyFilter()}) { Text("Сбросить отбор") }

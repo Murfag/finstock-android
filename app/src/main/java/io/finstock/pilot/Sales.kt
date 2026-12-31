@@ -78,9 +78,10 @@ data class SalesState(val trade:TradeState,val data:ClientData,val shop:ShopData
         return number(o.quantity)-data.lines.filter {it.deal in ids && it.variant==o.variant}
             .fold(BigDecimal.ZERO) {a,l->a+number(l.quantity)}
     }
+    internal fun dealTotal(d:Deal)=sold(d.id).fold(d.compensation) {a,l->Math.addExact(a,l.total())}
     fun result(d:Deal):DealResult {
         val lines=sold(d.id)
-        val total=lines.fold(d.compensation) {a,l->Math.addExact(a,l.total())}
+        val total=dealTotal(d)
         val credit=paymentsByDeal[d.id].orEmpty()
         val paid=credit.fold(0L) {a,l->Math.addExact(a,l.amount)}
         val paidOn=if(paid==total) credit.maxOfOrNull {cash.getValue(it.document).revision.day} else null
@@ -113,6 +114,10 @@ data class SalesState(val trade:TradeState,val data:ClientData,val shop:ShopData
 
 @Dao
 abstract class SalesDao {
+    @Query("""SELECT s.price AS amount,d.day AS day FROM Sold s JOIN Deal d ON d.id=s.deal
+        WHERE d.customer=:client AND d.currency='RUB' AND d.day<=:day AND s.variant=:variant
+        AND s.unit=:unit AND d.service='' ORDER BY d.day DESC,d.rowid DESC LIMIT 1""")
+    abstract suspend fun stockPrice(client:String,variant:String,unit:String,day:String):PersonalPrice?
     @Query("SELECT * FROM CustomerOrder ORDER BY day DESC,rowid DESC") abstract suspend fun orders():List<CustomerOrder>
     @Query("SELECT * FROM Ordered ORDER BY rowid") abstract suspend fun ordered():List<Ordered>
     @Query("SELECT * FROM Deal ORDER BY day DESC,rowid DESC") abstract suspend fun deals():List<Deal>

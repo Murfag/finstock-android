@@ -65,6 +65,10 @@ class LedgerTest {
             check(MoneyFilter(wallet="eur",min=4000,max=4000).select(result).single().wallet=="cash")
             check(MoneyFilter(wallet="eur",min=5000).select(result).isEmpty())
             check(totals(result.wallets,result.live)["USD"]==CashSummary(0L,100L))
+            val incoming=MoneyFilter(wallet="eur").select(result)
+            check(totals(result.wallets,incoming,"eur")==mapOf("EUR" to CashSummary()))
+            check(totals(result.wallets,MoneyFilter(wallet="cash").select(result),"cash")==
+                mapOf("USD" to CashSummary(0,100)))
         }
     }
 
