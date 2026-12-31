@@ -119,6 +119,34 @@ class AsyncStateTest {
         ui.onNodeWithText("Свернуть счета · совпало 2 из 2").assertExists()
     }
 
+    @Test fun sourceCutoffClearsStaleTotalsAndOpensMovementChanges() {
+        fun account(ms:Long)=PmAuditAccount("Карта","1","1","2","RUB","RUB",100000L,
+            false,listOf(PmAuditEvent("a",1,ms,-12550L)))
+        val pairs=listOf(PmAccountPair("11",account(1704067200000L),account(1704153600000L)))
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label,substring=true).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        ui.setContent {androidx.compose.foundation.layout.Column {FinanceDayReview(pairs)}}
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("01.01.2024")
+        tap("Сравнить остатки")
+        find("Карта · ID 11 · RUB · разница 125,50")
+        tap("Отличия движений по ID")
+        find("Операция ID a")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("wrong/zone")
+        ui.onNodeWithText("Операция ID a",substring=true).assertDoesNotExist()
+        ui.onNodeWithText("Сравнить остатки").assertIsNotEnabled()
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("UTC")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("02.01.2024")
+        tap("Сравнить остатки")
+        find("Карта · ID 11 · RUB · разница 0,00 · отличий движений 1")
+        tap("Только различия и спорные счета")
+        find("Карта · ID 11 · RUB · разница 0,00")
+    }
+
     @Test fun drillIntoOneBagLengthShowsOnlyMatchingSourceLines() {
         val raw="05.08\n23см70мк\n3кг(100шт.20см;20шт.35см)\n2кг(30шт.20см)"
         val rows=notebook(raw,2026).map {r->SourceRow("note-test",r.line,r.day,r.type,r.raw,r.issue)}

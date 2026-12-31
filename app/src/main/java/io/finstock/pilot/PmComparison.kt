@@ -12,7 +12,8 @@ internal data class PmComparison(
     val orderChanged:Set<String>,
     val anonymous:Int,
     val originalTransfers:PmTransferReview,
-    val selectedTransfers:PmTransferReview
+    val selectedTransfers:PmTransferReview,
+    val cutoff:List<PmAccountPair> = emptyList()
 )
 
 private data class ExternalKey(val section:String,val id:String)
@@ -23,6 +24,15 @@ private class SourceView(rows:List<PmRow>) {
     val accounts=linkedMapOf<String,PmRow>()
     val currencies=mutableMapOf<String,PmRow>()
     val cash=mutableMapOf<String,BigInteger>()
+    private val events=mutableMapOf<String,MutableList<PmAuditEvent>>()
+    fun cutoffAccount(id:String):PmAuditAccount? {
+        val account=accounts[id] ?: return null
+        val currency=currencies[account["currencyId"]]
+        return PmAuditAccount(account["name"].take(80),account["active"],account["currencyId"],
+            currency?.get("point"),currency?.get("shortName"),
+            currency?.let {runCatching {it.currency(emptyMap())}.getOrNull()},
+            runCatching {account.opening()}.getOrNull(),id in transfers.uncertain,events[id].orEmpty())
+    }
     val uncertain=mutableSetOf<String>()
     val transfers:PmTransferReview
     init {
@@ -41,13 +51,15 @@ private class SourceView(rows:List<PmRow>) {
                 "currencies"->currencies[row.id]=row
                 "transactions"->{
                     val id=row["accountId"]
-                    if(!row.activityKnown) {uncertain.add(id);continue}
-                    if(!row.active) continue
+                    if(row.activityKnown && !row.active) continue
                     val amount=runCatching {
+                        require(row.activityKnown)
                         val value=row.minor("sum")
                         require(value>0)
                         if(row.kind()==1) value else -value
                     }.getOrNull()
+                    events.getOrPut(id) {mutableListOf()}.add(
+                        PmAuditEvent(row.id,row.line,row["date"].toLongOrNull(),amount))
                     if(amount==null) uncertain.add(id)
                     else cash[id]=(cash[id] ?: BigInteger.ZERO)+amount.toBigInteger()
                 }
@@ -136,6 +148,8 @@ internal fun compareFinanceSource(saved:List<SourceRow>,raw:String):PmComparison
             (if(left<right) added else missing).add(key.first+" · без ID · "+key.second.keys.sorted().joinToString(", "))
         }
     }
-    val wallets=(before.accounts.keys+after.accounts.keys).map {compareAccount(it,before,after)}
-    return PmComparison(matched,changed,added,missing,wallets,reordered,anonymous,before.transfers,after.transfers)
+    val accounts=before.accounts.keys+after.accounts.keys
+    val wallets=accounts.map {compareAccount(it,before,after)}
+    val pairs=accounts.map {PmAccountPair(it,before.cutoffAccount(it),after.cutoffAccount(it))}
+    return PmComparison(matched,changed,added,missing,wallets,reordered,anonymous,before.transfers,after.transfers,pairs)
 }

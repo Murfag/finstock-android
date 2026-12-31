@@ -101,6 +101,7 @@ suspend fun acceptance(context:Context,device:Boolean) {
         check(report.table("Итоги").rows.single {it[1]?.startsWith("После налогов за час")==true}[2]=="750.00")
         check(report.table("Состав чистой прибыли").rows.map {it[2]}==listOf("4000.00","-800.00","-200.00"))
         if(device) {
+            verifyFinanceCutoff(context)
             verifyCardDates(context)
             verifyPrintedReport(context,report)
             val audit=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
@@ -396,5 +397,44 @@ private suspend fun verifyCardDates(context:Context) {
         verifyPrintedReport(context,full,cards=true)
         if(android.os.Build.VERSION.SDK_INT==34)
             java.io.File(context.cacheDir,"cards.xlsx").writeBytes(Exchange.write(full,true))
+    } finally {db.close()}
+}
+
+// Same two equal expenses and exchange legs as the public paired.json example.
+private suspend fun verifyFinanceCutoff(context:Context) {
+    val source="""{"version":2,"accounts":[{"id":11,"name":"Дом","active":1,"currencyId":1,"balance":"10000.0"},
+        {"id":12,"name":"Поездки","active":1,"currencyId":2,"balance":"0.0"}],
+        "currencies":[{"id":1,"shortName":"руб.","point":0},
+        {"id":2,"shortName":"USD","point":2}],
+        "categories":[{"id":2,"type":2,"name":"Кафе","parentId":1},
+        {"id":1,"type":2,"name":"Еда","parentId":0}],
+        "transactions":[{"id":"a","available":1,"source":0,"type":2,"sum":"125.5","date":"1704067200000","categoryId":2,"accountId":11},
+        {"id":"b","available":1,"source":0,"type":2,"sum":"125.5","date":"1704067200000","categoryId":2,"accountId":11},
+        {"id":"c","available":1,"source":1,"type":2,"sum":"8300.0","date":"1704067200000","accountId":11},
+        {"id":"d","available":1,"source":1,"type":1,"sum":"100.0","date":"1704067200000","accountId":12},
+        {"id":"x","available":1,"source":1,"type":2,"sum":"2.30","date":"1704153600000","accountId":12},
+        {"id":"y","available":1,"source":1,"type":1,"sum":"190.91","date":"1704153600000","accountId":11}],
+        "transfers":[{"id":"p","available":1,"transactionIdFrom":"c","transactionIdTo":"d"},
+        {"id":"q","available":1,"transactionIdFrom":"x","transactionIdTo":"y"}]}"""
+    val selected=org.json.JSONObject(source).apply {
+        getJSONArray("transactions").getJSONObject(1).put("date","1704153600000")
+    }.toString()
+    val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+    try {
+        val options=Cutover("2024-01-02",2024,"Склад","Europe/Moscow",emptyMap())
+        val first=db.migrate(context,source,true,options)
+        db.replace(first.trial)
+        val before=db.exportAll()
+        val archive=db.sourceDao().rows()
+        val report=compareFinanceSource(archive,selected)
+        val zone=java.time.ZoneId.of(options.zone)
+        val end=java.time.LocalDate.parse(options.day)
+        val early=report.cutoff.onDay(end.minusDays(1),zone)
+        check(early.first().delta?.pmMoney()=="125,50" && !early.last().different)
+        val late=report.cutoff.onDay(end,zone)
+        check(late.first().new?.closing?.pmMoney()=="1639,91" && late.last().new?.closing?.pmMoney()=="97,70")
+        check(late.first().delta?.signum()==0 && "Операция ID b" in late.first().details.single())
+        check(db.migrate(context,source,true,options).trial.same)
+        check(db.exportAll().sheets==before.sheets)
     } finally {db.close()}
 }

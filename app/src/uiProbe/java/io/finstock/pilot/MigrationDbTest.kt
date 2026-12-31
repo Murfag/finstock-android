@@ -585,6 +585,60 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+    @Test fun pmDayCutoffKeepsBothSidesOfMidnightAndOpposingMovements()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val archive=db.migrate(context,sample,true,opts).archive
+            val day=java.time.LocalDate.parse("2024-01-01")
+            val moscow=java.time.ZoneId.of(opts.zone)
+            val midnight=day.plusDays(1).atStartOfDay(moscow).toInstant().toEpochMilli()
+            val shift=sample.replaceFirst("1704067200000",midnight.toString())
+            val report=compareFinanceSource(archive,shift)
+            check(report.wallets.first().endsWith("движений 0,00 руб."))
+            val changed=report.cutoff.onDay(day,moscow).first()
+            check(changed.delta?.pmMoney()=="125,50")
+            check(changed.old?.closing?.pmMoney()=="1449,00" && changed.new?.closing?.pmMoney()=="1574,50")
+            check(changed.new?.later==1 && changed.new?.flow?.count==2)
+            check("Операция ID a" in changed.details.single() && "нет в срезе" in changed.details.single())
+            val utc=report.cutoff.onDay(day,java.time.ZoneOffset.UTC).first()
+            check(utc.delta?.pmMoney()=="0,00" && utc.different && utc.new?.later==0)
+            val lastInstant=compareFinanceSource(archive,sample.replaceFirst("1704067200000",(midnight-1).toString()))
+                .cutoff.onDay(day,moscow).first()
+            check(lastInstant.new?.later==0 && lastInstant.new?.closing==changed.old?.closing)
+            val offset=sample.replaceFirst("125.5","130.50").replaceFirst("125.5","120.50")
+            val opposite=compareFinanceSource(archive,offset).cutoff.onDay(day,moscow).first()
+            check(opposite.delta?.pmMoney()=="0,00" && opposite.different && opposite.details.size==2)
+            val same=compareFinanceSource(archive,sample.replace("125.5","125.50")).cutoff.onDay(day,moscow)
+            check(same.none {it.different} && same.last().new?.closing?.pmMoney()=="110,00")
+            val opening=compareFinanceSource(archive,sample.replace("10000.0","9999.50")).cutoff.onDay(day.minusDays(1),moscow).first()
+            check(opening.delta?.pmMoney()=="-0,50" && opening.different && opening.details.isEmpty())
+            check(db.journal().wallets().isEmpty())
+        } finally {db.close()}
+    }
+
+    @Test fun pmDayCutoffSeparatesAccountChangesFromMissingOrDisputedData()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val archive=db.migrate(context,sample,true,opts).archive
+            fun review(raw:String)=compareFinanceSource(archive,raw).cutoff.onDay(
+                java.time.LocalDate.parse("2024-01-02"),java.time.ZoneId.of(opts.zone))
+            val changed=review(sample.replaceFirst("\"accountId\":11","\"accountId\":12"))
+            check(changed.map {it.delta?.pmMoney()}==listOf("125,50","-125,50"))
+            check(changed.all {"Операция ID a" in it.details.single()})
+            val badDate=review(sample.replaceFirst("1704067200000","нет"))
+            check(badDate.first().delta==null && "дата" in badDate.first().problem)
+            check(!badDate.last().different)
+            val broken=sample.substringBefore("\"transfers\"")+"\"transfers\":[]}"
+            check(review(broken).all {it.delta==null && "перевода" in it.problem})
+            check(review(sample.replaceFirst("125.5","125.501")).first().delta==null)
+            check(review(sample.replaceFirst("\"available\":1","\"available\":2")).first().delta==null)
+            check(review(sample.replace("USD","EUR")).first().delta==null)
+            val inactive=review(sample.replaceFirst("\"available\":1","\"available\":0"))
+            check(inactive.first().delta?.pmMoney()=="125,50")
+            check(db.journal().wallets().isEmpty())
+        } finally {db.close()}
+    }
+
     @Test fun sourceComparisonIsIndependentOfLaterFinStockOperations()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {
