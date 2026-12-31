@@ -495,7 +495,12 @@ def read_files(stage):
             kind='JSON'
             if data.get('version')==2:
                 if stage=='crosscheck':
-                    sources.append(data)
+                    # FinancePM also leaves an extensionless JSON snapshot
+                    # which can represent an empty profile after a reset.
+                    if Path(f).suffix.lower()=='.data':
+                        sources.append(data)
+                    else:
+                        print('Excluded auxiliary JSON from XLS comparison',counts,flush=True)
                 counts={k:len(data[k]) for k in ('accounts','transactions','transfers') if k in data}
                 print('Snapshot', stage, counts,flush=True)
                 if stage in ('debt','exchange'):
@@ -517,6 +522,11 @@ def read_files(stage):
         if len(reports)!=1 or not sources:
             raise RuntimeError('Expected one XLS and a JSON export from this test')
         # The restore case also leaves sample.data (same original snapshot).
+        if os.environ['SCENARIO']=='conflict':
+            # Pin to exactly the original validated fixture that was imported.
+            original=json.loads(Path(os.environ['RUNNER_TEMP'],'fixture-after.data').read_bytes())
+            if sources[0]!=original:
+                raise RuntimeError('The selected file differs from the original fixture')
         for source in sources[1:]:
             if source!=sources[0]:
                 raise RuntimeError('Restoration sources differ')
