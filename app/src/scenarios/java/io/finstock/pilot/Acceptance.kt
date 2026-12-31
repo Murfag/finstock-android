@@ -417,6 +417,8 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
         android.graphics.pdf.PdfRenderer(fd).use {pdf->
             val financialPages=pdf.pageCount-journal.size
             check(financialPages in (if(layout) 2..6 else 1..6)) {"PDF monetary pages "+financialPages+" journal "+journal.size}
+            if(layout) println("PASS API "+android.os.Build.VERSION.SDK_INT+
+                " PDF pagination: monetary="+financialPages+", journal="+journal.size+", stress repeats=310")
             val bitmap=android.graphics.Bitmap.createBitmap(595,842,android.graphics.Bitmap.Config.ARGB_8888)
             val row=IntArray(bitmap.width)
             val text=StringBuilder()

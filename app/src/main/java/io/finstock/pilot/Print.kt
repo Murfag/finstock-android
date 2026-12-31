@@ -279,6 +279,9 @@ private fun Paint.nextLine(text:String,from:Int,width:Float):Int {
     var end=from+breakText(text,from,text.length,true,width,null).coerceAtLeast(1)
     if(end>=text.length) return text.length
     if(text[end].isLowSurrogate()) end--
+    // If the next character is a space the last word already fits. Looking
+    // for an earlier space would wrap that whole word unnecessarily.
+    if(text[end]==' ') return end
     val space=text.lastIndexOf(' ',end-1)
     return if(space>from+(end-from)/2) space+1 else end
 }
@@ -364,11 +367,14 @@ fun printReport(s:Snapshot):ByteArray {
                     val end=body.nextLine(label,pos,317f)
                     canvas.drawText(label,pos,end,112f,y,body)
                     pos=end
+                    while(pos<label.length && label[pos]==' ') pos++
                     y+=15f
                 } while(pos<label.length)
-                y+=4f
+                // Keep 15 pt between baselines within one description, 17 pt
+                // between rows and a further 5 pt before the next section.
+                y+=2f
             }
-            y+=6f
+            y+=5f
         }
         finish()
         pdf.writeTo(out)
