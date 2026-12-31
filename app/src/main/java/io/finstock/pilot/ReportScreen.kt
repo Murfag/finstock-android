@@ -106,6 +106,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     BackHandler {back()}
     // Keep completed sections when showing a document. Rebuild them on
     // filter, section or snapshot changes, not on the back gesture.
+    val taxRows=remember(model,mode,applied) {ReportLoad<List<TaxClosing>>()}
     val cardRows=remember(model,mode,applied) {ReportLoad<List<StatementReview>>()}
     val accountRows=remember(model,mode,applied) {ReportLoad<List<WalletPeriod>>()}
     val cashRows=remember(model,mode,applied) {ReportLoad<CashGroups>()}
@@ -442,6 +443,25 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     }
                 }
                 "Долги"-> {
+                    if(client.isBlank() && a.tax.latest.isNotEmpty()) {
+                        val cutoff=range.endInclusive
+                        val balances by taxRows.read(cutoff) {
+                            withContext(Dispatchers.Default) {a.tax.closingTaxes(cutoff)}
+                        }
+                        val groups=balances
+                        if(groups==null) LinearProgressIndicator()
+                        else if(groups.isNotEmpty()) {
+                            Text("Налоги и взносы на "+last,style=MaterialTheme.typography.titleMedium)
+                            Text("Суммы по последним версиям с учётом оплат по этот день. Долг показан с конца периода или срока, что наступит раньше. Ранние платежи и переплаты показаны отдельно.")
+                            for(group in groups) {
+                                for((name,lines) in group.sections()) {
+                                    if(lines.isNotEmpty()) metric(group.profile+" · "+name,lines,lines.taxTotal())
+                                    else if(lines===group.unpaid) Text(group.profile+" · К оплате · "+rubles(0L))
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
                     if(client.isBlank() && a.book.contracts.any {it.type==CREDIT}) {
                         val cutoff=range.endInclusive
                         val statements by cardRows.read(cutoff) {

@@ -103,6 +103,14 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         table("Расходы ИП",r.common)
         table("Налоги",r.taxes)
         if(r.taxes.isNotEmpty()) table("Состав начислений ИП",a.tax.chargeComponents(r.taxes))
+        val taxClosing=a.tax.closingTaxes(last)
+        if(taxClosing.isNotEmpty()) {
+            table("Налоги на дату",taxClosing.flatMap {g->
+                g.sections().map {(name,rows)->Figure(last,g.profile+" · "+name,rows.taxTotal())}
+            })
+            val items=taxClosing.flatMap {it.details()}
+            if(items.isNotEmpty()) table("Остатки по налогам",items)
+        }
         val payments=a.tax.businessPayments(first..last)
         if(payments.isNotEmpty()) table("Платежи по налогам ИП",payments)
         val quantities=a.sales.stock.on(last).filter {it.quantity.signum()>0}.groupBy {it.item.variant to it.item.place}

@@ -348,8 +348,25 @@ internal suspend fun closingExample(db:PilotDb):Snapshot {
     sales.payFreight("later",SettlementInput(OUTBOUND_FREIGHT,feb,12340L,"card"))
     sales.assign(advance,mapOf("visit" to 20000L,"later" to 11350L))
     sales.receipt("u",SettlementInput("",apr,70125L,"card"),mapOf("visit" to 70125L))
+    val tax=TaxBook(db)
+    val prior=TaxBill("tax-a",1,true,regimes[0],"Первое",feb,"2026-02-28","2026-03-15",
+        "Тест",30000L,source="Пример",confirmed=true)
+    val second=prior.copy(id="tax-b",regime=regimes[1],name="Второе",amount=20000L)
+    val personal=prior.copy(id="tax-l",business=false,regime=regimes[3],name="Личное",amount=9000L,due=end)
+    val later=prior.copy(id="tax-c",name="Следующее",start="2026-04-01",end="2026-04-30",due="2026-05-05",amount=10000L)
+    for(b in listOf(prior,second,personal,later)) tax.record(b,emptyList())
+    tax.pay(SettlementInput("",mar,33000L,"card"),mapOf(prior.id to 10000L,second.id to 23000L))
+    tax.pay(SettlementInput("",mar,1250L,"card"),mapOf(personal.id to 1250L))
+    tax.pay(SettlementInput("",mar,4570L,"card"),mapOf(later.id to 4570L))
+    tax.pay(SettlementInput("",apr,20000L,"card"),mapOf(prior.id to 20000L))
     val a=db.analytics()
     val report=statementRows(a,end,end,methods.first())
+    check(report.table("Налоги на дату").rows.map {it[2]}==listOf(
+        "200.00","200.00","0.00","0.00","30.00","45.70",
+        "77.50","0.00","77.50","0.00","0.00","0.00"))
+    check(report.table("Остатки по налогам").rows.map {it[3]}==listOf("tax-a","tax-b","tax-c","tax-l"))
+    check(report.table("Налоги").rows.isEmpty())
+    check(statementRows(a,end,end,methods.first(),"u").sheets.none {it.name=="Налоги на дату" || it.name=="Остатки по налогам"})
     check(report.table("Покупатели на дату").rows.map {it[2]}==listOf("701.25","113.50"))
     check(report.table("Закупки на дату").rows.map {it[2]}==listOf("84.75","205.40"))
     check(report.table("Долги покупателей на дату").rows.single()[3]=="visit")
@@ -362,6 +379,7 @@ internal suspend fun closingExample(db:PilotDb):Snapshot {
         check(rows.all {it[0]==end} && rows.map {it[2]}==listOf("0.00","0.00","0.00","701.25","113.50"))
     }
     val settled=statementRows(a,apr,apr,methods.first())
+    check(settled.table("Налоги на дату").rows.first()[2]=="0.00")
     check(settled.table("Сводка · Клиент").rows.takeLast(2).all {it[2]=="0.00"})
     check(settled.table("Отправки на дату").rows.map {it[2]}==listOf("539.15","539.15","0.00","0.00","95.20"))
     for(name in listOf("Покупатели на дату","Закупки на дату"))
@@ -423,7 +441,8 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                 val compact=text.filterNot {it.isWhitespace()}.toString()
                 val expected=if(cards) listOf("Кредитныекартынадату","RUB","USD","250.00","12.25","Нетданных",
                     "суммынескладывать","срокнеуказан") else if(lossText.isNotEmpty()) lossText else if(balances)
-                    listOf("Сводка·Клиент","Сводка·Город","Сводка·Канал","Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
+                    listOf("Налогинадату","Остаткипоналогам","200.00","77.50","45.70","tax-a","tax-l",
+                        "Сводка·Клиент","Сводка·Город","Сводка·Канал","Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
                         "Закупкинадату","Долгипозакупкамнадату","Предоплатыпозакупкамнадату",
                         "701.25","113.50","84.75","205.40","visit","stock",
                         "Отправкинадату","Осталосьперевозчикам","Предоплатабудущихотправок",

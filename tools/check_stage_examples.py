@@ -102,6 +102,22 @@ def verify_balances(path):
                         require(key.value == ref, name + " document")
                 checked[name].append((date, title.value, value, key.value or ""))
         end = "2026-03-31"
+        # The March 3 payment of 330 is split. An April payment is outside
+        # this snapshot. Never offset the excess or the advance against debt.
+        debt = Decimal("300") - Decimal("100")
+        excess = (Decimal("330") - Decimal("100")) - Decimal("200")
+        early = Decimal("45.70")
+        private = Decimal("90") - Decimal("12.50")
+        zero = Decimal(0)
+        totals = [debt, debt, zero, zero, excess, early, private, zero, private, zero, zero, zero]
+        section("Налоги на дату", [(end, value, None) for value in totals])
+        labels = ("К оплате", "В том числе просрочено", "В том числе срок в этот день",
+                  "В том числе срок позже", "Переплата", "Уплачено до конца периода и срока")
+        require([r[1] for r in checked["Налоги на дату"]] ==
+                [p + " · " + label for p in ("ИП", "Личные") for label in labels], "Tax profiles and status")
+        section("Остатки по налогам", [(end, debt, "tax-a"), (end, excess, "tax-b"),
+                                      (end, early, "tax-c"), (end, private, "tax-l")])
+        require(checked["Остатки по налогам"][-1][1].startswith("Личные · "), "Private tax")
         section("Покупатели на дату", [(end, buyer_due, None), (end, buyer_advance, None)])
         section("Закупки на дату", [(end, freight_due, None), (end, supplier_advance, None)])
         section("Долги покупателей на дату", [("2026-03-03", buyer_due, "visit")])
@@ -268,7 +284,7 @@ def main(folder):
         require(verify_cards(result / cards.name) == statements, "Calc changed card statements")
         print("PASS Android XLSX and Calc cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
         require(verify_balances(result / cutoff.name) == verified, "Calc changed balances or document links")
-        print("PASS Android XLSX and Calc balances.xlsx 15 sections, 33 rows, dates, amounts and references")
+        print("PASS Android XLSX and Calc balances.xlsx 17 sections, 49 rows, dates, amounts and references")
         for i, path in enumerate(books):
             require(verify(result / path.name, prices[i]) == original[i], "Calc changed export")
             print("PASS Android XLSX and Calc", path.name, prices[i] + Decimal("3.50"),

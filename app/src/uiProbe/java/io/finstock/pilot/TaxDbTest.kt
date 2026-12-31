@@ -110,6 +110,44 @@ class TaxDbTest {
         } finally {db.close();restored.close()}
     }
 
+    @Test fun cutoffHandlesEarlyPaymentDueBeforePeriodEndAndPersonalOverpayment()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        val db=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0].copy(opening=1000000L))
+            val tax=TaxBook(db)
+            val h=TaxBill("one",1,true,regimes[1],"Договор","2026-01-01","2026-12-31","2026-04-05",
+                "Сервис",16000L,source="Тест",confirmed=true)
+            tax.record(h,emptyList())
+            tax.record(h.copy(version=2,adjustment=15000L,reason="Исправление"),emptyList())
+            tax.record(h.copy(id="other",business=false,regime=regimes[3],amount=5000L,confirmed=false),emptyList())
+            val pay=SettlementInput("","2026-03-30",6000L,"card")
+            tax.pay(pay,mapOf(h.id to 6000L))
+            tax.pay(pay.copy(day=h.due),mapOf("other" to 6000L))
+            tax.pay(pay.copy(day="2026-04-07",amount=9000L),mapOf(h.id to 9000L))
+            val t=db.taxes()
+            check(t.closingTaxes("2026-03-29").isEmpty())
+            val early=t.closingTaxes("2026-04-04").single()
+            check(early.early.single().value==6000L && early.unpaid.isEmpty() && early.excess.isEmpty())
+            val day=t.closingTaxes(h.due)
+            check(day[0].today.single().value==9000L && day[0].early.isEmpty() && day[0].late.isEmpty())
+            check(day[1].excess.single().value==1000L && "требует сверки" in day[1].excess.single().title)
+            val personal=t.reviewFor(day[1].excess.single(),h.due)
+            check(!personal.bill.business && personal.paid.single().value==6000L && personal.remaining.toLong()== -1000L)
+            check(t.closingTaxes("2026-04-06")[0].late.single().value==9000L)
+            check(t.closingTaxes("2026-04-07")[0].unpaid.isEmpty())
+            val stats=db.analytics()
+            check(stats.report(h.start,h.due,methods.first()).net==0L)
+            check(stats.report(h.start,h.end,methods.first()).net== -15000L)
+            val copy=Exchange.read(Exchange.write(db.exportAll()))
+            val target=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
+            try {
+                target.replace(target.inspectFile(ctx,copy))
+                check(target.taxes().closingTaxes(h.due)==day)
+            } finally {target.close()}
+        } finally {db.close()}
+    }
+
     @Test fun taxesAreNotDoubleExpenses()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {

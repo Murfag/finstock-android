@@ -1042,6 +1042,44 @@ class JournalScreenTest {
         }
     }
 
+    @Test fun taxDebtReportOpensPersonalPaymentsAndHidesBalancesForOneBuyer() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-31"
+        val bill=TaxBill("personal",1,false,regimes[3],"Сверка вклада","2024-01-01","2024-02-29",
+            day,"Личное",9000L,source="Уведомление",confirmed=true)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("buyer","Заказчик",supplier=false,customer=true))
+            val tax=TaxBook(db)
+            tax.record(bill,emptyList())
+            tax.pay(SettlementInput("","2024-03-05",1250L,"card"),mapOf(bill.id to 1250L))
+            tax.pay(SettlementInput("","2024-04-03",7750L,"card"),mapOf(bill.id to 7750L))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Долги")
+        revealBatch("Покупатель на дату · Все")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("31.03.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("31.03.2024")
+        tapBatch("Рассчитать")
+        revealBatch("Личные · К оплате · 77,50 ₽")
+        tapBatch("Личные · В том числе срок в этот день · 77,50 ₽")
+        tapBatch("31.03.2024 · Сверка вклада · "+bill.regime+" · срок 31.03.2024 · 77,50 ₽")
+        revealBatch("Личное обязательство")
+        revealBatch("Оплачено · 12,50 ₽")
+        revealBatch("К оплате · 77,50 ₽")
+        ui.onNodeWithText("03.04.2024",substring=true).assertDoesNotExist()
+        tapBatch("Назад")
+        revealBatch("Расшифровка · 77,50 ₽")
+        tapBatch("Назад")
+        revealBatch("Налоги и взносы на 31.03.2024")
+        tapBatch("Покупатель на дату · Все")
+        tapBatch("Заказчик")
+        tapBatch("Рассчитать")
+        revealBatch("Покупатели на 31.03.2024")
+        ui.onNodeWithText("Налоги и взносы на 31.03.2024").assertDoesNotExist()
+    }
+
     @Test fun cardDebtReportOpensOnlyCreditsThroughClosingAndRetainsDate() {
         val db=(ui.activity.application as PilotApplication).db
         val c=Contract("cc",1,CREDIT,"card","2024-01-01","2024-01-31",minimumDue=35000,
