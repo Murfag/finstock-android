@@ -210,6 +210,8 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         valuations.getOrPut(method) {sales.replay(method,last,usage)}
     }
 
+    private val periodDeals by lazy {DealPeriodIndex(sales.data.deals,results)}
+
     fun report(first:String,last:String,method:String,client:String=""):PeriodResult {
         require(first<=last && method in methods)
         val range=first..last
@@ -223,7 +225,7 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         // All recognized sales in the same period share the same production snapshot.
         val productionTime by lazy(LazyThreadSafetyMode.NONE) {sales.minutesThrough(last)}
         var hours=BigDecimal.ZERO
-        for(d in sales.data.deals.filter {client.isBlank() || it.customer==client}) {
+        for(d in periodDeals.select(first,last,client)) {
             val r=results.getValue(d.id)
             val date=r.fulfilled ?: continue
             if(date>last) continue

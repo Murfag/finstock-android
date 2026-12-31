@@ -777,6 +777,35 @@ class ReportDbTest {
         }
     }
 
+    @Test fun dealWindowsMatchFullScanAcrossFiveYearsAndClientFilters() {
+        check(dealPeriodProbe().split(",").map {it.toLong()}.all {it>=0})
+    }
+
+    @Test fun fulfillmentAndRecognitionShareOneRowAndKeepJournalOrder() {
+        val day="2024-02-29"
+        val later="2024-03-07"
+        val orders=listOf("old","later","instant","partial","advance","other")
+            .map {Deal(it,if(it=="other") "b" else "a","2024-01-01")}
+        fun result(delivery:String?,paid:String?)=DealResult(100,if(paid==null) 25L else 100L,delivery,
+            if(delivery==null || paid==null) null else maxOf(delivery,paid),70L,null,paid)
+        val data=mapOf("old" to result(day,later),"later" to result(later,later),
+            "instant" to result(day,day),"partial" to result(day,null),
+            "advance" to result(null,day),"other" to result(later,day))
+        val index=DealPeriodIndex(orders,data)
+        fun ids(first:String,last:String,client:String="")=index.select(first,last,client).map {it.id}
+        check(ids("2024-01-01","2024-02-28").isEmpty())
+        check(ids(day,day)==listOf("old","instant","partial"))
+        check(ids("2024-03-01","2024-03-06").isEmpty())
+        check(ids(later,later)==listOf("old","later","other"))
+        check(ids(later,later,"a")==listOf("old","later"))
+        check(ids(day,later)==listOf("old","later","instant","partial","other"))
+        check(ids(day,later,"b")==listOf("other"))
+        check(ids("2024-03-08","2024-03-31").isEmpty())
+        val amended=DealPeriodIndex(orders,data+("old" to result(day,null)))
+        check(amended.select(later,later,"a").map {it.id}==listOf("later"))
+        check(ids(later,later,"a")==listOf("old","later"))
+    }
+
     @Test fun profileRehearsalTracksDelayedPaymentTaxesAndTimeByWeek()=runBlocking {
         val context=RuntimeEnvironment.getApplication()
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
