@@ -13,6 +13,47 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class StockDbTest {
+    @Test fun reversalChecksEveryPositionAndRejectsStaleCostsBeforeWriting()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val c=db.catalogDao()
+            c.seed()
+            c.createVariant(Variant("v","tape",1,"Скотч","20","шт"),emptyMap())
+            c.createVariant(Variant("f","film",1,"Рукав","295","кг"),mapOf("material" to "ПНД","width" to "10","gauge" to "40"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Склад"))
+            val day="2026-03-02"
+            val box=dao.receive("a","v","s",day,"",START_STOCK,listOf(Intake("6",600L))).single()
+            val roll=dao.receive("b","f","s",day,"",START_STOCK,listOf(Intake("5"))).single()
+            val selected=mapOf(box to "2",roll to "1.5")
+            dao.issue("one","s",day,USE,selected,"Заказ")
+            suspend fun review(action:String):ReversalReview {
+                val book=dao.snapshot(c.catalog())
+                return book.reviewReversal(book.moves.first {it.action==action})
+            }
+            val before=review("one")
+            check(before.cost==null && before.blocked==0 && before.rows.size==2)
+            check(before.quantities.mapValues {it.value.label()}==mapOf("шт" to "2","кг" to "1,5"))
+            db.completeOpeningCost(roll,1000L,"Сверка")
+            val saved=db.exportAll()
+            check(runCatching {dao.reverseIssue("one",2,before.movements)}.exceptionOrNull() is ReversalConflict)
+            check(db.exportAll()==saved)
+            val current=review("one")
+            check(current.cost==500L)
+            dao.reverseIssue("one",2,current.movements)
+            check(dao.snapshot(c.catalog()).active().sumOf {it.remainingCost!!}==1600L)
+            check(runCatching {dao.issue("one","s",day,USE,selected,"Заказ")}.exceptionOrNull() is ReversalConflict)
+            dao.issue("two","s",day,USE,selected,"Заказ")
+            val clear=review("two")
+            dao.issue("next","s",day,USE,mapOf(roll to "1"))
+            val locked=review("two")
+            check(locked.blocked==1 && locked.rows.single {it.blocked}.move.item==roll)
+            val lockedSnapshot=db.exportAll()
+            check(runCatching {dao.reverseIssue("two",2,clear.movements)}.exceptionOrNull() is ReversalConflict)
+            check(db.exportAll()==lockedSnapshot && dao.actionRows("reverse/two").isEmpty())
+            check(db.inspect(Exchange.read(Exchange.write(lockedSnapshot))).same)
+        }
+    }
+
     @Test fun movementsAndBalancesMatchBySiteAndDate()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {

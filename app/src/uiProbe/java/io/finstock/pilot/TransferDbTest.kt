@@ -423,6 +423,44 @@ class TransferDbTest {
         }
     }
 
+    @Test fun linkedStageAndServiceCannotBeReversedIndependentlyOnRestore()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            splitLossExample(db)
+            suspend fun rejectLatest() {
+                val original=db.exportAll()
+                val table=original.table("StockMove")
+                val latest=table.rows.last()
+                fun get(field:String)=requireNotNull(latest[table.columns.indexOf(field)])
+                val action=get("action")
+                check(runCatching {db.stockDao().reverseIssue(action,1)}.exceptionOrNull() is ReversalConflict)
+                val extra=latest.toMutableList()
+                fun put(field:String,value:String) {extra[table.columns.indexOf(field)]=value}
+                put("id","extra")
+                put("action","reverse/"+action)
+                put("reason","Отмена выбытия")
+                put("before",get("after"))
+                put("after",get("before"))
+                put("amount",(-get("amount").toLong()).toString())
+                put("reference",action)
+                val damaged=original.copy(sheets=original.sheets.map {sheet->
+                    if(sheet.name==table.name) table.copy(rows=table.rows+listOf(extra)) else sheet
+                })
+                val failure=runCatching {db.inspect(Exchange.read(Exchange.write(damaged)))}.exceptionOrNull()
+                val expected="StockMove · строка "+(table.rows.size+2)+" · reference"
+                check(failure is ImportIssue && expected in failure.detail) {failure.toString()}
+                check(db.exportAll().sheets==original.sheets && db.inspect(original).same)
+            }
+            rejectLatest()
+            val day="2026-04-05"
+            db.tradeDao().saveParty(Party("client","Клиент",supplier=false,customer=true))
+            val sales=Sales(db)
+            sales.create(Deal("visit","client",day,service="Уход"),listOf(Sold("visit","work","1","100","услуга")))
+            val item=db.stockDao().items().single()
+            sales.deliver(Handover("used","visit",day,"s"),mapOf(item.id to "1"))
+            rejectLatest()
+        }
+    }
+
     @Test fun rejectChangedStockCostAndOrphanReversals()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val date="2026-03-08"
@@ -451,8 +489,19 @@ class TransferDbTest {
             reject(3,"amount","0")
             reject(2,"reason",SHIP)
             reject(2,"after","4")
+            reject(3,"reference","Другое основание")
             reject(4,"reference","missing")
             reject(5,"after","3")
+            // A second issue disguised as a return must not complete a partial reversal.
+            val mixed=valid.copy(sheets=valid.sheets.map {t->if(t.name!="StockMove") t else
+                t.copy(rows=t.rows.mapIndexed {i,row->if(i!=5) row else row.toMutableList().apply {
+                    set(t.columns.indexOf("reason"),USE)
+                    set(t.columns.indexOf("after"),"0")
+                    set(t.columns.indexOf("reference"),"")
+                }})})
+            val mismatch=runCatching {db.inspect(mixed)}.exceptionOrNull()
+            check(mismatch is ImportIssue && "StockMove · строка 6" in mismatch.detail)
+            check(db.exportAll()==snapshot)
             val missing=valid.copy(sheets=valid.sheets.map {t->if(t.name=="StockMove") t.copy(rows=t.rows.dropLast(1)) else t})
             check(runCatching {db.inspect(missing)}.exceptionOrNull() is ImportIssue)
             check(db.exportAll()==snapshot)

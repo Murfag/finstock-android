@@ -152,8 +152,9 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
     val products=s.stock.catalog.variants.associateBy {it.id}
     val units=s.stock.catalog.units.associateBy {it.symbol}
     val previous=mutableMapOf<String,StockMove>()
-    val reversed=mutableSetOf<String>()
+    val issues=mutableMapOf<String,StockMove>()
     val actionSizes=s.stock.moves.groupingBy {it.action}.eachCount()
+    val undoSizes=s.stock.moves.asSequence().filter {it.reason=="Отмена выбытия"}.groupingBy {it.action}.eachCount()
     for(m in s.stock.moves) {
         val at="StockMove · строка "+index.getValue(m.id)
         val item=s.items.getValue(m.item)
@@ -172,15 +173,22 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
         val before=unit.read(m.before)
         when(m.reason) {
             SHIP,USE->{
+                if(m.standaloneIssue) {
+                    val original=issues.getOrPut(m.action) {m}
+                    checkImport(m.sameIssueAs(original),at+" · action · разные даты, склады, основания или виды выбытия")
+                }
                 checkImport(after.signum()>=0 && after<before,at+" · выбытие должно уменьшать остаток")
                 val divisible=if(m.reason==SHIP) type.partialSale else type.partialUse
                 checkImport(divisible || after.signum()==0,at+" · требуется целый экземпляр")
             }
             "Отмена выбытия"->{
-                checkImport(prior.reason in listOf(SHIP,USE) && prior.action==m.reference &&
-                    m.action=="reverse/"+prior.action && m.day==prior.day && m.after==prior.before &&
-                    actionSizes[m.action]==actionSizes[prior.action],at+" · нет соответствующего полного выбытия")
-                reversed.add(prior.action)
+                checkImport(prior.standaloneIssue,at+" · reference · отменить можно только самостоятельное выбытие")
+                // (action,item) is unique. Each returned item must immediately follow
+                // its own debit, and every line of both documents must be paired.
+                checkImport(prior.action==m.reference && m.action=="reverse/"+prior.action &&
+                    m.day==prior.day && m.after==prior.before && m.amount==prior.amount?.let {Math.negateExact(it)} &&
+                    undoSizes[m.action]==actionSizes[prior.action] && undoSizes[m.action]==actionSizes[m.action],
+                    at+" · reference · нет соответствующего полного выбытия")
             }
             else->throw ImportIssue(at+" · неизвестная причина движения")
         }
@@ -192,8 +200,8 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
         checkImport(m.amount==expected,at+" · стоимость движения не соответствует остатку")
     }
     checkImport(previous.keys==s.items.keys,"StockItem · отсутствует поступление")
-    checkImport(s.stock.moves.none {it.action in reversed && it.reason !in listOf(SHIP,USE)},
-        "StockMove · отмена документа с несовместимыми строками")
+    for(m in s.stock.moves) if(m.action in issues && !m.standaloneIssue)
+        throw ImportIssue("StockMove · строка "+index.getValue(m.id)+" · action · одно основание для прихода и выбытия")
 }
 
 private fun verifyImportedPurchases(s:SalesState,sql:SupportSQLiteDatabase) {

@@ -477,6 +477,57 @@ class JournalScreenTest {
         ui.waitUntil(15000) {ui.onAllNodesWithText(item).fetchSemanticsNodes().size==1}
         ui.onNodeWithText(item).assertExists()
     }
+    @Test fun warehouseReturnPreviewRestoresTwoRowsAndShowsLaterConflict() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val ids=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val c=db.catalogDao()
+            c.seed()
+            c.createVariant(Variant("v","tape",1,"Скотч","20","шт"),emptyMap())
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Ангар"))
+            val items=dao.receive("a","v","s",day,"",START_STOCK,
+                listOf(Intake("6",600L),Intake("8",800L),Intake("10",1000L),Intake("12",1200L)))
+            dao.issue("first","s",day,SHIP,mapOf(items[0] to "2",items[1] to "3"),"Отправка")
+            dao.issue("second","s",day,USE,mapOf(items[2] to "1",items[3] to "1"))
+            dao.issue("third","s",day,USE,mapOf(items[3] to "1"))
+            items
+        }
+        fun ready(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            ready(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Склад")
+        val product=hasText("Скотч") and hasClickAction()
+        ui.waitUntil(15000) {ui.onAllNodes(product).fetchSemanticsNodes().size==1}
+        ui.onNode(product).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        tap("История · "+ids[2].take(8))
+        tap("Отменить последнее выбытие")
+        ready("Отмена недоступна. Есть последующие движения по позициям · 1")
+        ui.onNodeWithText("Вернуть").assertDoesNotExist()
+        tap("Закрыть")
+        tap("Назад")
+        tap("История · "+ids[0].take(8))
+        tap("Отменить последнее выбытие")
+        ready("К возврату · 5 шт")
+        ready("Стоимость по экземплярам · 5,00 ₽")
+        ready("4 → 6 шт · 2,00 ₽")
+        ready("5 → 8 шт · 3,00 ₽")
+        tap("Вернуть")
+        ready("История · "+ids[1].take(8))
+        tap("История · "+ids[1].take(8))
+        ready(dateLabel(day)+" · Отмена выбытия")
+        ui.onNodeWithText("Отменить последнее выбытие").assertDoesNotExist()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.stockDao().actionRows("reverse/first").size==2)
+            check(db.stockDao().actionRows("reverse/second").isEmpty())
+        }
+    }
+
     @Test fun receiptFromStockReturnsToSameUnitHistory() {
         val db=(ui.activity.application as PilotApplication).db
         val id=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
