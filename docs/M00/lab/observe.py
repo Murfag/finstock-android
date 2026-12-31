@@ -420,7 +420,13 @@ def open_export(first):
     if not home(nodes):
         return nodes
     shell('input','swipe',550,1500,550,200,380)
-    nodes = action(snapshot('menu-export'),'Настройки','open-settings')
+    menu=snapshot('menu-export')
+    if not find(menu,'Настройки') and any(x['tap'] for x in menu):
+        # A swipe can end before the last command on a busy emulator.
+        # Retry only the scroll. Never repeat a write or an import.
+        shell('input','swipe',550,1550,550,260,570)
+        menu=snapshot('menu-export-retry')
+    nodes = action(menu,'Настройки','open-settings')
     nodes = action(nodes,'Экспорт & Импорт','storage')
     if not first or not find(nodes,'Выберите или создайте папку.*'):
         return nodes
@@ -871,6 +877,25 @@ def wallet_filter_trial():
         print('FILTER verified Pilot only')
     else:
         print('FILTER single-wallet result unconfirmed')
+        return
+    # Reopen without explicitly saving a default. The observation distinguishes
+    # a temporary selection from a persistent setting, without presuming either.
+    after=observe(action(restart(),'Денежные перемещения','wallet-reopen'),'reopened')
+    if find(after,r'125[.,]50 ₽') and find(after,r'800[.,]00 ₽'):
+        print('FILTER reopened with both amounts',flush=True)
+    elif find(after,r'125[.,]50 ₽') and not find(after,r'800[.,]00 ₽'):
+        print('FILTER reopened with Pilot only',flush=True)
+    else:
+        print('FILTER reopen unconfirmed',flush=True)
+    balances=action(restart(),'Кошельки','wallet-after-filter')
+    expect_amount(balances,r'9\s*874[.,]50 ₽','Pilot after wallet filter')
+    expect_amount(balances,r'200[.,]00 ₽','Spare after wallet filter')
+    print('FILTER balances unchanged 9874.50 and 200.00',flush=True)
+    measured_expense('Pilot','10','two-no-description')
+    accounts=action(restart(),'Кошельки','wallet-after-quick-entry')
+    expect_amount(accounts,r'9\s*864[.,]50 ₽','Pilot short entry')
+    expect_amount(accounts,r'200[.,]00 ₽','Spare short entry')
+    print('ROUTE quick entry verified 9864.50 and 200.00',flush=True)
 
 
 def search_trial(nodes):
@@ -999,13 +1024,15 @@ def restore_trial(nodes, conflict=False):
         balance=action(restart(),'Кошельки',i+'-wallets')
         journal=action(restart(),'Денежные перемещения',i+'-journal')
         if conflict and i=='again':
-            if not find(journal,r'125[.,]50 ₽'):
-                raise RuntimeError('Missing original expense')
-            return
+            print('REPLAY ending amounts', [v['label'] for v in balance if '₽' in v['label']],
+                  [v['label'] for v in journal if '₽' in v['label']],flush=True)
+            if find(journal,r'.*800[.,]00 ₽.*'):
+                raise RuntimeError('Intermediate income is still visible')
         expect_amount(balance,r'9\s*874[.,]50 ₽',i+' wallet')
         amounts=[p['label'] for p in journal if p['label'].endswith('₽')]
         if len(amounts)!=1 or not find(journal,r'125[.,]50 ₽'):
             raise RuntimeError('Expected exactly one expense after '+i+' import')
+        print('REPLAY verified',i,'balance 9874.50, one expense 125.50',flush=True)
 
 
 def calculator(nodes):
