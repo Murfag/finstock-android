@@ -33,6 +33,48 @@ def requirement_checks(proof):
     return output+[""]
 
 
+def plan_checks(proof):
+    """Bind task references to executed tests, not just source declarations."""
+    with Path(__file__).with_name("TaskChecks.tsv").open(encoding="utf-8") as stream:
+        tasks = list(csv.DictReader(stream, delimiter="\t"))
+    if len(tasks) != 98 or len({t["task"] for t in tasks}) != 98:
+        raise ValueError("Expected 98 distinct plan tasks")
+    documents = []
+    for task in tasks:
+        if task["test"] == "-":
+            documents.append(task["task"])
+        elif len(proof.get(task["test"], [])) != 1:
+            raise ValueError("Missing or ambiguous executed test for " + task["task"])
+    scenarios = {f"К{n:02}": "k01ThroughK08" for n in range(1, 9)}
+    scenarios.update({
+        "И01": "k01ThroughK08PaidInFullBeforeShipment",
+        "И02": "splitOrderWithPausedBatchAndTwoReceipts",
+        "И03": "delayedFreightAndUnknownOpeningValue",
+        "И04": "correctionAndPrepaymentAreAtomic",
+        "И05": "customTwoStageRunKeepsItsOwnNorms",
+        "И06": "delayedFreightAndUnknownOpeningValue",
+        "И07": "abortAfterFirstLegAndRetry",
+        "И08": "offlineMonthBoundarySurvivesReopensAndRetroactiveCorrection",
+        "И09": "stageExportExplainsEachOutputWithoutCountingTransfersAsProfit",
+    })
+    output = [
+        "## Задачи и сценарии", "",
+        f"У {len(tasks)-len(documents)} из {len(tasks)} задач в [реестре](TaskChecks.tsv) "
+        "проверена ссылка на успешно выполненный тест. Отдельно проверяются документы и сборка для "
+        + ", ".join(documents) + ".", "",
+        "К01–К08 выполняются в одной цепочке. В таблице приведена автоматизированная часть сценариев. "
+        "Для И08 дополнительно нужен протокол смены сети, для И09 — сверка печатных форм на Android. "
+        "Успех примера не означает приёмку задачи целиком.", "",
+        "| Сценарий | Среда | Проверка |", "|---|---|---|"
+    ]
+    for code, method in scenarios.items():
+        if len(proof.get(method, [])) != 1:
+            raise ValueError("Missing or ambiguous executed test for " + code)
+        environment, link = proof[method][0]
+        output.append(f"| {code} | {environment} | {link} |")
+    return output + [""]
+
+
 def validate_coverage(required, reported):
     if not required or not reported or set(required)!=set(reported):
         raise ValueError(f"Different test suites: {sorted(set(required)^set(reported))}")
@@ -96,6 +138,7 @@ def main():
               "JVM 17 и Robolectric API 34. Результаты эмуляторов Android и испытания на телефоне учитываются отдельно.", "",
               "| Группа | Прошли | Сценарии |", "|---|---:|---|", *groups, ""]
     output.extend(requirement_checks(proof))
+    output.extend(plan_checks(proof))
     Path(__file__).with_name("Verification.md").write_text("\n".join(output), encoding="utf-8")
     print(count, "verified in", len(groups), "suites")
 
