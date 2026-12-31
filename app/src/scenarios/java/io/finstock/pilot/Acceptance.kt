@@ -369,19 +369,29 @@ internal suspend fun closingExample(db:PilotDb):Snapshot {
     check(statementRows(a,end,end,methods.first(),"u").sheets.none {it.name=="Налоги на дату" || it.name=="Остатки по налогам"})
     check(report.table("Покупатели на дату").rows.map {it[2]}==listOf("701.25","113.50"))
     check(report.table("Закупки на дату").rows.map {it[2]}==listOf("84.75","205.40"))
+    check(report.table("Доставка до склада на дату").rows.map {it[2]}==listOf("84.75","0.00","84.75","0.00"))
+    check(report.table("Доставка по накладным").rows.single()[3]=="stock")
+    val shipping=report.table("Доставка по строкам").rows.single()
+    check(shipping[2]=="84.75" && shipping[3]=="stock" && "584,75 ₽/кг" in shipping[1].orEmpty())
+    check(report.sheets.none {it.name=="Зачтено до склада"})
+    val customer=statementRows(a,end,end,methods.first(),"u")
+    check(customer.sheets.none {it.name.startsWith("Доставка ") || it.name=="Зачтено до склада"})
+    check(customer.table("Затраты ИП на отправки").rows.single()[2]=="320.55")
     check(report.table("Долги покупателей на дату").rows.single()[3]=="visit")
     check(report.table("Авансы покупателей на дату").rows.single()[3]==advance)
     check(report.table("Долги по закупкам на дату").rows.single()[3]=="stock")
     check(report.table("Предоплаты по закупкам на дату").rows.single()[3]==deposit)
-    check(report.table("Отправки на дату").rows.map {it[2]}==listOf("415.75","105.30","310.45","123.40","95.20"))
+    check(report.table("Отправки на дату").rows.map {it[2]}==listOf("415.75","105.30","310.45","123.40","95.20","320.55"))
     for(by in listOf("Клиент","Город","Канал")) {
         val rows=report.table("Сводка · "+by).rows
         check(rows.all {it[0]==end} && rows.map {it[2]}==listOf("0.00","0.00","0.00","701.25","113.50"))
     }
     val settled=statementRows(a,apr,apr,methods.first())
+    check(settled.table("Доставка до склада на дату").rows.map {it[2]}==listOf("84.75","84.75","0.00","0.00"))
+    check(settled.table("Зачтено до склада").rows.single()[0]==apr)
     check(settled.table("Налоги на дату").rows.first()[2]=="0.00")
     check(settled.table("Сводка · Клиент").rows.takeLast(2).all {it[2]=="0.00"})
-    check(settled.table("Отправки на дату").rows.map {it[2]}==listOf("539.15","539.15","0.00","0.00","95.20"))
+    check(settled.table("Отправки на дату").rows.map {it[2]}==listOf("539.15","539.15","0.00","0.00","95.20","443.95"))
     for(name in listOf("Покупатели на дату","Закупки на дату"))
         check(settled.table(name).rows.map {it[2]}==listOf("0.00","0.00"))
     return report
@@ -446,7 +456,8 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                         "Закупкинадату","Долгипозакупкамнадату","Предоплатыпозакупкамнадату",
                         "701.25","113.50","84.75","205.40","visit","stock",
                         "Отправкинадату","Осталосьперевозчикам","Предоплатабудущихотправок",
-                        "415.75","105.30","310.45","123.40","95.20")
+                        "415.75","105.30","310.45","123.40","95.20","320.55",
+                        "Доставкадоскладанадату","Доставкапонакладным","Доставкапострокам","584,75","ЗатратыИПнаотправки")
                 else if(stage==null)
                     listOf("Чистаяприбыль","750.00","3000.00","6000.00","5,73","КОНЕЦ","нетзаписей","продолжение")
                 else listOf("Журналработ","Минуты","Времяуточнить","Нетданных","Этапыпроизводства","Составзатратэтапа","30мин","Выпуск","mix",

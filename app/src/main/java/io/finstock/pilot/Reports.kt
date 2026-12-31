@@ -579,7 +579,7 @@ internal fun Analytics.supplierClosing(end:String):SupplierClosing {
             val payment=sales.cash.getValue(document)
             val label=if(link.role==SUPPLIER_CASH) "Из аванса" else payment.revision.label
             freightPayments.add(Figure(payment.revision.day,
-                names.getValue(link.party)+" · "+label+" · "+bill.take(8),amount,document))
+                names.getValue(link.party)+" · "+label+" · накладная "+bill,amount,document))
         }
         val key=bill to role
         paid[key]=Math.addExact(paid[key] ?: 0L,amount)

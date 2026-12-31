@@ -580,8 +580,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     else if(outgoing.hasSources) {
                         Text("Отправки клиентам на "+last,style=MaterialTheme.typography.titleMedium)
                         for((title,entries) in outgoing.totals()) metric(title,entries)
-                        if(outgoing.compensation.isNotEmpty())
-                            metric("Затраты ИП после согласованного возмещения",outgoing.ownCharges())
+                        metric("Затраты ИП после согласованного возмещения",outgoing.ownCharges())
                         Text("Отправка учитывается с даты сделки. Возмещение входит в цену для покупателя и не погашает долг перевозчику. Прямая оплата покупателем исключена.")
                         HorizontalDivider()
                     }

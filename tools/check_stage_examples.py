@@ -120,6 +120,13 @@ def verify_balances(path):
         require(checked["Остатки по налогам"][-1][1].startswith("Личные · "), "Private tax")
         section("Покупатели на дату", [(end, buyer_due, None), (end, buyer_advance, None)])
         section("Закупки на дату", [(end, freight_due, None), (end, supplier_advance, None)])
+        section("Доставка до склада на дату", [(end, n, None) for n in (freight_due, zero, freight_due, zero)])
+        section("Доставка по накладным", [("2026-03-03", freight_due, "stock")])
+        section("Доставка по строкам", [("2026-03-03", freight_due, "stock")])
+        require("84,75 ₽/кг" in checked["Доставка по накладным"][0][1], "Inbound rate per kilogram")
+        landed = (Decimal("500") + freight_due) / Decimal("1")
+        require(str(landed).replace(".", ",") + " ₽/кг" in checked["Доставка по строкам"][0][1], "Landed cost")
+        require("Зачтено до склада" not in book.sheetnames, "April freight payment leaked into March")
         section("Долги покупателей на дату", [("2026-03-03", buyer_due, "visit")])
         section("Авансы покупателей на дату", [("2026-02-10", buyer_advance, "")])
         section("Долги по закупкам на дату", [("2026-03-03", freight_due, "stock")])
@@ -138,6 +145,7 @@ def verify_balances(path):
             ("Осталось перевозчикам", carrier - carrier_paid, "2026-03-03", "visit"),
             ("Предоплата будущих отправок", later_prepaid, "2026-02-10", ""),
             ("Возмещение по договорённости", agreed, "2026-03-03", "visit"),
+            ("Затраты ИП на отправки", carrier - agreed, "2026-03-03", "visit"),
         ]
         section("Отправки на дату", [(end, amount, None) for _, amount, _, _ in outgoing])
         for i, (title, amount, day, key) in enumerate(outgoing):
@@ -284,7 +292,10 @@ def main(folder):
         require(verify_cards(result / cards.name) == statements, "Calc changed card statements")
         print("PASS Android XLSX and Calc cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
         require(verify_balances(result / cutoff.name) == verified, "Calc changed balances or document links")
-        print("PASS Android XLSX and Calc balances.xlsx 17 sections, 49 rows, dates, amounts and references")
+        sections = len(verified)
+        rows = sum(len(entries) for entries in verified.values())
+        require((sections, rows) == (21, 57), "Unexpected closing fixture coverage")
+        print(f"PASS Android XLSX and Calc balances.xlsx {sections} sections, {rows} rows, dates, amounts and references")
         for i, path in enumerate(books):
             require(verify(result / path.name, prices[i]) == original[i], "Calc changed export")
             print("PASS Android XLSX and Calc", path.name, prices[i] + Decimal("3.50"),

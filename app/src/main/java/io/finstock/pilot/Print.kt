@@ -68,7 +68,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     }
     val outgoing=a.carrierClosing(last,client)
     if(outgoing.hasSources) {
-        val figures=outgoing.totals()
+        val figures=outgoing.totals()+("Затраты ИП на отправки" to outgoing.ownCharges())
         table("Отправки на дату",figures.map { (title,entries)->Figure(last,title,entries.sumKnown()) })
         for((title,entries) in figures) if(entries.isNotEmpty()) table(title,entries)
     }
@@ -207,6 +207,30 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
                 Figure(last,"Предоплаты по закупкам на дату",suppliers.advances.sumKnown())))
             if(suppliers.due.isNotEmpty()) table("Долги по закупкам на дату",suppliers.due)
             if(suppliers.advances.isNotEmpty()) table("Предоплаты по закупкам на дату",suppliers.advances)
+            val inbound=suppliers.inbound
+            if(inbound.charges.isNotEmpty()) {
+                val trade=a.sales.trade
+                val invoices=trade.data.latest.associateBy {it.id}
+                table("Доставка до склада на дату",listOf(
+                    Figure(last,"По принятым накладным",inbound.charges.sumKnown()),
+                    Figure(last,"Зачтено за доставку до склада",inbound.applied.sumKnown()),
+                    Figure(last,"К оплате за доставку до склада",inbound.due.sumKnown()),
+                    Figure(last,"В начислениях без распределения по массе",inbound.pendingWeight.sumKnown())))
+                val allocations=mutableListOf<Figure>()
+                val charges=inbound.charges.map {row->
+                    val invoice=trade.data.invoice(invoices.getValue(row.document))
+                    for(line in invoice.lines) {
+                        val info=listOfNotNull("Строка "+(line.position+1),trade.item(line.variant).name,
+                            if(line.kg.isBlank()) "Масса не указана" else number(line.kg).label()+" кг",
+                            line.landedRate()?.let {"Себестоимость "+it})
+                        allocations.add(row.copy(title=info.joinToString(" · "),value=line.shipping))
+                    }
+                    row.copy(title=row.title+" · "+invoice.freightBasis())
+                }
+                table("Доставка по накладным",charges)
+                table("Доставка по строкам",allocations)
+                if(inbound.applied.isNotEmpty()) table("Зачтено до склада",inbound.applied)
+            }
         }
         table("Долги поставщикам сейчас",a.supplierDues)
         table("Авансы поставщикам сейчас",a.supplierAdvances)

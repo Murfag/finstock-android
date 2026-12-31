@@ -55,7 +55,8 @@ class SalesDbTest {
             check(a.carrierClosing(feb,"B").due.single().value==6000L)
             val end="2026-02-28"
             val sheet=statementRows(a,end,end,methods.first(),"A")
-            check(sheet.table("Отправки на дату").rows.map {it[2]}==listOf("400.00","125.00","275.00","100.00","150.00"))
+            check(sheet.table("Отправки на дату").rows.map {it[2]}==listOf("400.00","125.00","275.00","100.00","150.00","250.00"))
+            check(sheet.table("Затраты ИП на отправки").rows.single()[3]==first.id)
             check(sheet.table("Осталось перевозчикам").rows.single()[3]==first.id)
             check(sheet.table("Зачтено перевозчикам").rows.single()[3]==early.prepaid.single().document)
             check(sheet.table("Предоплата будущих отправок").rows.single()[3]==cut.prepaid.single().document)

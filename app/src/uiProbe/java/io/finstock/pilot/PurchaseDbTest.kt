@@ -147,6 +147,10 @@ class PurchaseDbTest {
             val pending=db.analytics().supplierClosing(day).inbound
             check(pending.pendingWeight.single().value==10001L && pending.due.isEmpty())
             check(pending.applied.single().document==fuel.document)
+            val before=statementRows(db.analytics(),day,day,methods.first())
+            check(before.table("Доставка до склада на дату").rows.last()[2]=="100.01")
+            check(before.table("Доставка по строкам").rows.all {it[2]=="Нет полной оценки"})
+            check(before.table("Зачтено до склада").rows.single()[3]==fuel.document)
             check(trade.trading().invoice(h).freightBasis().contains("массу"))
             check(db.analytics().report(day,day,methods.first()).common.isEmpty())
             check(runCatching {p.receive(h.copy(id="again"),lines,listOf(trip))}.isFailure)
@@ -161,6 +165,9 @@ class PurchaseDbTest {
             val assigned=db.analytics().supplierClosing(day).inbound
             check(assigned.pendingWeight.isEmpty() && assigned.charges.single().value==10001L)
             check(assigned.applied.sumKnown()==10001L && assigned.due.isEmpty())
+            val updated=statementRows(db.analytics(),day,day,methods.first())
+            check(updated.table("Доставка до склада на дату").rows.last()[2]=="0.00")
+            check(updated.table("Доставка по строкам").rows.map {it[2]}==listOf("75.01","25.00"))
             check(corrected.freightBasis()=="Масса · 20 кг · доставка 5,00 ₽/кг")
             check(dao.items().sumOf {requireNotNull(it.cost)}==70001L)
             check(j.ledger().live.size==1 && j.ledger().balances.getValue("card")==989999L)
@@ -272,6 +279,10 @@ class PurchaseDbTest {
             val last=a.supplierClosing(mar).inbound
             check(last.charges.sumKnown()==23000L && last.applied.sumKnown()==23000L && last.due.isEmpty())
             check(last.applied.count {it.document==doc}==2)
+            val allocations=statementRows(a,mar,mar,methods.first()).table("Зачтено до склада").rows.filter {it[3]==doc}
+            check(allocations.size==2 && allocations.all {it[0]==jan})
+            check(allocations.any {it[2]=="120.00" && "накладная one" in it[1].orEmpty()})
+            check(allocations.any {it[2]=="80.00" && "накладная two" in it[1].orEmpty()})
             check(a.invoiceCredits("one","Доставка",mar).map {it.amount}==listOf(12000L,3000L))
             check(a.invoiceCredits("one","Товар",mar).single().amount==10000L)
             check(db.journal().ledger().live.size==2)
