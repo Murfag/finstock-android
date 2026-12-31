@@ -14,8 +14,10 @@ import org.robolectric.annotation.SQLiteMode
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class MigrationDbTest {
     @Test fun confirmedLoanGapOnlyPostsKnownMovementsAndPreservesMissingReferences()=runBlocking {
-        val raw=financeLoanSample.replace("""{"arrearId":"out","transactionId":"b"}""",
-            """{"arrearId":"out","transactionId":"b"},{"arrearId":"out","transactionId":"missing"}""")
+        val raw=org.json.JSONObject(financeLoanSample).apply {
+            getJSONArray("arrear_transaction_relations").put(
+                org.json.JSONObject("""{"id":5,"arrearId":"out","transactionId":"missing"}"""))
+        }.toString()
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
             val preview=db.migrate(context,raw,true,opts)
             val row=preview.reconciliation.single {it.kind==PmReviewKind.GAP}
@@ -46,11 +48,12 @@ class MigrationDbTest {
     }
 
     @Test fun reconciliationDistinguishesMismatchesAndNeverInfersLinksFromEqualCash()=runBlocking {
-        val orphan=financeLoanSample
-            .replace("""{"arrearId":"out","transactionId":"a"},{"arrearId":"out","transactionId":"b"},""","")
-            .replace(""""sum":"200"""",""""sum":"500"""")
-            .replace(""""id":"a","available"""",""""id":"a","name":"Пара","available"""")
-            .replace(""""id":"b","available"""",""""id":"b","name":"Пара","available"""")
+        val orphan=org.json.JSONObject(financeLoanSample).apply {
+            val links=getJSONArray("arrear_transaction_relations")
+            links.remove(1)
+            links.remove(0)
+            for(i in 0..1) getJSONArray("transactions").getJSONObject(i).put("name","Пара").put("sum","500")
+        }.toString()
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
             val trial=db.migrate(context,orphan,true,opts)
             val unlinked=trial.reconciliation.single {it.kind==PmReviewKind.UNLINKED}
@@ -62,7 +65,9 @@ class MigrationDbTest {
             val repeated=financeLoanSample.replace(""""transactionId":"b"""",""""transactionId":"a"""")
             val duplicate=db.migrate(context,repeated,true,opts).reconciliation.single {it.kind==PmReviewKind.CONFLICT}
             check(duplicate.problems.values.any {"Повторная связь" in it} && duplicate.check==null)
-            val extra=orphan.replace(""""source":2,"type":2""",""""source":5,"type":2""")
+            val extra=org.json.JSONObject(orphan).apply {
+                getJSONArray("transactions").getJSONObject(0).put("source",5)
+            }.toString()
             val pending=db.migrate(context,extra,true,opts)
             check(pending.reconciliation.single {it.kind==PmReviewKind.OTHER}.lines.size==1)
         }
