@@ -15,7 +15,7 @@ def setup(bounds):
 
 
 class FirstLaunchTest(unittest.TestCase):
-    def test_wait_for_stable_save_and_scroll_welcome(self):
+    def test_wait_for_stable_save_and_leave_empty_profile_for_import(self):
         frames = [setup("a"), setup("b"), setup("b"), setup("c"), setup("c"),
                   [], [{"text": "Начать учёт"}]]
         ime = ["", "mInputShown=true", "", "", ""]
@@ -25,10 +25,10 @@ class FirstLaunchTest(unittest.TestCase):
               patch.object(ui, "tap") as tap,
               patch.object(ui, "reveal", return_value=({"bounds": "example"}, 1)) as reveal,
               patch.object(ui.time, "sleep")):
-            ui.open_first_profile()
+            ui.wait_for_first_profile()
             self.assertEqual(hide.call_count, 2)
-            self.assertEqual(tap.call_args_list, [call({"bounds": "c"}), call({"bounds": "example"})])
-            reveal.assert_called_once_with("Пример M00")
+            self.assertEqual(tap.call_args_list, [call({"bounds": "c"})])
+            reveal.assert_not_called()
 
     def test_no_duplicate_save_while_transition_is_delayed(self):
         frames = [setup("a")]*5 + [[{"text": "Пример M00"}]]
@@ -36,17 +36,17 @@ class FirstLaunchTest(unittest.TestCase):
               patch.object(ui, "adb", return_value=""),
               patch.object(ui, "hide_keyboard"),
               patch.object(ui, "tap") as tap,
-              patch.object(ui, "reveal", return_value=({"bounds": "example"}, 0)),
+              patch.object(ui, "reveal", side_effect=AssertionError("Unrequested sample")),
               patch.object(ui.time, "sleep")):
-            ui.open_first_profile()
-            self.assertEqual(tap.call_args_list, [call({"bounds": "a"}), call({"bounds": "example"})])
+            ui.wait_for_first_profile()
+            self.assertEqual(tap.call_args_list, [call({"bounds": "a"})])
 
     def test_never_print_raw_values_or_bypass_setup(self):
         for screen in ("Коды не совпадают", "Введите PIN", "Пример M00",
                        "Не удалось проверить доступ. Откройте приложение заново."):
             with (patch.object(ui, "screen", return_value=[{"text": screen}, {"text": "private field"}]),
                   patch.object(ui, "tap") as tap, self.assertRaises(RuntimeError) as error):
-                ui.open_first_profile()
+                ui.wait_for_first_profile()
             tap.assert_not_called()
             self.assertNotIn("private field", str(error.exception))
 

@@ -110,7 +110,7 @@ def setup_state(nodes):
     return ("ready", save["bounds"]) if save else ("not ready", None)
 
 
-def open_first_profile():
+def wait_for_first_profile():
     # Only the disposable, newly installed baseline reaches this step. Never
     # retry a PIN submission, reset storage, or log a node from this screen.
     deadline = time.monotonic() + 70
@@ -122,9 +122,8 @@ def open_first_profile():
         if state in ("sample", "welcome"):
             if not submitted:
                 raise RuntimeError("Setup skipped the PIN action")
-            # The keyboard may have clipped the lower portion of the sheet.
+            # Leave the choice to the caller. Transfer tests require empty storage.
             hide_keyboard()
-            tap(reveal("Пример M00")[0])
             return
         if not submitted and state == "ready":
             if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
@@ -138,7 +137,7 @@ def open_first_profile():
         else:
             previous = None
         time.sleep(.5)
-    raise RuntimeError("First launch did not reach sample (submitted=%s, state=%s)" % (submitted, state))
+    raise RuntimeError("First launch did not reach welcome screen (submitted=%s, state=%s)" % (submitted, state))
 
 
 def credentials(first):
@@ -155,7 +154,7 @@ def credentials(first):
         hide_keyboard()
     if first:
         confirm_recovery_saved()
-        open_first_profile()
+        wait_for_first_profile()
     else:
         tap(find("enabled PIN action", lambda n: n["text"] == "Войти" and n.get("enabled") == "true"))
 
@@ -455,6 +454,7 @@ def main():
             wait_for_home()
         start(first_install=True)
         credentials(True)
+        tap(reveal("Пример M00")[0])
         text("10000,00 ₽")
         tap(text("Расход"))
         fill(0, "125.50")
