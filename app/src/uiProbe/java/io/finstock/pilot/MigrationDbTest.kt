@@ -1393,6 +1393,73 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+    @Test fun rollLengthsStayPairedWithTheirWeightsEvenWhenTotalsMatch()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПНД Белая\n13см45мк 280р/кг 4кг(190м);5кг(210м);4кг(185,5м);3,2кг"
+            val before=db.exportAll()
+            val trial=db.migrate(context,raw,false,opts)
+            val proposed=trial.counts.getValue(2)
+            check(proposed.hasLengths && proposed.summary()=="4 рул. · 16,2 кг")
+            check(proposed.difference("4;4;3.2;5")==null)
+            val observed="4(185.50);3,2;4,00 (190);5(210,0);"
+            check(proposed.difference(observed)==null)
+            val swap=requireNotNull(proposed.difference("4(210);4(185,5);5(190);3,2"))
+            check("4 кг (210 м)" in swap && "5 кг (210 м)" in swap)
+            val repeat=requireNotNull(proposed.difference("4(190);4(190);5(210);3,2"))
+            check("4 кг (190 м) × 1" in repeat && "4 кг (185,5 м) × 1" in repeat)
+            check("без метража" in requireNotNull(proposed.difference("4(190);4;5(210);3,2")))
+            for(value in listOf("4(0)","4(-2)","4()","4(1м)","4(.5)","4(1)2","4(2);;5(3)","4(2)(3)"))
+                check(proposed.difference(value)?.contains("Проверьте веса")==true)
+            val form=MigrationForm().apply {result=trial;requireAll(true)}
+            form.countLine(2,proposed,observed)
+            form.approved=true
+            check(form.readyToApply())
+            val edit=raw.lines().last().replace("190м","189м")
+            form.result=db.migrate(context,raw,false,opts.copy(edits=mapOf(2 to edit)))
+            check(!form.approved && form.hasDifferences() && !form.canApprove())
+            form.result=trial.copy(cutoff="2026-12-31")
+            check(form.coverage()==MigrationForm.Coverage(1,0,0,1))
+            form.requireAll(false)
+            check(!form.canApprove())
+            form.countLine(2,proposed,observed)
+            check(form.canApprove() && !form.approved)
+            check(db.exportAll()==before)
+        } finally {db.close()}
+    }
+
+    @Test fun closedAndOpenLoanChecksRequireTheSameCutoffAndDirection()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val review=db.migrate(context,financeLoanSample,true,opts)
+            val loans=review.archive.filter {it.type==LOAN_REVIEW}.map {it.line}.toSet()
+            val trial=db.migrate(context,financeLoanSample,true,opts.copy(loans=loans))
+            val form=MigrationForm().apply {result=trial;requireAll(true)}
+            form.compareBalance("11","9700")
+            form.checkLoan("loan-out","300")
+            form.checkLoan("loan-in","0")
+            form.approved=true
+            check(form.readyToApply() && form.coverage()==MigrationForm.Coverage(3,3,0,0))
+            form.result=trial.copy(loans=trial.loans.map {
+                if(it.id=="loan-out") LoanControl(it.id,"Другой договор",-30000L) else it
+            })
+            check(!form.approved && form.staleLoans()==setOf("loan-out") && !form.canApprove())
+            form.result=trial.copy(cutoff="2026-12-31")
+            check(form.staleLoans()==setOf("loan-out","loan-in"))
+            check(form.coverage()==MigrationForm.Coverage(3,0,0,3))
+            form.compareBalance("11","9700")
+            form.staleLoans().forEach {form.checkLoan(it,"")}
+            check(form.coverage()==MigrationForm.Coverage(3,1,2,0) && !form.canApprove())
+            form.checkLoan("loan-in","0")
+            form.checkLoan("loan-out","300")
+            check(form.canApprove() && !form.readyToApply())
+            form.reset()
+            check(form.staleLoans().isEmpty() && form.loanAmounts.isEmpty())
+            check(db.journal().wallets().isEmpty())
+        } finally {db.close()}
+    }
+
 }
 
 // Shared with the report UI test. Includes a repayment on the following day.

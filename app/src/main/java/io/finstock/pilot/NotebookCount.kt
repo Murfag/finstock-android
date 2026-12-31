@@ -5,7 +5,20 @@ import androidx.compose.runtime.*
 
 // Compare the proposed receipts, not text fragments or the entire warehouse.
 // A line for bags is a single quantity. A roll line is a multiset of weights.
-data class NotebookCount(val title:String,val rolls:Boolean,val amounts:List<String>) {
+private val measuredRoll=Regex("""([0-9]+(?:[.,][0-9]+)?)\s*\(\s*([0-9]+(?:[.,][0-9]+)?)\s*\)""")
+private data class CountedRoll(val kg:String,val metres:String="") {
+    fun description(detailed:Boolean)=kg+" кг"+when {
+        !detailed->""
+        metres.isEmpty()->" (без метража)"
+        else->" ("+metres+" м)"
+    }
+}
+
+data class NotebookCount(val title:String,val rolls:Boolean,val amounts:List<String>,
+                         val metres:List<String> = emptyList()) {
+    init { require(metres.isEmpty() || rolls && metres.size==amounts.size) }
+    val hasLengths get()=metres.any {it.isNotBlank()}
+
     fun summary():String=if(rolls)
         amounts.size.toString()+" рул. · "+amounts.sumOf {number(it)}.label()+" кг"
     else amounts.single()+" шт"
@@ -20,17 +33,28 @@ data class NotebookCount(val title:String,val rolls:Boolean,val amounts:List<Str
         val actual=try {
             val parts=value.trim().removeSuffix(";").split(';')
             if(parts.size==1 && parts.single()=="0") emptyList()
-            else parts.map {text->
-                number(text,4).also {require(it.signum()>0)}.label()
+            else parts.map {part->
+                val text=part.trim()
+                val entry=measuredRoll.matchEntire(text)
+                val weight=entry?.groupValues?.get(1) ?: text
+                val kg=number(weight,4).also {require(it.signum()>0)}.label()
+                val length=if(entry==null) "" else number(entry.groupValues[2]).also {require(it.signum()>0)}.label()
+                CountedRoll(kg,length)
             }
         } catch(e:IllegalArgumentException) {
-            return "Проверьте веса в кг. Разделите их точкой с запятой."
+            return "Проверьте веса в кг. Метры укажите в скобках. Например 4(190); 3,2."
         }
-        val balances=linkedMapOf<String,Int>()
-        for(kg in actual) balances[kg]=(balances[kg] ?: 0)+1
-        for(kg in amounts) balances[kg]=(balances[kg] ?: 0)-1
+        // Keep a length attached to its own weight. Comparing separate lists
+        // or totals would miss a pair of swapped labels on different reels.
+        val detailed=actual.any {it.metres.isNotEmpty()}
+        val balances=linkedMapOf<CountedRoll,Int>()
+        for(roll in actual) balances[roll]=(balances[roll] ?: 0)+1
+        for((i,kg) in amounts.withIndex()) {
+            val roll=CountedRoll(kg,if(detailed) metres.getOrNull(i).orEmpty() else "")
+            balances[roll]=(balances[roll] ?: 0)-1
+        }
         fun side(sign:Int)=balances.entries.filter {it.value*sign>0}
-            .joinToString(", ") {(kg,n)->kg+" кг × "+n*sign}
+            .joinToString(", ") {(roll,n)->roll.description(detailed)+" × "+n*sign}
         return listOf("Только по факту" to side(1),"Только в переносе" to side(-1))
             .filter {it.second.isNotEmpty()}.joinToString("\n"){it.first+" · "+it.second}.ifEmpty {null}
     }
@@ -57,15 +81,17 @@ internal suspend fun PilotDb.proposedCounts(key:String,rows:List<SourceRow>):Map
             number(move.after).label()
         }
         val title=places.getValue(lines.first().place).name+" · "+card.name
-        row.line to NotebookCount(title,rolls,amounts)
+        val metres=if(rolls) lines.map {items.getValue(it.item).measured} else emptyList()
+        row.line to NotebookCount(title,rolls,amounts,metres)
     }
 }
 
 // Entered checks are local to a single preview. If a correction changes a
 // heading or excludes a line, never use a count for a different product.
-internal data class PhysicalCount(val title:String,val rolls:Boolean,val value:String) {
-    fun difference(proposed:NotebookCount?):String? = when {
+internal data class PhysicalCount(val title:String,val rolls:Boolean,val value:String,val cutoff:String) {
+    fun difference(proposed:NotebookCount?,day:String):String? = when {
         proposed==null->"Строка больше не попадает в остатки"
+        cutoff!=day->"Дата среза изменилась. Проверьте наличие заново."
         proposed.title!=title || proposed.rolls!=rolls->"Изменились склад или товар. Проверьте ввод заново."
         else->proposed.difference(value)
     }
@@ -81,11 +107,16 @@ internal fun NotebookCountField(form:MigrationForm,line:Int,proposed:NotebookCou
     }
     Text(proposed.title+" · "+proposed.summary())
     if(proposed.rolls) Text("Впишите вес каждого рулона, в том числе одинаковые. Например 3,2; 3,2; 4. Если рулонов нет, укажите 0.")
+    if(proposed.hasLengths) Text("Для сверки метража добавьте длину в скобках к каждому рулону, у которого она известна. Например 4(190); 4(185); 3,2. Без скобок сверяются только веса.")
     OutlinedTextField(entered?.value.orEmpty(),{if(it.length<=4096) form.countLine(line,proposed,it)},
         label={Text(if(proposed.rolls) "Вес каждого рулона, кг" else "Количество пакетов, шт")})
     if(entered!=null) {
-        val issue=entered.difference(proposed)
-        if(issue==null) Text("Совпало")
+        val issue=entered.difference(proposed,form.result?.cutoff.orEmpty())
+        if(issue==null) Text(when {
+            proposed.rolls && '(' in entered.value->"Веса и метраж совпали"
+            proposed.hasLengths->"Веса совпали · метраж не проверялся"
+            else->"Совпало"
+        })
         else Text(issue,color=MaterialTheme.colorScheme.error)
     }
     if(!direct || entered!=null) TextButton({form.clearCount(line);open=false}) {Text("Убрать контрольное значение")}

@@ -13,14 +13,31 @@ class MigrationForm {
     var codes by mutableStateOf("")
     var raw by mutableStateOf("")
     var pm by mutableStateOf(false)
-    var result by mutableStateOf<MigrationTrial?>(null)
+    private var preview by mutableStateOf<MigrationTrial?>(null)
+    var result:MigrationTrial?
+        get()=preview
+        set(value) {
+            approved=false
+            preview=value
+        }
     var archive by mutableStateOf(emptyList<SourceRow>())
     var edits by mutableStateOf(emptyMap<Int,String>())
     var ignored by mutableStateOf(emptySet<Int>())
     var loans by mutableStateOf(emptySet<Int>())
     var loanAmounts by mutableStateOf(emptyMap<String,String>())
         private set
+    private var checkedLoans by mutableStateOf(emptyMap<String,Pair<String,LoanControl>>())
+    internal fun staleLoans():Set<String> {
+        val current=result?.loans.orEmpty().associateBy {it.id}
+        return loanAmounts.keys.filterTo(mutableSetOf()) {id->
+            val row=current[id] ?: return@filterTo true
+            checkedLoans[id]!=(result?.cutoff.orEmpty() to row)
+        }
+    }
     fun checkLoan(id:String,value:String) {
+        val row=result?.loans?.find {it.id==id}
+        checkedLoans=if(value.isBlank() || row==null) checkedLoans-id
+            else checkedLoans+(id to (result?.cutoff.orEmpty() to row))
         loanAmounts=if(value.isBlank()) loanAmounts-id else loanAmounts+(id to value)
         approved=false
     }
@@ -47,7 +64,7 @@ class MigrationForm {
         private set
     internal fun countLine(line:Int,proposed:NotebookCount,text:String) {
         if(text.isBlank()) clearCount(line) else {
-            counts=counts+(line to PhysicalCount(proposed.title,proposed.rolls,text))
+            counts=counts+(line to PhysicalCount(proposed.title,proposed.rolls,text,result?.cutoff.orEmpty()))
             approved=false
         }
     }
@@ -55,7 +72,7 @@ class MigrationForm {
         counts=counts-line
         approved=false
     }
-    internal fun countProblems()=counts.filter {(line,value)->value.difference(result?.counts?.get(line))!=null}
+    internal fun countProblems()=counts.filter {(line,value)->value.difference(result?.counts?.get(line),result?.cutoff.orEmpty())!=null}
     var strict by mutableStateOf(false)
         private set
     fun requireAll(value:Boolean) {
@@ -68,11 +85,12 @@ class MigrationForm {
         val debts=result?.loans.orEmpty()
         val stock=result?.counts.orEmpty()
         val stale=staleAccounts()
+        val oldLoans=staleLoans()
         val total=rows.size+debts.size+stock.size
         val missing=rows.count {it.id !in balances}+debts.count {it.id !in loanAmounts}+
             stock.keys.count {it !in counts}
         val matched=rows.count {it.id !in stale && balances[it.id]?.let(it::matches)==true}+
-            debts.count {loanAmounts[it.id]?.let(it::matches)==true}+counts.size-countProblems().size
+            debts.count {it.id !in oldLoans && loanAmounts[it.id]?.let(it::matches)==true}+counts.size-countProblems().size
         return Coverage(total,matched,missing,balances.size+loanAmounts.size+counts.size-matched)
     }
     fun hasDifferences()=coverage().errors>0
@@ -93,6 +111,7 @@ class MigrationForm {
     fun reset() {
         accounts=emptyMap()
         strict=false
+        checkedLoans=emptyMap()
         loanAmounts=emptyMap()
         counts=emptyMap()
         retry=false;manual=emptyMap();balances=emptyMap();pendingRub=false
@@ -172,7 +191,11 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             TextButton({form.compareBalance(id,"")}) {Text("Убрать прежнюю сверку счёта "+id)}
         }
         if(migration.statements.isNotEmpty()) WalletCheck(form,migration.statements)
-        if(migration.loans.isNotEmpty() || form.loanAmounts.isNotEmpty()) LoanChecks(form,migration.loans)
+        val oldLoans=form.staleLoans().intersect(migration.loans.map {it.id}.toSet())
+        if(oldLoans.isNotEmpty()) {
+            Text("Изменились дата среза или данные займов. Прежние суммы не засчитаны. Уберите их и проверьте остатки заново.",color=MaterialTheme.colorScheme.error)
+            TextButton({oldLoans.forEach {form.checkLoan(it,"")}}) {Text("Убрать прежние сверки займов · "+oldLoans.size)}
+        } else if(migration.loans.isNotEmpty() || form.loanAmounts.isNotEmpty()) LoanChecks(form,migration.loans)
         val split=migration.totals.indexOf("После переноса")
         var mode by remember(migration) {mutableStateOf("Изменения")}
         Choice("Сравнение",mode,listOf("Изменения","До переноса","После переноса"),{it}) {mode=it}
@@ -202,8 +225,8 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             Text("Для сверки выберите «Остатки» и нужную строку. Контрольные значения необязательны и не меняют склад.")
             for((line,entry) in problems.entries.sortedBy {it.key}.take(5)) {
                 val proposed=migration.counts[line]
-                Text("№ "+line+" · "+entry.title+" · "+entry.difference(proposed),color=MaterialTheme.colorScheme.error)
-                if(proposed==null || proposed.title!=entry.title || proposed.rolls!=entry.rolls)
+                Text("№ "+line+" · "+entry.title+" · "+entry.difference(proposed,migration.cutoff),color=MaterialTheme.colorScheme.error)
+                if(proposed==null || entry.cutoff!=migration.cutoff || proposed.title!=entry.title || proposed.rolls!=entry.rolls)
                     TextButton({form.clearCount(line)}) {Text("Убрать прежнюю сверку № "+line)}
                 else TextButton({
                     fieldCheck=null
