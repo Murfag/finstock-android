@@ -24,6 +24,18 @@ class MigrationForm {
     var edits by mutableStateOf(emptyMap<Int,String>())
     var ignored by mutableStateOf(emptySet<Int>())
     var loans by mutableStateOf(emptySet<Int>())
+    var confirmedGaps by mutableStateOf(emptyMap<Int,PmGapCheck>())
+        private set
+    fun confirmGap(check:PmGapCheck,amount:String,omit:Boolean) {
+        require(omit && check.matches(amount))
+        require(result?.reconciliation?.any {it.check==check && !it.included}==true)
+        approved=false
+        confirmedGaps=confirmedGaps+(check.debt to check)
+    }
+    fun clearGap(line:Int) {
+        approved=false
+        confirmedGaps=confirmedGaps-line
+    }
     var loanAmounts by mutableStateOf(emptyMap<String,String>())
         private set
     private var checkedLoans by mutableStateOf(emptyMap<String,Pair<String,LoanControl>>())
@@ -115,7 +127,7 @@ class MigrationForm {
         loanAmounts=emptyMap()
         counts=emptyMap()
         retry=false;manual=emptyMap();balances=emptyMap();pendingRub=false
-        loans=emptySet();massLines=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList();approved=false
+        loans=emptySet();confirmedGaps=emptyMap();massLines=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList();approved=false
     }
     fun options():Cutover {
         val entries=codes.split(",").filterNot {it.isBlank()}.map {
@@ -129,7 +141,7 @@ class MigrationForm {
             year.trim().toIntOrNull()?.takeIf {it in 1900..2200}
                 ?: throw ImportIssue("Проверьте год записей. Укажите четыре цифры или оставьте поле пустым.")
         }
-        return Cutover(parseDate(day),archiveYear,place,zone.trim(),map,ignored,edits,loans,rublesByLine(),massLines)
+        return Cutover(parseDate(day),archiveYear,place,zone.trim(),map,ignored,edits,loans,rublesByLine(),massLines,confirmedGaps)
     }
 }
 @Composable
@@ -209,6 +221,16 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         key(mode) { ControlLines(lines) }
     }
     Text(groups.entries.joinToString(" · ") {it.key+" "+it.value})
+    if(form.pm && migration!=null && migration.reconciliation.isNotEmpty())
+        PmReconciliationPanel(form,migration,recheck) {group->
+            inputFocus.clearFocus()
+            val lines=group.lines.toSet()+group.missing+group.problems.keys+listOfNotNull(group.debt)
+            fieldCheck=PmCheckGroup(PmCheck.RECONCILE,rows.filter {it.line in lines}
+                .associateWith {group.problems[it.line] ?: group.title})
+            filter="Все"
+            query=""
+            page=0
+        }
     if(hasFinance) FinanceChecks(rows,fieldCheck) {issue->
         inputFocus.clearFocus()
         fieldCheck=issue
@@ -262,6 +284,8 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         }
     }
     val focus=fieldCheck
+    if(focus?.check==PmCheck.RECONCILE)
+        TextButton({fieldCheck=null;query="";page=0}) {Text("Снять отбор группы")}
     if(focus==null) Choice("Показать",filter,listOf("Все")+groups.keys,{it}) {filter=it;page=0}
     else Text("Отбор · "+focus.check.title,style=MaterialTheme.typography.titleMedium)
     Field(query,"Поиск по тексту, примечанию или дате ГГГГ-ММ-ДД") {query=it;page=0}

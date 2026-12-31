@@ -13,6 +13,61 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class MigrationDbTest {
+    @Test fun confirmedLoanGapOnlyPostsKnownMovementsAndPreservesMissingReferences()=runBlocking {
+        val raw=financeLoanSample.replace("""{"arrearId":"out","transactionId":"b"}""",
+            """{"arrearId":"out","transactionId":"b"},{"arrearId":"out","transactionId":"missing"}""")
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            val preview=db.migrate(context,raw,true,opts)
+            val row=preview.reconciliation.single {it.kind==PmReviewKind.GAP}
+            val full=preview.reconciliation.single {it.kind==PmReviewKind.COMPLETE}
+            val gap=requireNotNull(row.check)
+            check(row.lines.size==2 && gap.missing.size==1 && gap.lent && gap.signed==30000L)
+            check(preview.statements.single().skipped.size==4 && preview.loans.isEmpty())
+            val form=MigrationForm().apply {result=preview}
+            check(runCatching {form.confirmGap(gap,"300",false)}.isFailure)
+            check(runCatching {form.confirmGap(gap,"300.01",true)}.isFailure)
+            form.confirmGap(gap,"300,00",true)
+            val input=opts.copy(loans=setOf(requireNotNull(full.debt)),confirmedGaps=form.confirmedGaps)
+            for(bad in listOf(input.copy(day="2026-12-29"),input.copy(zone="UTC"),
+                input.copy(loans=input.loans+gap.debt),input.copy(confirmedGaps=mapOf(gap.debt to gap.copy(signed=-30000L))))) {
+                check(runCatching {db.migrate(context,raw,true,bad)}.exceptionOrNull() is ImportIssue)
+            }
+            check(runCatching {db.migrate(context,raw.replace("Дом","Счёт"),true,input)}.exceptionOrNull() is ImportIssue)
+            val selected=db.migrate(context,raw,true,input)
+            check(selected.archive.single {it.line==gap.missing.single()}.type==REVIEW)
+            check(selected.statements.single().closing==970000L && selected.statements.single().skipped.isEmpty())
+            check(selected.loans.single {it.id=="loan-out"}.signed==30000L)
+            check(selected.reconciliation.all {it.included})
+            db.checkMigration(context,selected,raw,true,input)
+            check(db.journal().wallets().isEmpty())
+            form.reset()
+            check(form.confirmedGaps.isEmpty())
+        }
+    }
+
+    @Test fun reconciliationDistinguishesMismatchesAndNeverInfersLinksFromEqualCash()=runBlocking {
+        val orphan=financeLoanSample
+            .replace("""{"arrearId":"out","transactionId":"a"},{"arrearId":"out","transactionId":"b"},""","")
+            .replace(""""sum":"200"""",""""sum":"500"""")
+            .replace(""""id":"a","available"""",""""id":"a","name":"Пара","available"""")
+            .replace(""""id":"b","available"""",""""id":"b","name":"Пара","available"""")
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            val trial=db.migrate(context,orphan,true,opts)
+            val unlinked=trial.reconciliation.single {it.kind==PmReviewKind.UNLINKED}
+            check(unlinked.lines.size==2 && "не подтверждена" in unlinked.detail)
+            check(trial.statements.single().skipped.size==4)
+            val broken=financeLoanSample.replace(""""sum":"200"""",""""sum":"501"""")
+            val group=db.migrate(context,broken,true,opts).reconciliation.single {it.kind==PmReviewKind.CONFLICT}
+            check(group.check==null && group.problems.values.any {"превышает" in it})
+            val repeated=financeLoanSample.replace(""""transactionId":"b"""",""""transactionId":"a"""")
+            val duplicate=db.migrate(context,repeated,true,opts).reconciliation.single {it.kind==PmReviewKind.CONFLICT}
+            check(duplicate.problems.values.any {"Повторная связь" in it} && duplicate.check==null)
+            val extra=orphan.replace(""""source":2,"type":2""",""""source":5,"type":2""")
+            val pending=db.migrate(context,extra,true,opts)
+            check(pending.reconciliation.single {it.kind==PmReviewKind.OTHER}.lines.size==1)
+        }
+    }
+
     @Test fun loanLinkChecksSeparateMissingRepeatedAndCrossAccountReferencesByFile() {
         fun row(n:Int,section:String,json:String)=SourceRow("pm-a",n,"",REVIEW,json,section+" · Только архив")
         fun link(n:Int,loan:Int,tx:Int)=row(n,"arrear_transaction_relations","""{"arrearId":$loan,"transactionId":$tx}""")

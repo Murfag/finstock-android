@@ -9,12 +9,14 @@ data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,
                           val valuations:List<PmBasis> = emptyList(),val workbookBytes:Int=0,
                           val statements:List<PmStatement> = emptyList(),val cutoff:String="",
                           val massChoices:Set<Int> = emptySet(),val counts:Map<Int,NotebookCount> = emptyMap(),
-                          val loans:List<LoanControl> = emptyList()) {
+                          val loans:List<LoanControl> = emptyList(),
+                          val reconciliation:List<PmReviewGroup> = emptyList()) {
     val cells=trial.next.sheets.sumOf {it.columns.size*it.rows.size}
 }
 data class Cutover(val day:String,val year:Int?,val place:String,val zone:String,val currencies:Map<String,String>,
                    val ignored:Set<Int> = emptySet(),val edits:Map<Int,String> = emptyMap(),val loans:Set<Int> = emptySet(),
-                   val manualRub:Map<Int,Long> = emptyMap(),val massLines:Set<Int> = emptySet())
+                   val manualRub:Map<Int,Long> = emptyMap(),val massLines:Set<Int> = emptySet(),
+                   val confirmedGaps:Map<Int,PmGapCheck> = emptyMap())
 private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massChoices:MutableSet<Int>):List<SourceRow> {
     if(journal().wallets().isEmpty()) throw ImportIssue("Сначала создайте кошелёк или перенесите FinancePM")
     val original=text.lines()
@@ -146,6 +148,7 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         val before=sandbox.controlTotals()
         val valuations=mutableListOf<PmBasis>()
         val statements=mutableListOf<PmStatement>()
+        val reconciliation=mutableListOf<PmReviewGroup>()
         val massChoices=mutableSetOf<Int>()
         if(options.manualRub.isNotEmpty() && (!finance || seen.isNotEmpty()))
             throw ImportIssue("Рублёвую стоимость можно дополнить при первом переносе FinancePM")
@@ -154,7 +157,7 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
             seen
         } else sandbox.withTransaction {
             if(old.any {it.source.startsWith(prefix)}) throw ImportIssue("Срез уже перенесён. Для другой версии восстановите копию до переноса")
-            val rows=if(finance) sandbox.financePM(text,key,options,valuations,statements) else sandbox.notes(text,key,options,massChoices)
+            val rows=if(finance) sandbox.financePM(text,key,options,valuations,statements,reconciliation) else sandbox.notes(text,key,options,massChoices)
             require(rows.isNotEmpty())
             sandbox.sourceDao().store(rows)
             rows
@@ -175,10 +178,10 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         if(exportAll().sheets!=current.sheets) throw ImportIssue("Данные изменились во время сверки")
         val after=sandbox.controlTotals()
         val counts=if(finance || seen.isNotEmpty()) emptyMap() else sandbox.proposedCounts(key,archive)
-        val loans=if(finance && seen.isEmpty() && options.loans.isNotEmpty()) {
+        val loans=if(finance && seen.isEmpty() && (options.loans.isNotEmpty() || options.confirmedGaps.isNotEmpty())) {
             val ledger=sandbox.journal().ledger()
             ledger.wallets.filter {it.isLoanSettlement}.map {LoanControl(it.id,it.name,ledger.balances.getValue(it.id))}
         } else emptyList()
-        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes,statements,if(seen.isEmpty()) options.day else "",massChoices,counts,loans)
+        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes,statements,if(seen.isEmpty()) options.day else "",massChoices,counts,loans,reconciliation)
     } finally {sandbox.close()}
 }

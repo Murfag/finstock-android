@@ -9,6 +9,7 @@ import org.json.JSONObject
 // An item can need more than one check. Groups are views of the archived
 // rows, not extra accounting entries. Keep distinct rows even for equal amounts.
 internal enum class PmCheck(val title:String,val help:String) {
+    RECONCILE("Сверка группы","Показаны связанные с проверкой строки. Отбор не меняет исходный файл."),
     STATUS("Статус не подтверждён","Проверьте активность в FinancePM. Для спорного перевода сверьте сразу обе операции и их связь."),
     CATEGORY("Категория не определена","Сверьте направление и номер категории. Проверьте исходную категорию и её родителя до повторной выгрузки."),
     MONEY("Сумма или точность","Сравните валюту, знак и дробные знаки с исходным файлом. Сумма без точного значения не округляется."),

@@ -126,7 +126,8 @@ data class PmBasis(val line:Int,val name:String,val currency:String,val amount:L
 
 suspend fun PilotDb.financePM(text:String,key:String,options:Cutover,
                              valuations:MutableList<PmBasis> = mutableListOf(),
-                             statements:MutableList<PmStatement> = mutableListOf()):List<SourceRow> {
+                             statements:MutableList<PmStatement> = mutableListOf(),
+                             review:MutableList<PmReviewGroup> = mutableListOf()):List<SourceRow> {
     val j=journal()
     if(j.wallets().isNotEmpty()) throw ImportIssue("Перенос FinancePM выполняется в пустой профиль до ввода остатков")
     val rows=readPm(text)
@@ -221,22 +222,49 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover,
     val byLoan=relations.groupBy {it["arrearId"]}
     val posted=mutableMapOf<String,Wallet>()
     val selected=mutableMapOf<Int,Pair<Wallet,Long>>()
+    val covered=mutableSetOf<Int>()
     for(debt in items("arrears")) {
         val links=byLoan[debt.id].orEmpty()
-        val preview=reviewLoan(debt,links,uses,moves,wallets,zone,options.day) ?: continue
-        val label="Заём №"+debt.line+" · "+debt["name"].ifBlank {preview.account.name}.trim().take(52)
-        if(debt.line !in options.loans) {
+        val label="Заём №"+debt.line+" · "+debt["name"].ifBlank {wallets[debt["accountId"]]?.name.orEmpty()}.trim().take(52)
+        val (known,missing)=links.partition {it["transactionId"] in moves}
+        val entries=known.map {moves.getValue(it["transactionId"])}.distinctBy {it.id}
+        val lines=entries.map {it.line}
+        val absent=missing.map {it.line}
+        covered.addAll(lines)
+        val preview=reviewLoan(debt,known,uses,moves,wallets,zone,options.day)
+        if(preview==null || missing.any {it["transactionId"].isBlank() || uses[it["transactionId"]]!=1}) {
+            val problems=loanProblems(debt,entries,links,uses,wallets,zone,options.day)
+            review.add(PmReviewGroup(PmReviewKind.CONFLICT,label,lines,
+                "Заём оставлен в архиве. Проверьте отмеченные строки.",debt.line,absent,problems=problems))
+            continue
+        }
+        val gap=if(absent.isEmpty()) null else PmGapCheck(key,options.day,options.zone,debt.line,
+            preview.total,absent,preview.lent)
+        val include=if(gap==null) debt.line in options.loans
+            else options.confirmedGaps[debt.line]==gap && debt.line !in options.loans
+        if((gap==null && debt.line in options.confirmedGaps) ||
+            (gap!=null && debt.line in options.loans))
+            throw ImportIssue("Изменились связи займа № "+debt.line+". Повторите проверку.")
+        review.add(PmReviewGroup(if(gap==null) PmReviewKind.COMPLETE else PmReviewKind.GAP,
+            label,lines,preview.summary,debt.line,absent,gap,include))
+        if(!include && gap!=null) {
+            mark(debt,REVIEW,"Заём с отсутствующими операциями · только по имеющимся строкам · "+preview.summary)
+            continue
+        }
+        if(!include) {
             mark(debt,LOAN_REVIEW,preview.account.name+" · "+preview.summary+" · в остатки не включено")
             continue
         }
         val account=Wallet("loan-"+debt.id,walletNames.reserve(label,debt.line),"RUB",0L,since,type=if(preview.lent) "Другое" else LOAN)
         j.addWallet(account)
         selected[debt.line]=account to preview.total
-        mark(debt,LOAN_IMPORTED,account.name+" · "+preview.summary)
+        mark(debt,LOAN_IMPORTED,account.name+" · "+preview.summary+
+            if(gap==null) "" else " · Остаток подтверждён по имеющимся операциям. Пропущено связей "+absent.size)
         for(r in preview.entries) posted[r.id]=account
-        for(link in links) mark(link,LOAN_IMPORTED,"Связь · "+account.name)
+        for(link in known) mark(link,LOAN_IMPORTED,"Связь · "+account.name)
+        for(link in missing) mark(link,REVIEW,"Нет операции · связь оставлена в архиве без проводки")
     }
-    if(options.loans!=selected.keys) throw ImportIssue("Проверьте выбранные займы и дату среза")
+    if(options.loans+options.confirmedGaps.keys!=selected.keys) throw ImportIssue("Проверьте выбранные займы и дату среза")
     val postings=ArrayList<Draft>(moves.size)
     val expected=wallets.mapValues {it.value.opening}.toMutableMap()
     for(a in moves.values.sortedBy {it.time()}) {
@@ -309,6 +337,7 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover,
     }
     for(c in cats.values.filter {it["available"]=="0"}) j.saveCategory(ledger.categories.single {it.id=="pm-"+c.id}.copy(hidden=true))
     for(r in rows) if(r.line !in result) mark(r,REVIEW,"Только архив, без движений")
+    review.addAll(otherPmGroups(moves.values,relations,covered,result,wallets))
     val extra=options.manualRub.keys.firstOrNull {it !in basis}
     if(extra!=null) throw ImportIssue("Стоимость не относится к валютному остатку или поступлению · строка "+extra)
     val byAccount=moves.values.groupBy {it["accountId"]}

@@ -129,6 +129,40 @@ class AsyncStateTest {
         ui.mainClock.advanceTimeBy(100)
     }
 
+    @Test fun linkedLoanPreviewRequiresBothAmountAndExplicitGapDecision() {
+        val gap=PmGapCheck("pm-example","2026-12-30","Europe/Moscow",9,-15000L,listOf(17),false)
+        val snapshot=Snapshot(emptyList())
+        val stage=MigrationTrial(TransferPreview(snapshot,snapshot,emptyList()),emptyList(),emptyList(),
+            reconciliation=listOf(
+                PmReviewGroup(PmReviewKind.COMPLETE,"Целый",listOf(2,3),"Полный",8),
+                PmReviewGroup(PmReviewKind.GAP,"Спорный",listOf(4),"С пропуском",9,gap.missing,gap)))
+        val form=MigrationForm().apply {result=stage}
+        var updates=0
+        ui.setContent {androidx.compose.foundation.layout.Column {
+            PmReconciliationPanel(form,stage,{updates++},{})
+        }}
+        fun tap(label:String) {
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            ui.mainClock.advanceTimeBy(100)
+        }
+        tap("Сверка движений · 3")
+        tap("Проверить все полные цепочки · 1")
+        check(form.loans==setOf(8) && updates==1 && form.confirmedGaps.isEmpty())
+        tap("Нужно подтвердить пропуски · 1")
+        val action="Включить проверенные движения в пробу"
+        setField(0,"149,99")
+        ui.onNodeWithText(action).assertIsNotEnabled()
+        setField(0,"150")
+        ui.onNodeWithText(action).assertIsNotEnabled()
+        ui.onNode(isToggleable()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        ui.mainClock.advanceTimeBy(100)
+        ui.onNodeWithText(action).assertIsEnabled()
+        tap(action)
+        check(form.confirmedGaps==mapOf(9 to gap) && updates==2)
+        tap("Отменить выбор по займу")
+        check(form.confirmedGaps.isEmpty() && updates==3)
+    }
+
     @Test fun archiveChecksNarrowToSourceRowsAndClearThePreviousSearch() {
         val form=MigrationForm().apply {
             archive=listOf(
