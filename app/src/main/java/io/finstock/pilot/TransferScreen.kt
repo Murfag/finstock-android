@@ -33,6 +33,13 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
     var busy by remember {mutableStateOf(false)}
     var key by remember {mutableStateOf("")}
     var typed by remember {mutableStateOf("")}
+    // Keep only the confirmed public checksum over activity recreation.
+    // Never persist a document, key or a draft checksum that may contain pasted secrets.
+    var verifiedDigest by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf("")}
+    var compareDigest by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf(false)}
+    var enteredDigest by remember {mutableStateOf("")}
+    val expectedDigest=if(verifiedDigest.isNotEmpty()) verifiedDigest else if(compareDigest) enteredDigest else ""
+    val canReadBackup=typed.trim().length==43 && (!compareDigest || normalizedDigest(expectedDigest)!=null)
     var saved by remember {mutableStateOf(false)}
     var preview by remember {mutableStateOf<TransferPreview?>(null)}
     var previous by remember {mutableStateOf<Snapshot?>(null)}
@@ -94,6 +101,11 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         if(uri==null) typed=""
         chosen(uri)
     }
+    val restoreInput=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
+        operation="restore"
+        if(uri==null) typed=""
+        chosen(uri)
+    }
     suspend fun reportSnapshot():Snapshot {
         val request=reportRequest
         val start=from
@@ -117,7 +129,11 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                     val entered=typed.trim()
                     typed=""
                     if(entered.length!=43) throw ImportIssue("Введите исходный ключ копии и выберите файл заново.")
-                    withContext(Dispatchers.IO) {MailPlan(app).checkAttachment(read(uri),entered)}
+                    val result=withContext(Dispatchers.IO) {MailPlan(app).reviewAttachment(read(uri),entered,expectedDigest)}
+                    verifiedDigest=result.digest
+                    enteredDigest=""
+                    compareDigest=false
+                    result.message+"\nДля восстановления выберите тот же файл."
                 }
                 "check-report"->{
                     val source=reportSnapshot()
@@ -144,18 +160,21 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                     val (bytes,verification)=MailPlan(app).readForExport(requireNotNull(copy))
                     requireNotNull(resolver.openOutputStream(uri,"wt")).use {it.write(bytes)}
                     check(read(uri).contentEquals(bytes))
-                    "Копия сохранена и прочитана обратно · "+bytes.size+" байт. "+verification
+                    "Копия сохранена и прочитана обратно · "+bytes.size+" байт. "+verification+"\nSHA-256 файла\n"+backupDigest(bytes)
                 }
                 "open","restore"->{
                     form.reset()
                     preview=null
+                    val restore=operation=="restore"
+                    val entered=typed.trim()
+                    typed=""
+                    if(restore && entered.length!=43) throw ImportIssue("Введите исходный ключ копии и выберите файл заново.")
                     val next=withContext(Dispatchers.IO) {
                         val bytes=read(uri)
-                        if(operation=="restore") FullBackup.open(bytes,typed.trim()) else Exchange.read(bytes)
+                        if(restore) openBackupFile(bytes,entered,expectedDigest).snapshot else Exchange.read(bytes)
                     }
                     val test=db.inspectFile(context,next)
                     preview=test
-                    typed=""
                     replace=false
                     if(test.same) "Полное совпадение, загрузка не требуется" else "Пробная загрузка прошла. Текущие записи сохранены."
                 }
@@ -177,7 +196,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                 }
                 "backup","export","report","pdf"->{
                     val snap=if(operation=="report" || operation=="pdf") reportSnapshot() else db.exportAll()
-                    val count=withContext(Dispatchers.IO) {
+                    val outputInfo=withContext(Dispatchers.IO) {
                         val bytes=when(operation) {
                             "backup"->FullBackup.seal(snap,key)
                             "pdf"->printReport(snap)
@@ -188,10 +207,10 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                         check(read(uri).contentEquals(bytes))
                         if(operation=="backup") check(FullBackup.open(bytes,key)==snap)
                         if(operation=="export") check(Exchange.read(bytes)==snap)
-                        bytes.size
+                        bytes.size.toString()+" байт"+if(operation=="backup") "\nSHA-256 файла\n"+backupDigest(bytes) else ""
                     }
                     if(operation=="backup") previous=snap
-                    "Сохранено и прочитано обратно · "+snap.day+" · "+count+" байт"
+                    "Сохранено и прочитано обратно · "+snap.day+" · "+outputInfo
                 }
                 else->"Выберите файл заново"
             }
@@ -202,7 +221,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         Sheet {
             if(visible) {
                 TextButton({mailing=false}) {Text("Назад")}
-                Text(status)
+                SelectionContainer {Text(status)}
             }
             MailScreen(app,key,saved,visible) {f->copy=f;operation="weekly";output.launch(f.name)}
         }
@@ -266,7 +285,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         }
         TextButton({leave()},enabled=!busy) {Text(if(pending) "Отменить загрузку" else "Назад")}
         Text(if(reportRequest==null) "Обмен файлами" else if(reportRequest is CashExport) "Отчёт о деньгах" else "Отчёт по складу",style=MaterialTheme.typography.headlineSmall)
-        if(status.isNotBlank()) Text(status)
+        if(status.isNotBlank()) SelectionContainer {Text(status)}
         if(busy) {LinearProgressIndicator();return@Sheet}
         if(reportRequest!=null) {
             Text(reportRequest.scope,style=MaterialTheme.typography.titleMedium)
@@ -372,12 +391,35 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         }
         OutlinedButton({mailing=true}) {Text("Еженедельные копии и Gmail")}
         OutlinedTextField(typed,{if(it.length<=60) typed=it},label={Text("Ключ восстановления")},visualTransformation=PasswordVisualTransformation())
+        if(verifiedDigest.isNotEmpty()) {
+            Text("Проверено вложение · SHA-256")
+            SelectionContainer {Text(verifiedDigest)}
+            Text("При восстановлении принимается только этот файл. Введите ключ ещё раз.")
+            TextButton({
+                verifiedDigest=""
+                typed=""
+                status=""
+            },enabled=!pending) {Text("Выбрать другую копию")}
+        } else {
+            TextButton({
+                compareDigest=!compareDigest
+                enteredDigest=""
+                status=""
+            },enabled=!pending) {
+                Text(if(compareDigest) "Убрать сравнение SHA-256" else "Сверить SHA-256 со старым телефоном")
+            }
+            if(compareDigest) {
+                Text("Скопируйте контрольную сумму после проверки недельной копии или сохранения файла на старом телефоне.")
+                OutlinedTextField(enteredDigest,{enteredDigest=it.take(256)},enabled=!pending,label={Text("SHA-256 исходного файла")})
+                if(normalizedDigest(enteredDigest)==null) Text("Нужно 64 символа · цифры и буквы A–F. Пробелы допустимы.")
+            }
+        }
         Text("Скачайте вложение из письма и введите исходный ключ. Проверка пройдёт во временной базе. Подключать Gmail не требуется.")
-        OutlinedButton({attachmentInput.launch(arrayOf("*/*"))},enabled=!pending && typed.trim().length==43) {
+        OutlinedButton({attachmentInput.launch(arrayOf("*/*"))},enabled=!pending && canReadBackup) {
             Text("Проверить вложение без замены")
         }
         Text("Для переноса данных откройте копию и сверьте изменения перед заменой.")
-        OutlinedButton({operation="restore";input.launch(arrayOf("*/*"))},enabled=!pending && typed.trim().length==43) {Text("Проверить копию")}
+        OutlinedButton({restoreInput.launch(arrayOf("*/*"))},enabled=!pending && canReadBackup) {Text("Проверить копию")}
         HorizontalDivider()
         if(trial==null && form.archive.isEmpty()) {
             OutlinedButton({auditInput.launch(arrayOf("*/*"))}) {

@@ -182,7 +182,9 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
                 }
             }
         },enabled=!busy && (recovery.isBlank() || recovery.trim().length==43)) {Text("Проверить восстановление")}
-        rehearsal?.takeIf {it.first==f}?.let {Text(it.second)}
+        rehearsal?.takeIf {it.first==f}?.let {result->
+            androidx.compose.foundation.text.selection.SelectionContainer {Text(result.second)}
+        }
         val ticket=plan.retryTicket(f)
         if(ticket!=null) {
             if(ticket.state=="denied" && sender!=ticket.account) {

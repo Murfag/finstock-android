@@ -977,21 +977,106 @@ class JournalScreenTest {
             val received=FullBackup.seal(original,code)
             val digest=java.util.Base64.getEncoder().encodeToString(
                 java.security.MessageDigest.getInstance("SHA-256").digest(received))
-            val noHistory=plan.checkAttachment(received,code)
+            suspend fun checkFile(bytes:ByteArray,key:String)=plan.reviewAttachment(bytes,key,"").message
+            val noHistory=checkFile(received,code)
             check("нет контрольных сумм" in noHistory && "Таблицы совпадают" in noHistory)
             check(prefs.edit().putString("digest_2024-02-05",digest)
                 .putString("copy_2024-02-05","queue:example").commit())
             val queue=prefs.all.toMap()
-            val verified=plan.checkAttachment(received,code)
+            val verified=checkFile(received,code)
             check("неделю с 05.02.2024" in verified && code !in verified)
             val different=FullBackup.seal(original,code)
-            check("Совпадений с сохранёнными" in plan.checkAttachment(different,code))
+            check("Совпадений с сохранёнными" in checkFile(different,code))
             val bad=received.copyOf(received.size-1)
-            check(runCatching {plan.checkAttachment(bad,code)}.exceptionOrNull() is ImportIssue)
-            check(runCatching {plan.checkAttachment(received,JournalBackup.recoveryCode())}.exceptionOrNull() is ImportIssue)
-            check(runCatching {plan.checkAttachment(received,"")}.exceptionOrNull() is ImportIssue)
+            check(runCatching {checkFile(bad,code)}.exceptionOrNull() is ImportIssue)
+            check(runCatching {checkFile(received,JournalBackup.recoveryCode())}.exceptionOrNull() is ImportIssue)
+            check(runCatching {checkFile(received,"")}.exceptionOrNull() is ImportIssue)
             check(prefs.all==queue && app.db.exportAll().sheets==original.sheets)
         }
+    }
+
+    @Test fun backupFromAnotherPhoneUsesOnlyTheVerifiedBytesBeforePreview() {
+        val app=ui.activity.application as PilotApplication
+        val key=JournalBackup.recoveryCode()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val before=app.db.exportAll()
+            val source=FullBackup.seal(before,key)
+            val hex=backupDigest(source)
+            val pasted=hex.uppercase().chunked(8).joinToString(" \n")
+            val receipt=MailPlan(app).reviewAttachment(source,key,pasted)
+            check(receipt.digest==hex && "нет контрольных сумм" in receipt.message)
+            val another=FullBackup.seal(before,key)
+            check(another.size==source.size && another.contentEquals(source).not())
+            val error=runCatching {openBackupFile(another,key,receipt.digest)}.exceptionOrNull()
+            check(error is ImportIssue && "Выбран другой файл" in error.detail)
+            check(openBackupFile(source,key,receipt.digest).snapshot==before)
+            check(openBackupFile(another,key,"").snapshot==before)
+            check(runCatching {openBackupFile(source,key," ")}.isFailure)
+            check(runCatching {openBackupFile(source,key,"f".repeat(63))}.isFailure)
+            check(app.db.exportAll().sheets==before.sheets)
+        }
+    }
+
+    @Test fun attachmentPickerRejectsAnotherFileAfterRecreationAndAllowsExplicitReset() {
+        val app=ui.activity.application as PilotApplication
+        val key=JournalBackup.recoveryCode()
+        fun snapshot()=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {app.db.exportAll()}
+        val before=snapshot()
+        val first=FullBackup.seal(before,key)
+        val path=java.io.File(app.cacheDir,"training-attachment.fsb")
+        fun tap(label:String) {
+            awaitText(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        fun enter() {
+            ui.onNode(hasSetTextAction() and hasText("Ключ восстановления")).performTextReplacement(key)
+        }
+        fun pick(action:String,bytes:ByteArray?) {
+            enter()
+            tap(action)
+            val activity=ui.activity
+            ui.runOnIdle {
+                val request=org.robolectric.Shadows.shadowOf(activity).nextStartedActivityForResult
+                check(request.intent.action==android.content.Intent.ACTION_OPEN_DOCUMENT)
+                val result=if(bytes==null) android.app.Activity.RESULT_CANCELED else android.app.Activity.RESULT_OK
+                val data=if(bytes==null) null else {
+                    path.writeBytes(bytes)
+                    android.content.Intent().setData(android.net.Uri.fromFile(path))
+                }
+                check(activity.activityResultRegistry.dispatchResult(request.requestCode,result,data))
+            }
+        }
+        try {
+            click("Настройки")
+            tap("Excel, PDF и полная копия")
+            val restore="Проверить копию"
+            val review="Проверить вложение без замены"
+            pick(review,first)
+            val pinned="Проверено вложение · SHA-256"
+            awaitText(pinned)
+            ui.onNodeWithText(restore).assertIsNotEnabled()
+            ui.activityRule.scenario.recreate()
+            unlock()
+            awaitText(pinned)
+            ui.onNodeWithText(restore).assertIsNotEnabled()
+            pick(restore,FullBackup.seal(before,key))
+            awaitText("Выбран другой файл. Контрольная сумма не совпадает. Журнал не изменён.")
+            ui.onNodeWithText("Подтвердить замену").assertDoesNotExist()
+            ui.onNodeWithText(restore).assertIsNotEnabled()
+            pick(restore,null)
+            awaitText("Выбор отменён")
+            ui.onNodeWithText(restore).assertIsNotEnabled()
+            tap("Выбрать другую копию")
+            ui.onNodeWithText(pinned).assertDoesNotExist()
+            tap("Сверить SHA-256 со старым телефоном")
+            enter()
+            ui.onNodeWithText(restore).assertIsNotEnabled()
+            ui.onNode(hasSetTextAction() and hasText("SHA-256 исходного файла")).performTextReplacement(backupDigest(first))
+            ui.onNodeWithText(restore).assertIsEnabled()
+            pick(restore,first)
+            awaitText("Полное совпадение, загрузка не требуется")
+            check(snapshot().sheets==before.sheets)
+        } finally {path.delete()}
     }
 
     @Test fun attachmentReviewUsesSeparateReadOnlyActionAndRequiresKey() {

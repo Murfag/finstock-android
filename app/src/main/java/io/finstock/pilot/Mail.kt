@@ -193,13 +193,9 @@ class MailPlan(val app:PilotApplication) {
     }
     // Use the bytes from the picker, never the local copy or the device key.
     // A matching digest establishes file identity, not delivery by Gmail.
-    internal suspend fun checkAttachment(bytes:ByteArray,entered:String):String=withContext(Dispatchers.IO) {
-        if(entered.trim().length!=43) throw ImportIssue("Введите исходный ключ копии и выберите файл заново.")
-        if(bytes.size !in 1..MAX_FILE) throw ImportIssue("Проверьте размер вложения.")
-        val snapshot=try {
-            FullBackup.open(bytes,entered.trim())
-        } catch(e:CancellationException) {throw e}
-          catch(_:Exception) {throw ImportIssue("Не удалось открыть вложение. Проверьте исходный ключ и файл FSB.")}
+    internal suspend fun reviewAttachment(bytes:ByteArray,entered:String,expected:String):AttachmentReview=withContext(Dispatchers.IO) {
+        val opened=openBackupFile(bytes,entered,expected)
+        val snapshot=opened.snapshot
         ensureActive()
         restoreInMemory(app,snapshot)
         ensureActive()
@@ -218,11 +214,12 @@ class MailPlan(val app:PilotApplication) {
             else -> "Контрольная сумма совпала для нескольких недель. Проверьте дату вручную."
         }
         val same=app.db.exportAll().sheets==snapshot.sheets
-        listOf("Вложение восстановлено во временной базе.",
+        val lines=listOf("Вложение восстановлено во временной базе.",
             identity,
             "Проверено таблиц · "+snapshot.sheets.size+" · строк · "+snapshot.size()+".",
             if(same) "Таблицы совпадают с журналом." else "Таблицы отличаются от журнала. Сверьте дату копии.",
             "Журнал и очередь не менялись. Письмо не отправлялось.").joinToString("\n")
+        AttachmentReview(lines,opened.digest)
     }
 
     internal suspend fun rehearse(file:File,entered:String):String=withContext(Dispatchers.IO) {
@@ -232,23 +229,25 @@ class MailPlan(val app:PilotApplication) {
         fun ownsCopy()=active && config!=null && config==prefs.getString("config",null) &&
             config==prefs.getString("owner_$week",null)
         val manual=entered.isNotBlank()
-        val snapshot=try {
+        val opened=try {
             mutex.lock()
             try {
                 val code=if(manual) entered.trim() else {
                     if(!ownsCopy()) throw ImportIssue("Для этой копии введите её исходный ключ.")
                     unwrap(requireNotNull(prefs.getString(SECRET,null)))
                 }
-                FullBackup.open(checkedBytes(file),code)
+                openBackupFile(checkedBytes(file),code,"")
             } finally {mutex.unlock()}
         } catch(e:CancellationException) {throw e}
           catch(e:ImportIssue) {throw e}
           catch(_:Exception) {throw ImportIssue("Не удалось открыть копию. Проверьте файл и исходный ключ.")}
         ensureActive()
+        val snapshot=opened.snapshot
         restoreInMemory(app,snapshot)
         val same=app.db.exportAll().sheets==snapshot.sheets
         if(!manual && !ownsCopy()) throw ImportIssue("Расписание изменилось. Повторите проверку.")
         listOf("Пробное восстановление выполнено · "+week,
+            "SHA-256 файла\n"+opened.digest,
             if(manual) "Использован введённый ключ." else "Использован ключ расписания.",
             "Проверено таблиц · "+snapshot.sheets.size+" · строк · "+snapshot.size()+". Итоги рассчитаны.",
             if(same) "Таблицы совпадают с журналом." else "Таблицы отличаются от журнала. Проверьте дату копии.",
