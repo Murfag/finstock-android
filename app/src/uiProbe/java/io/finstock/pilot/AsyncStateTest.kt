@@ -133,7 +133,9 @@ class AsyncStateTest {
         val form=MigrationForm().apply {
             archive=listOf(
                 SourceRow("pm-test",1,"",REVIEW,"""{"id":"a","sum":"0.001"}""","transactions · Сумма или точность"),
-                SourceRow("pm-test",2,"",REVIEW,"""{"id":"b","categoryId":"9"}""","transactions · Не разрешена категория"),
+                SourceRow("pm-test",2,"",REVIEW,"""{"id":"b","categoryId":"9","sum":"5"}""","transactions · Не разрешена категория"),
+                SourceRow("pm-test",3,"",REVIEW,"""{"arrearId":"d","transactionId":"c"}""","arrear_transaction_relations · Только архив"),
+                SourceRow("pm-test",4,"",REVIEW,"""{"id":"d","accountId":"2"}""","arrears · Только архив"),
                 SourceRow("note-test",3,"",REVIEW,"Блокнот","Другой источник"))
         }
         fun find(label:String) {
@@ -153,6 +155,10 @@ class AsyncStateTest {
         tap("Категория не определена · 1")
         find(form.archive[1].raw)
         ui.onNodeWithText(form.archive[0].raw).assertDoesNotExist()
+        tap("Проблемы связей займов · 1")
+        find(form.archive[2].raw)
+        find("Нет исходной операции · заём № 4")
+        ui.onNodeWithText(form.archive[1].raw).assertDoesNotExist()
         tap("Снять отбор по замечанию")
         find("Блокнот")
         find(form.archive[0].raw)
