@@ -1274,6 +1274,39 @@ class JournalScreenTest {
         find("Зачислено по выписке · 325,00 RUB")
     }
 
+    @Test fun cardCorrectionAndCancellationShowShortfallsBeforeCommit() {
+        val dao=(ui.activity.application as PilotApplication).db.journal()
+        val terms=Contract("card",1,CREDIT,"source","2024-01-01","2024-01-31",
+            minimumDue=10000,due="2024-02-05",graceAmount=15000,graceDate="2024-02-10")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            dao.addWallet(Wallet("source","Счёт","RUB",50000,terms.start))
+            dao.saveContract(terms)
+            dao.settle("card",1,terms.end,terms.due,4000,300,"Часть")
+        }
+        fun tap(value:String) {
+            awaitText(value)
+            ui.onNodeWithText(value).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        awaitText("10040,00 ₽")
+        tap("Погашение")
+        tap("Исправить")
+        awaitText("Сохранить")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("50")
+        tap("Сохранить")
+        awaitText("Обязательный платёж · не хватает к 05.02.2024 · 60,00 → 50,00 RUB")
+        tap("Подтвердить")
+        awaitText("10050,00 ₽")
+        tap("Отменить")
+        awaitText("Зачислено · 50,00 → 0,00 RUB")
+        awaitText("Для льготы · не хватает к 10.02.2024 · 100,00 → 150,00 RUB")
+        tap("Удалить")
+        awaitText("10000,00 ₽")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(terms.cardProgress(dao.ledger()).rows.isEmpty())
+            check(dao.ledger().balances.getValue("source")==50000L)
+        }
+    }
+
     @Test fun newCardPaymentRecalculatesOnDateChangeAndRequiresPartialReason() {
         val db=(ui.activity.application as PilotApplication).db
         val terms=Contract("card",1,CREDIT,"source","2024-01-01","2024-01-31",

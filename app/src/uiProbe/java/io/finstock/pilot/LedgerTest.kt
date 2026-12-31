@@ -805,6 +805,45 @@ class LedgerTest {
         }
     }
 
+    @Test fun correctedPaymentAndReversalCompareTheSameStatementInsideRoom()=runBlocking {
+        open("card-review-edit").use {db->
+            val dao=db.journal()
+            val terms=Contract("card",1,CREDIT,"bank","2024-01-01","2024-01-31",minimumDue=10000,
+                due="2024-02-05",graceAmount=15000,graceDate="2024-02-10")
+            dao.setup(Profile(),Wallet("card","Карта","RUB",-50000,terms.start,type=CREDIT),
+                Wallet("bank","Счёт","RUB",50000,terms.start))
+            dao.saveContract(terms)
+            dao.settle("card",1,terms.end,terms.due,4000,300,"Часть")
+            val id=dao.ledger().live.single().revision.document
+            suspend fun review()=requireNotNull(dao.ledger().cardReview(id))
+            val old=review()
+            val edit=old.original.edit().copy(day="2024-02-06",amount="30+20",fee="2",note="Поправка")
+            check(runCatching {old.impact(edit.copy(note=""),false)}.exceptionOrNull() is MissingPaymentReason)
+            val lines=old.impact(edit,false)
+            check(lines.contains("Списание с комиссией · 43,00 → 52,00 RUB"))
+            check(lines[2].endsWith("60,00 → 100,00 RUB") && lines[3].endsWith("110,00 → 100,00 RUB"))
+            dao.settle("card",1,old.progress.next,terms.due,6000,0,"")
+            val before=dao.ledger()
+            check(runCatching {dao.commitTransferChange(edit,false,old)}.isFailure && dao.ledger()==before)
+            check(runCatching {dao.commitTransferChange(edit,false,null)}.isFailure && dao.ledger()==before)
+            val fresh=review()
+            check(fresh.impact(edit,false)[2].endsWith("0,00 → 40,00 RUB"))
+            check(dao.commitTransferChange(edit,false,fresh))
+            val corrected=review()
+            val cancel=corrected.original.edit()
+            check(corrected.impact(cancel,true)[3].endsWith("40,00 → 90,00 RUB"))
+            dao.saveContract(terms.copy(version=2,graceDate=""))
+            val revised=dao.ledger()
+            check(runCatching {dao.commitTransferChange(cancel,true,corrected)}.isFailure && dao.ledger()==revised)
+            val current=review()
+            check(current.impact(cancel,true)[3]=="Для льготы · нет суммы или срока")
+            check(dao.commitTransferChange(cancel,true,current))
+            val after=dao.ledger()
+            check(after.cardReview(id)==null && terms.cardProgress(after).paid()==6000L)
+            check(after.balances==mapOf("bank" to 44000L,"card" to -44000L))
+        }
+    }
+
     @Test fun newCardPaymentChecksBothDatesFeeAndChangedCreditBeforeSaving()=runBlocking {
         open("direct-card-review").use {db->
             val dao=db.journal()

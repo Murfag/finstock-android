@@ -54,7 +54,10 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
     val draftFailed by writer.failed.collectAsState()
 
     var browsing by remember { mutableStateOf(false) }
-    var impacts by remember { mutableStateOf<List<String>>(emptyList()) }
+    val review=remember(ledger,initial.document) {
+        if(initial.base>0 && initial.kind==2) ledger.cardReview(initial.document) else null
+    }
+    var impacts by remember(review) { mutableStateOf<List<String>>(emptyList()) }
     fun update(next: Draft) {
         if (busy) return
         draft=next.copy(day=runCatching { parseDate(day) }.getOrDefault(day))
@@ -105,15 +108,17 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
                     val row=draft.copy(day=iso)
                     if(!confirmed) {
                         impacts=withContext(Dispatchers.Default) {
-                            limitWarnings(row,ledger)+if(row.base>0 || ledger.live.any { it.revision.day>iso })
+                            review?.impact(row,false).orEmpty()+limitWarnings(row,ledger)+if(row.base>0 || ledger.live.any { it.revision.day>iso })
                                 ledger.impact(row,false) else emptyList()
                         }
                         if(impacts.isNotEmpty()) return@launch
                     }
-                    dao.commit(row)
+                    if(row.base>0 && row.kind==2) dao.commitTransferChange(row,false,review)
+                    else dao.commit(row)
                 } else dao.discard(draft.action)
                 done()
             } catch (e: CancellationException) { throw e }
+            catch (_: MissingPaymentReason) { error="Укажите причину изменения суммы или комиссии в поле «Комментарий или основание»." }
             catch (e: BeforeAgreement) { error="Дата раньше начала договора · "+dateLabel(e.first) }
             catch (_: IllegalArgumentException) { error="Заполните поля. Проверьте сумму, категорию и дату открытия счёта." }
             catch (_: IllegalStateException) { error="Операция изменилась или связана с другим документом. Проверьте историю." }
@@ -161,12 +166,17 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
             OutlinedButton({writer.write(draft)},enabled=!busy) {Text("Повторить запись черновика")}
         }
         if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
-        WalletPicker(if(transfer) "Откуда" else "Счёт",sources,from,!busy,
-            {picker=WalletSide.SOURCE}) {pick(WalletSide.SOURCE,it)}
-        if (transfer && to!=null) {
-            WalletPicker("Куда",destinations,to,!busy,
-                {picker=WalletSide.TARGET}) {pick(WalletSide.TARGET,it)}
-            if (!fx) Text("К зачислению · ${draft.amount} ${to.unit()}")
+        if(review!=null && to!=null) {
+            Text("Счета платежа · "+from.name+" → "+to.name)
+            Text("При изменении суммы или комиссии заполните поле «Комментарий или основание».")
+        } else {
+            WalletPicker(if(transfer) "Откуда" else "Счёт",sources,from,!busy,
+                {picker=WalletSide.SOURCE}) {pick(WalletSide.SOURCE,it)}
+            if (transfer && to!=null) {
+                WalletPicker("Куда",destinations,to,!busy,
+                    {picker=WalletSide.TARGET}) {pick(WalletSide.TARGET,it)}
+                if (!fx) Text("К зачислению · ${draft.amount} ${to.unit()}")
+            }
         }
         if(fx && to!=null) {
             Field(draft.rate,"Курс · 1 ${to.currency} в ${from.currency}") { update(draft.copy(rate=it,received="")) }
@@ -445,8 +455,9 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
         }
     }
     remove?.let { row ->
-        val changes=remember(row,ledger) {
-            ledger.transferReversal(row)+ledger.impact(row.edit(),true)
+        val review=remember(row) { ledger.cardReview(row.revision.document) }
+        val changes=remember(row) {
+            review?.impact(row.edit(),true).orEmpty()+ledger.transferReversal(row)+ledger.impact(row.edit(),true)
         }
         AlertDialog(onDismissRequest={remove=null},title={Text("Отменить операцию?")},
             text={Column {
@@ -457,7 +468,11 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
             confirmButton={ TextButton({
                 remove=null
                 scope.launch {
-                    try { dao.commit(row.edit(),cancel=true);error="" }
+                    try {
+                        if(row.revision.kind==2) dao.commitTransferChange(row.edit(),true,review)
+                        else dao.commit(row.edit(),cancel=true)
+                        error=""
+                    }
                     catch (e: Exception) { error=e.storageMessage("Отмена не выполнена. Проверьте связанные документы и доступное место.") }
                 }
             }) { Text("Удалить") } },

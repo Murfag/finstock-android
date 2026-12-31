@@ -474,6 +474,13 @@ abstract class Journal {
     }
 
     @Transaction
+    open suspend fun commitTransferChange(row:Draft,cancel:Boolean,review:CardReview?):Boolean {
+        require(row.base>0 && row.kind==2)
+        check(ledger().cardReview(row.document)==review)
+        return commit(row,cancel)
+    }
+
+    @Transaction
     open suspend fun commit(row: Draft, cancel: Boolean = false, source: String = "Вручную"): Boolean {
         val available=wallets().associateBy {it.id}
         val prior=history(row.document).firstOrNull()
