@@ -1761,4 +1761,55 @@ class JournalScreenTest {
         tapBatch("Закрыть архив")
         revealBatch("Проверить financePM.data")
     }
+
+    @Test fun warehouseFilterKeepsChosenSiteAndOrderAfterOpeningLength() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val cat=db.catalogDao()
+            cat.seed()
+            cat.createVariant(Variant("v","film",1,"Полотно","295","кг"),
+                mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("a","Ангар"))
+            dao.savePlace(Place("b","Дом"))
+            val length=LengthResult(number("4"),number("80"),null,"Замер")
+            dao.receive("first","v","a",day,"",START_STOCK,listOf(Intake("4",40000,length)))
+            dao.receive("other","v","b",day,"",START_STOCK,listOf(Intake("3")))
+        }
+        fun shown(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            shown(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Склад")
+        shown("Остаток · 7 кг")
+        shown("Позиции без стоимости · 1")
+        tap("Место хранения · Все склады")
+        tap("Ангар")
+        shown("Остаток · 4 кг")
+        shown("Поступления · 400,00 ₽")
+        ui.onNodeWithText("Без метража · 1 экз.").assertDoesNotExist()
+        tap("Сортировка · Как в отчёте")
+        tap("По сумме")
+        tap("Метраж по замеру · 80 м")
+        tap(dateLabel(day)+" · Полотно · Ангар · 4 кг · по замеру 80 м · 400,00 ₽")
+        shown("Всего 4 кг")
+        tap("Назад")
+        tap("Назад")
+        shown("Место хранения · Ангар")
+        shown("Сортировка · По сумме")
+        shown("Остаток · 4 кг")
+        tap("Место хранения · Ангар")
+        tap("Дом")
+        shown("Без метража · 1 экз.")
+        shown("Остаток · 3 кг")
+        shown("Позиции без стоимости · 1")
+        ui.onNodeWithText("Метраж по замеру · 80 м").assertDoesNotExist()
+    }
 }
