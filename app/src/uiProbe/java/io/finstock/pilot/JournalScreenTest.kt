@@ -944,16 +944,14 @@ class JournalScreenTest {
             dao.saveContract(c)
             dao.settle("card",1,c.end,c.end,500,0,"Фактические проценты")
         }
-        fun tap(label:String) {
-            awaitText(label)
-            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        }
         click("Настройки")
-        tap("Банковские продукты")
-        tap("Закрыть вклад")
-        awaitText("Подтверждено процентов к дате возврата · 5,00 RUB")
-        awaitText("Перевод на счёт «Получатель» · 10005,00 RUB")
-        tap("Закрыть")
+        tapBatch("Банковские продукты")
+        revealBatch("Закрыть вклад")
+        ui.onNodeWithText("Закрыть вклад").performScrollTo().assertIsDisplayed()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        revealBatch("Подтверждено процентов к дате возврата · 5,00 RUB")
+        revealBatch("Перевод на счёт «Получатель» · 10005,00 RUB")
+        tapBatch("Закрыть")
         ui.waitUntil(15000) {
             kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
                 db.journal().ledger().payment("card","CLOSE")?.received==1000500L
