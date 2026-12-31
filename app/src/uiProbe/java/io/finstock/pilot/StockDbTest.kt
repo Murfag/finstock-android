@@ -152,4 +152,73 @@ class StockDbTest {
             check(copied.table("StockItem")==original.table("StockItem"))
         }
     }
+
+    @Test fun issueDraftRetainsTypedValuesAndRejectsConflictingWrites()=runBlocking {
+        val dir=java.io.File(RuntimeEnvironment.getApplication().noBackupFilesDir,uid())
+        check(dir.mkdirs())
+        try {
+            val a=IssueDraftFile(dir)
+            val b=IssueDraftFile(dir)
+            val one=IssueDraft(uid(),"storage","v","21.0",USE,"Заказ · 4",
+                listOf(IssueLine("left","m","5","1,"),IssueLine("right","n","5","")))
+            check(a.load()==null)
+            a.save(null,one)
+            check(b.load()==one)
+            val two=one.copy(day="21.01.2026",reference="Исправлено")
+            b.save(one,two)
+            check(runCatching {a.save(one,one)}.isFailure)
+            check(runCatching {a.clear(one)}.isFailure)
+            check(runCatching {a.clear(null)}.isFailure)
+            check(a.load()==two)
+            check(runCatching {a.save(two,two.copy(reference="x".repeat(70000)))}.isFailure)
+            check(a.load()==two)
+            dir.listFiles()!!.single().writeBytes(byteArrayOf(1,2,3))
+            check(runCatching {b.load()}.isFailure)
+            check(runCatching {a.save(null,one)}.isFailure)
+            b.clear(null)
+            check(a.load()==null)
+        } finally {dir.deleteRecursively()}
+        Unit
+    }
+
+    @Test fun oldIssueDraftCannotConsumeSoldOrReplacedRolls()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val catalog=db.catalogDao()
+            catalog.seed()
+            catalog.createVariant(Variant("f","film",1,"Плёнка","295","кг"),
+                mapOf("material" to "ПНД","width" to "10","gauge" to "40"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Склад"))
+            val day="2026-01-20"
+            val ids=dao.receive("receipt","f","s",day,"",START_STOCK,listOf(Intake("5"),Intake("5")))
+            suspend fun book()=dao.snapshot(catalog.catalog())
+            val before=book()
+            val initial=IssueDraft.start("s","f",dateLabel(day),ids.map {id->before.active().single {it.item.id==id}})
+            val form=initial.copy(reason=USE,reference="Тест",
+                lines=initial.lines.map {it.copy(amount="1,2")})
+            val last=ids.last()
+            dao.issue("sold","s",day,SHIP,mapOf(last to "5"))
+            val sold=book()
+            check(runCatching {dao.issueReviewed(form,false)}.exceptionOrNull() is StaleIssue)
+            check(book()==sold && form.latest(sold).getValue(last).after=="0")
+            val review=sold.reviewReversal(sold.moves.single {it.action=="sold"})
+            dao.reverseIssue("sold",1,review.movements)
+            val sameWeight=book()
+            check(sameWeight.active().size==2)
+            check(runCatching {dao.issueReviewed(form,false)}.exceptionOrNull() is StaleIssue)
+            check(book()==sameWeight)
+            val updated=form.copy(lines=form.lines.map {
+                it.copy(movement=form.latest(sameWeight).getValue(it.item).id)
+            })
+            val invalid=updated.copy(lines=listOf(updated.lines.first(),updated.lines.last().copy(amount="9")))
+            check(runCatching {dao.issueReviewed(invalid,false)}.isFailure)
+            check(book()==sameWeight)
+            dao.issueReviewed(updated,false)
+            val posted=book()
+            check(posted.active().all {it.quantity.label()=="3,8"})
+            check(dao.actionRows(updated.action).size==2)
+            check(runCatching {dao.issueReviewed(updated,false)}.exceptionOrNull() is StaleIssue)
+            check(book()==posted)
+        }
+    }
 }

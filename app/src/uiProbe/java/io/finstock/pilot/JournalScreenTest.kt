@@ -2114,4 +2114,54 @@ class JournalScreenTest {
             check(db.journal().ledger()==before)
         }
     }
+
+    @Test fun stockDraftAfterUnlockKeepsOnlyExplicitlyConfirmedRolls() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val ids=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("f","film",1,"Рукав","295","кг"),
+                mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Ангар"))
+            stock.receive("receipt","f","s",day,"",START_STOCK,listOf(Intake("5"),Intake("5")))
+        }
+        fun tap(label:String) {
+            val button=hasText(label) and hasClickAction()
+            ui.waitUntil(15000) {ui.onAllNodes(button).fetchSemanticsNodes().size==1}
+            ui.onNode(button).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Склад")
+        tap("Рукав")
+        tap("Выбрать все")
+        tap("Оформить выбытие")
+        val field=hasText("Основание или номер документа") and hasSetTextAction()
+        ui.waitUntil(15000) {ui.onAllNodes(field).fetchSemanticsNodes().size==1}
+        ui.onNode(field).performTextReplacement("Партия 12")
+        tap("Сохранить черновик и выйти")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("Продолжить выбытие").fetchSemanticsNodes().size==1}
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.stockDao().moves().size==2)
+            db.stockDao().issue("other","s",day,SHIP,mapOf(ids.last() to "5"))
+        }
+        ui.activityRule.scenario.recreate()
+        unlock()
+        click("Настройки")
+        tap("Склад")
+        tap("Продолжить выбытие")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("Позиция недоступна или уже выбыла").fetchSemanticsNodes().size==1}
+        ui.onNode(field).assertTextContains("Партия 12")
+        ui.onNodeWithText("Провести со склада").assertIsNotEnabled()
+        tap("Убрать из выбытия · № "+ids.last().take(8))
+        tap("Провести со склада")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("На эту дату остатков нет").fetchSemanticsNodes().size==1}
+        ui.onNodeWithText("Продолжить выбытие").assertDoesNotExist()
+        val dir=ui.activity.noBackupFilesDir
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val rows=db.stockDao().moves()
+            check(rows.size==4 && rows.single {it.reference=="Партия 12"}.item==ids.first())
+            check(IssueDraftFile(dir).load()==null)
+        }
+    }
 }

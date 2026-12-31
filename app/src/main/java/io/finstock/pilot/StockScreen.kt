@@ -10,6 +10,11 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun StockScreen(db:PilotDb,close:()->Unit) {
+    val directory=androidx.compose.ui.platform.LocalContext.current.noBackupFilesDir
+    val drafts=remember(directory) {IssueDraftFile(directory)}
+    var saved by remember {mutableStateOf<IssueDraft?>(null)}
+    var damaged by remember {mutableStateOf(false)}
+    var issue by remember {mutableStateOf<IssueDraft?>(null)}
     val dao=db.stockDao()
     val scope=journalScope()
     var state by remember { mutableStateOf<Stock?>(null) }
@@ -29,6 +34,11 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
     var criteria by remember {mutableStateOf(StockSelection())}
     suspend fun reload() {
         val catalog=db.catalogDao().catalog()
+        try {
+            saved=drafts.load()
+            damaged=false
+        } catch(e:kotlinx.coroutines.CancellationException) {throw e}
+        catch(_:Exception) {saved=null;damaged=true}
         state=dao.snapshot(catalog)
     }
     DisposableEffect(Unit) {
@@ -59,10 +69,55 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
             } finally {busy=false}
         }
     }
+    fun changeDraft(action:suspend ()->Unit) {
+        if(busy) return
+        busy=true
+        scope.launch {
+            try {
+                action()
+                issue=null
+                mode="list";focus="";selection=emptySet()
+                problem=""
+            } catch(e:kotlinx.coroutines.CancellationException) {throw e}
+            catch(_:Exception) {
+                problem="Не удалось изменить черновик. Проверьте свободное место или откройте склад заново."
+            } finally {busy=false}
+        }
+    }
+    fun submitDraft(row:IssueDraft,approved:Boolean) {
+        if(busy) return
+        busy=true
+        scope.launch {
+            try {
+                dao.issueReviewed(row,approved)
+                issue=null
+                selection=emptySet()
+                mode="list";day=row.day;focus=""
+                placeId=row.place;all=false
+                problem=""
+                val previous=saved
+                if(previous!=null && previous.action==row.action) {
+                    try {drafts.clear(previous)}
+                    catch(e:kotlinx.coroutines.CancellationException) {throw e}
+                    catch(_:Exception) {problem="Выбытие проведено. Черновик не удалён."}
+                }
+                try {reload()}
+                catch(e:kotlinx.coroutines.CancellationException) {throw e}
+                catch(_:Exception) {state=null;problem="Выбытие проведено. Откройте склад заново."}
+            } catch(e:kotlinx.coroutines.CancellationException) {throw e}
+            catch(e:StaleIssue) {
+                problem=e.message.orEmpty()
+                runCatching {reload()}.onFailure {problem="Откройте склад заново и сверьте остатки."}
+            } catch(_:Exception) {
+                problem="Выбытие не записано. Проверьте дату, количество и место на устройстве."
+            } finally {busy=false}
+        }
+    }
     fun back() {
         if(busy) return
         problem=""
         when {
+            issue!=null -> issue=null
             mode!="list" -> mode="list"
             focus.isNotEmpty() -> {focus="";selection=emptySet()}
             else -> close()
@@ -88,12 +143,31 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
         return
     }
     BackHandler {back()}
-    key(mode,focus) {
+    key(mode,focus,issue?.action) {
         Sheet {
             TextButton({back()}) {Text("Назад")}
             Text("Склад",style=MaterialTheme.typography.headlineSmall)
             if(problem.isNotBlank()) Text(problem,color=MaterialTheme.colorScheme.error)
             val book=state ?: return@Sheet
+            val form=issue
+            if(form!=null) {
+                if(book.moves.any {it.action==form.action}) {
+                    Text("Это выбытие уже записано. Вернитесь к списку.")
+                    return@Sheet
+                }
+                val previous=saved
+                IssueEditor(book,form,busy,!damaged && (previous==null || previous.action==form.action),
+                    edit={if(!busy) {issue=it;problem=""}},
+                    save={changeDraft {drafts.save(previous,form);saved=form}},
+                    post={approve->submitDraft(form,approve)})
+                return@Sheet
+            }
+            if(mode=="list" && focus.isEmpty()) {
+                IssueResume(saved,damaged,book,busy,{issue=it;problem=""}) {
+                    val previous=saved
+                    changeDraft {drafts.clear(previous);saved=null;damaged=false}
+                }
+            }
             val sites=book.places.filterNot { it.archived }
             val site=sites.find { it.id==placeId } ?: sites.firstOrNull()
             val catalog=book.catalog
@@ -220,33 +294,10 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
             if(criteria!=StockSelection()) Text("Показаны только остатки по отбору · "+rows.size)
             val chosen=rows.filter { it.item.id in selection && it.quantity.signum()>0 }
             Text(book.label(product),style=MaterialTheme.typography.titleMedium)
-            if(mode=="issue") {
-                val action=remember { uid() }
-                var reason by remember {mutableStateOf(SHIP)}
-                var amounts by remember(reason) {mutableStateOf(chosen.associate { it.item.id to it.quantity.label() })}
-                var reference by remember {mutableStateOf("")}
-                var approve by remember {mutableStateOf(false)}
-                var dateText by remember {mutableStateOf(day)}
-                Choice("Действие",reason,listOf(SHIP,USE),{it}) {reason=it}
-                Text("Только складское движение. Деньги и прибыль не меняются.")
-                Field(dateText,"Дата движения") {dateText=it}
-                Field(reference,"Основание или номер документа") {reference=it}
-                for(r in chosen) {
-                    val label=r.item.id.take(8)+" · доступно "+r.quantity.label()+" "+type.unit
-                    if(if(reason==SHIP) type.partialSale else type.partialUse)
-                        Field(amounts[r.item.id].orEmpty(),label) { amounts=amounts+(r.item.id to it) }
-                    else Text(label+" · целиком")
-                }
-                val remainder=reason==SHIP && !type.partialSale && chosen.any { it.partial }
-                if(remainder) ToggleLabel("Разрешаю отгрузить выбранный остаток целиком",approve) {approve=it}
-                Button({ write {dao.issue(action,site.id,parseDate(dateText),reason,amounts,reference,approve);day=dateText} },
-                    enabled=!busy && chosen.isNotEmpty() && (!remainder || approve)) {Text("Провести со склада")}
-                return@Sheet
-            }
             ToggleLabel("Сначала большие",descending) {descending=it}
             if(chosen.isNotEmpty()) {
                 StockOffer(db,book,product,chosen,date)
-                if(!all) Button({mode="issue"}) {Text("Оформить выбытие")}
+                if(!all) Button({issue=IssueDraft.start(site.id,product.id,day,chosen);problem=""},enabled=!busy) {Text("Оформить выбытие")}
                 else Text("Для выбытия выберите один склад.")
             }
             Row {

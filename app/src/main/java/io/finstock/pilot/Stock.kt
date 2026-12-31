@@ -244,6 +244,22 @@ abstract class StockDao {
         }
     }
 
+    // Independent stock form only. Keep the check of every selected movement
+    // inside the very same transaction as the write, including on resume.
+    @Transaction
+    open suspend fun issueReviewed(draft:IssueDraft,approveRemainder:Boolean) {
+        val day=parseDate(draft.day)
+        if(actionRows(draft.action).isNotEmpty() ||
+            places().none {it.id==draft.place && !it.archived}) throw StaleIssue()
+        for(line in draft.lines) {
+            val row=last(line.item)
+            if(!line.matches(row) || row?.place!=draft.place || item(line.item).variant!=draft.variant)
+                throw StaleIssue()
+        }
+        issue(draft.action,draft.place,day,draft.reason,draft.lines.associate {it.item to it.amount},
+            draft.reference,approveRemainder)
+    }
+
     @Transaction
     open suspend fun issue(action:String,place:String,day:String,reason:String,quantities:Map<String,String>,
                            reference:String="",approveRemainder:Boolean=false) {
