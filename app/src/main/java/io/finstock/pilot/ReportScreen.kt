@@ -114,7 +114,8 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     val customerRows=remember(model,mode,applied) {ReportLoad<CustomerClosing>()}
     val carrierRows=remember(model,mode,applied) {ReportLoad<CarrierClosing>()}
     val supplierRows=remember(model,mode,applied) {ReportLoad<SupplierClosing>()}
-    val stockRows=remember(model,mode,applied) {ReportLoad<StockTurnover>()}
+    var site by remember {mutableStateOf("")}
+    val stockRows=remember(model,mode,applied,site) {ReportLoad<StockSummary>()}
     val materialRows=remember(model,mode,applied) {ReportLoad<MaterialPeriod>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
     val profitRows=remember(comparison) {ReportLoad<List<GroupTotal>>()}
@@ -200,7 +201,13 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
             @Composable fun metric(title:String,lines:List<Figure>,value:Long?=lines.sumKnown()) {
                 TextButton({details=lines}) {Text(title+" · "+rubles(value))}
             }
-            if(mode in listOf("Бизнес","Склад","Производство","Доходность")) {
+            if(mode=="Склад") {
+                val sites=remember(a) {a.sales.stock.places.sortedBy {it.name}.map {it.id}}
+                if(sites.isNotEmpty()) Choice("Место хранения",site,listOf("")+sites,
+                    {if(it.isEmpty()) "Все склады" else a.places.getValue(it).name}) {site=it}
+                if(client.isNotBlank()) Text("Склад показывает запасы всех клиентов на конец периода.")
+            }
+            if(mode in listOf("Бизнес","Склад","Производство","Доходность") && (mode!="Склад" || site.isEmpty())) {
                 if(method!=methods.first()) {
                     Text("Отклонение от оценки по экземпляру",style=MaterialTheme.typography.titleMedium)
                     @Composable fun change(title:String,value:Long?,source:()->List<Figure>) {
@@ -358,22 +365,47 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     }
                 }
                 "Склад"-> {
-                    metric("Стоимость на "+last,r.inventory)
+                    val selected=site
                     val movement by stockRows.read(range,method) {
-                        withContext(Dispatchers.Default) {a.stockTurnover(range.start,range.endInclusive,method)}
+                        withContext(Dispatchers.Default) {
+                            StockSummary(a.sales.stock.positions(range.endInclusive,r.inventory),
+                                a.stockTurnover(range.start,range.endInclusive,method),selected)
+                        }
                     }
-                    movement?.let {flow->
+                    val order=chartOrder()
+                    val flow=movement
+                    if(flow==null) LinearProgressIndicator() else {
+                        metric("Стоимость на "+last,flow.balances)
+                        if(selected.isNotEmpty() && method!=methods.first()) {
+                            val changes=remember(compare,selected) {
+                                compare.stockChanges().filter {it.lot?.second==selected}
+                            }
+                            metric("Изменение стоимости запасов",changes)
+                        }
+                        if(flow.balances.isEmpty()) Text("На эту дату остатков нет.")
+                        if(flow.groups.isNotEmpty()) {
+                            Text("Количество на "+last,style=MaterialTheme.typography.titleMedium)
+                            key(selected,range) {
+                                ReportPage(flow.groups) {bucket->
+                                    TextButton({details=bucket.lines}) {Text(bucket.caption)}
+                                }
+                            }
+                            if(flow.hasLengths) Text("После частичного расхода длина рулона расчётная. В расшифровке указана стоимость всей позиции, включая рулоны без метража.")
+                        }
                         if(flow.incoming.isNotEmpty() || flow.outgoing.isNotEmpty()) {
                             Text("Движения за период",style=MaterialTheme.typography.titleMedium)
                             Text("Поступления включают введённые начальные остатки. Выбытия уменьшают запас.")
                             if(flow.incoming.isNotEmpty()) metric("Поступления",flow.incoming)
                             if(flow.outgoing.isNotEmpty()) metric("Выбытия",flow.outgoing)
                         }
+                        if(flow.balances.isNotEmpty()) {
+                            Text("Откройте позицию для просмотра партий и движений на конец периода.")
+                            val stocks=remember(flow) {flow.balances.map {it.title to listOf(it)}}
+                            key(selected) {
+                                GroupChart("Склад",stocks,order) {lines->details=flow.balances;doc=lines.single()}
+                            }
+                        }
                     }
-                    Text("Откройте позицию для просмотра партий и движений на конец периода.")
-                    val order=chartOrder()
-                    val stocks=remember(r) {r.inventory.map {it.title to listOf(it)}}
-                    GroupChart("Склад",stocks,order) {lines->details=r.inventory;doc=lines.single()}
                 }
                 "Производство"-> {
                     val times=s.shop.times.filter {it.day in range}

@@ -117,21 +117,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         if(payments.isNotEmpty()) table("Платежи по налогам ИП",payments)
         val balances=a.tax.positions(first,last).flatMap {it.lines(first)}
         if(balances.isNotEmpty()) table("Сверка налогов ИП",balances)
-        val quantities=a.sales.stock.on(last).filter {it.quantity.signum()>0}.groupBy {it.item.variant to it.item.place}
-        val variants=a.sales.stock.catalog.variants.associateBy {it.id}
-        table("Остатки",r.inventory.map {line->
-            val lot=requireNotNull(line.lot)
-            val group=quantities[lot].orEmpty()
-            val unit=a.sales.stock.catalog.typeOf(variants.getValue(lot.first)).unit
-            val labels=mutableListOf(line.title,group.sumOf {it.quantity}.label()+" "+unit)
-            val lengths=group.mapNotNull {row->row.spanMetres()?.let {it to row.isApproximateLength()}}
-            for((approx,items) in lengths.groupBy {it.second}) {
-                val prefix=if(approx) "расчётно " else "по замеру "
-                labels+=prefix+items.sumOf {it.first}.label()+" м"
-            }
-            if(lengths.isNotEmpty() && lengths.size!=group.size) labels+="без длины "+(group.size-lengths.size)
-            line.copy(title=labels.joinToString(" · "))
-        })
+        table("Остатки",a.sales.stock.positions(last,r.inventory).map {it.line()})
         val flow=a.stockTurnover(first,last,method)
         fun inventoryRows(name:String,rows:List<Figure>) {
             if(rows.isNotEmpty()) table(name,rows.map {it.copy(title=it.title+" · движение "+it.stockMove)})

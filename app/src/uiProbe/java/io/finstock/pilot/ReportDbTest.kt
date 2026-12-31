@@ -808,4 +808,53 @@ class ReportDbTest {
             check(db.exportAll()==before)
         }
     }
+
+    @Test fun stockSummarySeparatesUnitsSitesAndObservedLengthsThroughClosing()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            val fields=mapOf("material" to "ПВД","width" to "20","gauge" to "80")
+            cat.createVariant(Variant("v","film",1,"Лента","250","кг"),fields)
+            cat.createVariant(Variant("b","bag",1,"Пакет","","шт"),fields+("length" to "30"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("a","Цех"))
+            dao.savePlace(Place("h","Дом"))
+            val day="2026-03-01"
+            val end="2026-03-31"
+            val m=LengthResult(number("4"),number("80"),null,"Замер")
+            val e=LengthResult(number("2"),null,number("32"),"Расчёт")
+            val ids=dao.receive("open","v","a",day,"",START_STOCK,
+                listOf(Intake("4",40000,m),Intake("4",40000,m),Intake("2",20000,e)))
+            dao.receive("units","b","a",day,"",START_STOCK,listOf(Intake("120",6000)))
+            val home=dao.receive("home","v","h",day,"",START_STOCK,listOf(Intake("3"))).single()
+            dao.issue("use","a",end,USE,mapOf(ids.first() to "1"))
+            dao.issue("leave","h","2026-04-01",SHIP,mapOf(home to "3"))
+            val a=db.analytics()
+            for(method in methods) {
+                fun summary(until:String,site:String):StockSummary {
+                    val r=a.report(day,until,method)
+                    return StockSummary(a.sales.stock.positions(until,r.inventory),a.stockTurnover(day,until,method),site)
+                }
+                val before=summary(day,"a")
+                check(before.groups.any {it.caption=="Метраж по замеру · 160 м"})
+                val site=summary(end,"a")
+                check(site.balances.sumKnown()==96000L)
+                check(site.incoming.sumKnown()==106000L && site.outgoing.sumKnown()==-10000L)
+                check(site.groups.map {it.caption}.toSet()==setOf("Остаток · 9 кг","Остаток · 120 шт",
+                    "Метраж по замеру · 80 м","Расчётный метраж · 92 м"))
+                val total=summary(end,"")
+                check(total.balances.sumKnown()==null && total.groups.any {it.caption=="Остаток · 12 кг"})
+                val missing=total.groups.single {it.caption=="Без метража · 1 экз."}
+                check(missing.lines.single().lot==("v" to "h"))
+                check(total.groups.single {it.caption=="Позиции без стоимости · 1"}.lines==missing.lines)
+                val closed=summary("2026-04-01","h")
+                check(closed.balances.isEmpty() && closed.groups.isEmpty() && closed.outgoing.single().document=="leave")
+                val report=statementRows(a,day,end,method)
+                val titles=report.table("Остатки").rows.map {it[1]}
+                val line=site.groups.single {it.caption=="Остаток · 9 кг"}.lines.single()
+                check(line.title=="Лента · Цех · 9 кг · по замеру 80 м · расчётно 92 м")
+                check(line.title in titles && missing.lines.single().title in titles)
+            }
+        }
+    }
 }

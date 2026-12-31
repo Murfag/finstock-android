@@ -1,0 +1,68 @@
+package io.finstock.pilot
+
+import java.math.BigDecimal
+
+// A valuation may use FIFO or averaging. Quantities and lengths always come
+// from the physical items that still existed at the close of the selected day.
+internal data class StockPosition(
+    val figure:Figure,val unit:String,val quantity:BigDecimal,val measured:BigDecimal?,
+    val estimated:BigDecimal?,val missingLength:Int
+) {
+    fun line():Figure {
+        val parts=mutableListOf(figure.title,quantity.label()+" "+unit)
+        measured?.let {parts+="по замеру "+it.label()+" м"}
+        estimated?.let {parts+="расчётно "+it.label()+" м"}
+        if(missingLength>0) parts+="без длины "+missingLength
+        return figure.copy(title=parts.joinToString(" · "))
+    }
+}
+
+internal fun Stock.positions(day:String,inventory:List<Figure>):List<StockPosition> {
+    val groups=on(day).filter {it.quantity.signum()>0}.groupBy {it.item.variant to it.item.place}
+    val variants=catalog.variants.associateBy {it.id}
+    val types=catalog.types.associateBy {it.id to it.version}
+    return inventory.map {line->
+        require(line.day==day)
+        val key=requireNotNull(line.lot)
+        val rows=groups.getValue(key)
+        val v=variants.getValue(key.first)
+        val type=types.getValue(v.type to v.version)
+        var measured:BigDecimal?=null
+        var estimated:BigDecimal?=null
+        var missing=0
+        for(row in rows) {
+            val metres=row.spanMetres()
+            if(metres==null) {
+                if(type.lengthTool) missing++
+            } else if(row.isApproximateLength()) estimated=(estimated ?: BigDecimal.ZERO)+metres
+            else measured=(measured ?: BigDecimal.ZERO)+metres
+        }
+        StockPosition(line,type.unit,rows.sumOf {it.quantity},measured,estimated,missing)
+    }
+}
+
+internal data class StockBucket(val caption:String,val lines:List<Figure>)
+
+internal class StockSummary(positions:List<StockPosition>,turnover:StockTurnover,site:String) {
+    private fun selected(line:Figure)=site.isEmpty() || requireNotNull(line.lot).second==site
+    private val items=positions.filter {selected(it.figure)}
+    val hasLengths=items.any {it.measured!=null || it.estimated!=null || it.missingLength>0}
+    val balances=items.map {it.figure}
+    val incoming=turnover.incoming.filter(::selected)
+    val outgoing=turnover.outgoing.filter(::selected)
+    val groups=buildList<StockBucket> {
+        fun bucket(caption:String,rows:List<StockPosition>) {
+            if(rows.isNotEmpty()) add(StockBucket(caption,rows.map {it.line()}))
+        }
+        for((unit,rows) in items.groupBy {it.unit}.toSortedMap()) {
+            bucket("Остаток · "+rows.sumOf {it.quantity}.label()+" "+unit,rows)
+        }
+        val measured=items.filter {it.measured!=null}
+        val estimated=items.filter {it.estimated!=null}
+        bucket("Метраж по замеру · "+measured.sumOf {requireNotNull(it.measured)}.label()+" м",measured)
+        bucket("Расчётный метраж · "+estimated.sumOf {requireNotNull(it.estimated)}.label()+" м",estimated)
+        bucket("Без метража · "+items.sumOf {it.missingLength}+" экз.",items.filter {it.missingLength>0})
+        val missing=items.filter {it.figure.value==null}
+        bucket("Позиции без стоимости · "+missing.size,missing)
+    }
+}
