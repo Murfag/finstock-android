@@ -87,19 +87,7 @@ internal fun MatchCardScreen(book:Ledger,dao:Journal,account:Wallet,c:Contract,b
                 Text("Зачислено по выписке · "+display(choice.progress.paid())+" → "+display(choice.paidAfter)+" "+currency)
                 Text("Движения денег не изменятся.")
                 HorizontalDivider()
-                Text("Сколько не хватает к каждому сроку",style=MaterialTheme.typography.titleSmall)
-                for(change in remember(choice) {choice.deadlineChanges()}) {
-                    val due=if(change.day.isBlank()) "нет даты" else dateLabel(change.day)
-                    val difference=when {
-                        change.required==null -> "сумма не указана"
-                        change.before==null || change.after==null -> "нужен срок"
-                        else -> display(change.before)+" → "+display(change.after)+" "+currency
-                    }
-                    Text(change.label+" · "+due)
-                    Text(difference)
-                    if(change.before!=null && choice.entry.revision.day>change.day)
-                        Text("Перевод позже срока",color=MaterialTheme.colorScheme.error)
-                }
+                CardDeadlines(remember(choice) {choice.deadlineChanges()},choice.entry.revision.day,currency)
                 if(choice.needsReason) {
                     Text("До обязательной суммы оставалось "+display(choice.expected)+" "+currency)
                     Field(reason,"Пояснение при расхождении") {if(it.length<=256) reason=it}
@@ -114,4 +102,21 @@ internal fun MatchCardScreen(book:Ledger,dao:Journal,account:Wallet,c:Contract,b
         }},
         dismissButton={TextButton({selected=null}) {Text("Отмена")}}
     )
+}
+
+@Composable
+internal fun CardDeadlines(changes:List<DeadlineChange>,day:String,currency:String) {
+    Text("Сколько не хватает к каждому сроку",style=MaterialTheme.typography.titleSmall)
+    for(change in changes) {
+        val due=if(change.day.isBlank()) "нет даты" else dateLabel(change.day)
+        val difference=when {
+            change.required==null -> "сумма не указана"
+            change.before==null || change.after==null -> "нужен срок"
+            else -> display(change.before)+" → "+display(change.after)+" "+currency
+        }
+        Text(change.label+" · "+due)
+        Text(difference)
+        if(change.before!=null && day>change.day)
+            Text("Перевод позже срока",color=MaterialTheme.colorScheme.error)
+    }
 }

@@ -805,6 +805,51 @@ class LedgerTest {
         }
     }
 
+    @Test fun newCardPaymentChecksBothDatesFeeAndChangedCreditBeforeSaving()=runBlocking {
+        open("direct-card-review").use {db->
+            val dao=db.journal()
+            val terms=Contract("card",1,CREDIT,"bank","2024-01-01","2024-01-31",minimumDue=10000,
+                due="2024-02-05",graceAmount=15000,graceDate="2024-02-10")
+            dao.setup(Profile(),Wallet("card","Карта","RUB",-50000,terms.start,type=CREDIT),
+                Wallet("bank","Счёт","RUB",50000,terms.start))
+            dao.saveContract(terms)
+            dao.settle("card",1,terms.end,terms.due,4000,0,"Часть")
+            val original=terms.cardProgress(dao.ledger())
+            val late=CardPayment(terms,original,terms.graceDate,6000,300)
+            check(late.paidAfter==10000L && late.debit==6300L && late.accepts(""))
+            check(late.changes.map {it.before to it.after}==listOf(6000L to 6000L,11000L to 5000L))
+            check(late.copy(day=terms.due).changes.first().after==0L)
+            val partial=late.copy(amount=1000)
+            check(!partial.accepts(" ") && partial.accepts("Часть") && !partial.accepts("я".repeat(257)))
+            val prior=original.rows.single()
+            dao.commit(prior.edit().copy(day="2024-02-06",note="Уточнили дату"))
+            val before=dao.ledger()
+            val adjusted=terms.cardProgress(before)
+            check(adjusted.next==original.next && adjusted.paid()==original.paid())
+            suspend fun post(progress:CardProgress)=dao.settle("card",1,progress.next,late.day,late.amount,late.fee,"",progress)
+            check(runCatching {post(original)}.isFailure && dao.ledger()==before)
+            val fresh=late.copy(progress=adjusted)
+            check(fresh.changes.first().after==10000L)
+            post(adjusted)
+            val after=dao.ledger()
+            check(after.balances==mapOf("card" to -40000L,"bank" to 39700L))
+            val row=after.cardCalendar(terms.graceDate).single()
+            check(row.mandatory.gap==fresh.changes.first().after && row.grace.gap==fresh.changes.last().after)
+            check(runCatching {post(adjusted)}.isFailure && dao.ledger()==after)
+        }
+    }
+
+    @Test fun directCardPreviewPreservesMissingTermsAndOverpaymentAtDeadline() {
+        val terms=Contract("card",1,CREDIT,"bank","2024-01-01","2024-01-31",graceAmount=8000)
+        val payment=CardPayment(terms,CardProgress(terms.end,emptyList()),"2024-02-03",9000,0)
+        check(payment.accepts("") && payment.changes.all {it.before==null && it.after==null})
+        val dated=payment.copy(terms=terms.copy(graceDate=payment.day,minimumDue=0,due=payment.day))
+        check(dated.changes.all {it.after==0L} && dated.needsReason)
+        check(runCatching {payment.copy(amount=Long.MAX_VALUE,fee=1)}.isFailure)
+        check(runCatching {payment.copy(amount=0)}.isFailure)
+        check(runCatching {payment.copy(day="2023-12-31")}.isFailure)
+    }
+
     @Test fun deadlinePreviewUsesInclusiveDatesAndKeepsOtherPayments()=runBlocking {
         open("credit-deadlines").use {db->
             val dao=db.journal()

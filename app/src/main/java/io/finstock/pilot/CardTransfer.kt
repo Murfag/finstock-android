@@ -8,18 +8,13 @@ data class CardTransfer(
 ) {
     val amount get()=requireNotNull(entry.received)
     val paidAfter get()=if(linked==null) Math.addExact(progress.paid(),amount) else progress.paid()-amount
-    val expected get()=terms.minimumDue?.let {(it-progress.paid()).coerceAtLeast(0L)} ?: amount
+    val expected get()=progress.expectedCredit(terms,amount)
     val needsReason get()=linked==null && amount!=expected
 
     // Re-evaluate both dates from the actual postings. A payment after the
     // first deadline can still reduce the shortfall at the second one.
     internal fun deadlineChanges():List<DeadlineChange> {
-        val after=progress.copy(rows=if(linked==null) progress.rows+entry
-            else progress.rows.filterNot {it.revision.document==entry.revision.document})
-        fun change(label:String,amount:Long?,day:String)=DeadlineChange(
-            label,day,amount,progress.left(amount,day),after.left(amount,day))
-        return listOf(change("Обязательный платёж",terms.minimumDue,terms.due),
-            change("Для льготы",terms.graceAmount,terms.graceDate))
+        return progress.changes(terms,entry.revision.day,amount,linked!=null)
     }
 
     internal fun settlement(reason:String):Settlement {
@@ -35,6 +30,40 @@ data class CardTransfer(
 
 internal data class DeadlineChange(val label:String,val day:String,val required:Long?,
                                    val before:Long?,val after:Long?)
+
+internal fun CardProgress.expectedCredit(terms:Contract,amount:Long)=
+    terms.minimumDue?.let {(it-paid()).coerceAtLeast(0L)} ?: amount
+
+// Only the credited amount affects a statement. Fees stay in the source account.
+internal fun CardProgress.changes(terms:Contract,day:String,amount:Long,remove:Boolean=false):List<DeadlineChange> {
+    require(terms.type==CREDIT && amount>0)
+    fun change(label:String,required:Long?,deadline:String):DeadlineChange {
+        if(required==null || deadline.isBlank()) return DeadlineChange(label,deadline,required,null,null)
+        val credited=paid(deadline)
+        val changed=when {
+            day>deadline -> credited
+            remove -> Math.subtractExact(credited,amount)
+            else -> Math.addExact(credited,amount)
+        }
+        check(changed>=0)
+        return DeadlineChange(label,deadline,required,
+            (required-credited).coerceAtLeast(0L),(required-changed).coerceAtLeast(0L))
+    }
+    return listOf(change("Обязательный платёж",terms.minimumDue,terms.due),
+        change("Для льготы",terms.graceAmount,terms.graceDate))
+}
+
+internal data class CardPayment(val terms:Contract,val progress:CardProgress,val day:String,val amount:Long,val fee:Long) {
+    init {
+        require(terms.type==CREDIT && amount>0 && fee>=0)
+        terms.checkPostingDay(day)
+    }
+    val debit=Math.addExact(amount,fee)
+    val paidAfter=Math.addExact(progress.paid(),amount)
+    val changes=progress.changes(terms,day,amount)
+    val needsReason=progress.expectedCredit(terms,amount)!=amount
+    fun accepts(note:String)=note.length<=256 && (!needsReason || note.isNotBlank())
+}
 
 internal fun Ledger.cardTransfers(c:Contract,originals:List<Posted>):List<CardTransfer> {
     require(c.type==CREDIT && cardStatements(c.wallet).any {it==c})

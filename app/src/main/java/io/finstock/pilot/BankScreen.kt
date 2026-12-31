@@ -83,7 +83,7 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
     },enabled=!duplicate) { Text("Сохранить условия") }
 }
 
-private data class PayForm(val period:String,val amount:Long,val fee:Long=0,val statement:Contract?=null)
+private data class PayForm(val period:String,val amount:Long,val fee:Long=0,val statement:Contract?=null,val progress:CardProgress?=null)
 @Composable
 fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
     val wallets=book.wallets.filterNot { it.archived || it.isLoanSettlement }
@@ -147,25 +147,57 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                 Text("Условия выписки изменились. Вернитесь и проверьте платёж заново.")
                 return@Sheet
             }
+            val progress=payment.progress
+            if(progress!=null && progress!=remember(contract,book) {contract.cardProgress(book)}) {
+                Text("Зачисления изменились. Вернитесь в выписку и проверьте суммы заново.",color=MaterialTheme.colorScheme.error)
+                return@Sheet
+            }
             var day by remember { mutableStateOf(dateLabel(LocalDate.now().toString())) }
             var amount by remember { mutableStateOf(if(payment.amount==0L) "" else display(payment.amount)) }
             var fee by remember { mutableStateOf(display(payment.fee)) }
             var note by remember { mutableStateOf("") }
             Text(account.name+" · "+dateLabel(payment.period.substringBefore("/")))
-            Text("По плану "+display(payment.amount)+" "+account.currency)
+            if(contract.type==CREDIT && contract.minimumDue==null) Text("Обязательная сумма не указана")
+            else Text("По плану "+display(payment.amount)+" "+account.currency)
             if(contract.type==CREDIT) {
                 Text("Списание со счёта · "+book.wallets.first {it.id==contract.other}.name)
                 Text("Запишите только новый платёж по этой выписке. Проверьте сумму зачисления без комиссии по данным банка.")
             }
             Field(day,"Дата по выписке") {day=it}
             val posting=runCatching {parseDate(day)}.getOrNull()
-            if(posting!=null) for(hint in contract.timing(payment.period,posting))
+            if(posting!=null && (progress==null || posting<contract.start)) for(hint in contract.timing(payment.period,posting))
                 Text(hint,color=if(posting<contract.start) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             Field(amount,if(contract.type==LOAN) "Основной долг" else "Фактическая сумма") {amount=it}
             if(contract.type==LOAN || contract.type==CREDIT) Field(fee,"Проценты и комиссия") {fee=it}
             Field(note,"Пояснение при расхождении") {note=it}
-            Button({run {dao.settle(wallet,contract.version,payment.period,parseDate(day),minor(amount),fee.optionalMoney() ?: 0L,note)}},
-                enabled=!busy && posting!=null && posting>=contract.start) {Text("Подтвердить по выписке")}
+            if(progress!=null) {
+                val source=book.wallets.first {it.id==contract.other}
+                val earliest=maxOf(contract.start,source.since,account.since)
+                val preview=remember(progress,contract,posting,amount,fee,source,account.since) {
+                    if(posting==null || posting<earliest || source.archived) null else runCatching {
+                        CardPayment(contract,progress,posting,minor(amount),fee.optionalMoney() ?: 0L)
+                    }.getOrNull()
+                }
+                if(preview!=null) {
+                    Text("Спишется с учётом комиссии · "+display(preview.debit)+" "+account.currency)
+                    Text("Зачислено по выписке · "+display(progress.paid())+" → "+display(preview.paidAfter)+" "+account.currency)
+                    CardDeadlines(preview.changes,preview.day,account.currency)
+                    if(preview.needsReason && note.isBlank()) Text("При отличии от плана укажите пояснение.")
+                    if(note.length>256) Text("Сократите пояснение до 256 знаков.")
+                } else if(posting==null) Text("Проверьте дату зачисления.")
+                else if(source.archived) Text("Счёт списания в архиве. Выберите действующий счёт в условиях выписки.")
+                else if(posting>=contract.start && posting<earliest) Text("Счета доступны с "+dateLabel(earliest))
+                else if(posting>=earliest) Text("Укажите сумму зачисления и проверьте комиссию.")
+                Button({
+                    val selected=requireNotNull(preview)
+                    val reason=note
+                    run {dao.settle(contract.wallet,contract.version,progress.next,selected.day,
+                        selected.amount,selected.fee,reason,progress)}
+                },enabled=!busy && preview?.accepts(note)==true) {Text("Подтвердить по выписке")}
+            } else {
+                Button({run {dao.settle(wallet,contract.version,payment.period,parseDate(day),minor(amount),fee.optionalMoney() ?: 0L,note)}},
+                    enabled=!busy && posting!=null && posting>=contract.start) {Text("Подтвердить по выписке")}
+            }
         } else if(edit && other.isNotEmpty()) {
             ContractEditor(account,other,contract,statements) {row-> run {
                 dao.saveContract(row.copy(version=(history.maxOfOrNull {it.version} ?: 0)+1))
@@ -297,7 +329,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                             Text("Переводы из журнала")
                         }
                         val pending=c.minimumDue?.let {(it-progress.paid()).coerceAtLeast(0L)} ?: 0L
-                        Button({pay=PayForm(progress.next,pending,statement=c)},enabled=connected!=null && !busy) {
+                        Button({pay=PayForm(progress.next,pending,statement=c,progress=progress)},enabled=connected!=null && !busy) {
                             Text(if(progress.rows.isEmpty()) "Внести платёж" else "Ещё один платёж по выписке")
                         }
                     }

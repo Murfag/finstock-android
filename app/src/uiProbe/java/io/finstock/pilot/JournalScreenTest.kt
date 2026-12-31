@@ -1274,6 +1274,54 @@ class JournalScreenTest {
         find("Зачислено по выписке · 325,00 RUB")
     }
 
+    @Test fun newCardPaymentRecalculatesOnDateChangeAndRequiresPartialReason() {
+        val db=(ui.activity.application as PilotApplication).db
+        val terms=Contract("card",1,CREDIT,"source","2024-01-01","2024-01-31",
+            minimumDue=10000,due="2024-02-05",graceAmount=15000,graceDate="2024-02-10")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.journal().addWallet(Wallet("source","Тестовый счёт","RUB",50000,"2024-02-01"))
+            db.journal().saveContract(terms)
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        fun field(index:Int,text:String) {
+            ui.onAllNodes(hasSetTextAction())[index].performTextReplacement(text)
+            ui.mainClock.advanceTimeBy(100)
+        }
+        click("Настройки")
+        tap("Банковские продукты")
+        tap("Внести платёж")
+        find("По плану 100,00 RUB")
+        val submit="Подтвердить по выписке"
+        field(0,"31.01.2024")
+        find("Счета доступны с 01.02.2024")
+        ui.onNodeWithText(submit).assertIsNotEnabled()
+        field(0,"05.02.2024")
+        field(1,"40")
+        field(2,"3")
+        find("Спишется с учётом комиссии · 43,00 RUB")
+        find("100,00 → 60,00 RUB")
+        find("150,00 → 110,00 RUB")
+        field(0,"06.02.2024")
+        find("100,00 → 100,00 RUB")
+        find("Перевод позже срока")
+        ui.onNodeWithText(submit).assertIsNotEnabled()
+        field(3,"Частичное погашение")
+        ui.onNodeWithText(submit).assertIsEnabled()
+        tap(submit)
+        find("Зачислено по выписке · 40,00 RUB")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val ledger=db.journal().ledger()
+            check(ledger.balances.getValue("source")==45700L)
+            check(terms.cardProgress(ledger).rows.single().fee==300L)
+        }
+    }
+
     @Test fun switchingCardStatementsKeepsPaymentWithTheChosenMonth() {
         val db=(ui.activity.application as PilotApplication).db
         val first=Contract("card",1,CREDIT,"source","2024-01-01","2024-01-31",minimumDue=32500,
