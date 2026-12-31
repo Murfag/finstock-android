@@ -9,7 +9,7 @@ import kotlinx.coroutines.CancellationException
 internal data class AdjustmentReview(
     val previous:TaxBill,val next:TaxBill,val scope:TaxScope?,
     val selected:Map<String,TaxBasis>,val paid:Long,val overlaps:Set<String>,
-    val originalRevisions:Map<String,Int?>
+    val originalRevisions:Map<String,Int?>,val shared:List<SharedEvidence>
 )
 
 internal class AdjustmentChanged:IllegalStateException()
@@ -30,7 +30,8 @@ internal fun Taxes.retainedAdjustment(next:TaxBill,items:List<TaxBasis>,selected
         old.regime==next.regime && old.business==next.business && old.source==next.source &&
         old.rule==next.rule && old.amount==next.amount) return null
     return AdjustmentReview(old,next.copy(confirmed=false),selectedScope,selected,paid(old.id),
-        preview(next,items).overlaps,prior.keys.associateWith {cash[it]?.revision?.version})
+        preview(next,items).overlaps,prior.keys.associateWith {cash[it]?.revision?.version},
+        sharedEvidence(next,items))
 }
 
 private data class OriginalSelection(val value:RecordedSelection?)
@@ -67,6 +68,73 @@ internal fun EvidencePreview(dao:TaxDao,state:Taxes,old:TaxBill,current:BasisSum
             Text("Исключено · "+recorded.excluded.calendarMoney()+" → "+rubles(current.excluded))
             val difference=current.income.toBigInteger()-current.expenses.toBigInteger()
             Text("Изменение разницы доходов и расходов · "+(difference-recorded.difference).calendarMoney())
+        }
+    }
+}
+
+// A shared movement may be deliberate. Report arithmetic only and keep the
+// automatic rule gate closed even when the portions add up exactly.
+internal data class OtherPortion(val bill:TaxBill,val line:TaxBasis)
+
+internal data class SharedEvidence(
+    val own:TaxBasis,val others:List<OtherPortion>,val currentRevision:Int?,val full:java.math.BigInteger?
+) {
+    val sum=others.fold(own.amount.toBigInteger()) {total,part->total+part.line.amount.toBigInteger()}
+    val difference=full?.let {sum-it}
+}
+
+internal fun Taxes.sharedEvidence(h:TaxBill,items:Collection<TaxBasis>):List<SharedEvidence> {
+    val selected=items.filter {it.included && it.amount>0}.associateBy {it.document}
+    if(selected.isEmpty()) return emptyList()
+    val others=latest.asSequence().filter {it.id!=h.id && it.business==h.business}
+        .flatMap {bill->sources(bill).asSequence().filter {it.included && it.document in selected}
+            .map {OtherPortion(bill,it)}}
+        .groupBy {it.line.document}
+    return others.map {(id,parts)->
+        val own=selected.getValue(id)
+        val row=cash[id]
+        val rev=row?.revision?.version
+        val full=if(row!=null && own.revision==rev && row.revision.kind in 0..1 &&
+            row.revision.day in h.start..h.end && parts.all {it.line.revision==rev} &&
+            book.wallets.any {it.id==row.wallet && it.currency=="RUB"}) row.amount.toBigInteger().abs() else null
+        SharedEvidence(own,parts.sortedBy {it.bill.id},rev,full)
+    }.sortedBy {it.own.document}
+}
+
+@Composable
+internal fun SharedEvidencePanel(state:Taxes,h:TaxBill,items:Collection<TaxBasis>) {
+    val rows=remember(state,h,items) {state.sharedEvidence(h,items)}
+    if(rows.isEmpty()) return
+    var open by remember(h.id) {mutableStateOf(false)}
+    TextButton({open=!open}) {
+        Text(if(open) "Скрыть распределение" else "Сверить доли по обязательствам · "+rows.size)
+    }
+    if(!open) return
+    Text("Сравниваем выбранные части одной операции. Основания для каждого начисления проверьте отдельно.")
+    ReportPage(rows) {row->
+        HorizontalDivider()
+        val tx=state.cash[row.own.document]
+        val title=if(tx==null) "Операция недоступна" else
+            listOf(dateLabel(tx.revision.day),tx.revision.label,tx.revision.title).filter {it.isNotBlank()}.joinToString(" · ")
+        Text(title+" · "+row.own.document.take(6))
+        Text("Здесь · "+rubles(row.own.amount)+" · версия операции "+row.own.revision)
+        for(part in row.others) {
+            Text(part.bill.name+" · версия начисления "+part.bill.version+" · "+rubles(part.line.amount))
+            Text(dateLabel(part.bill.start)+" — "+dateLabel(part.bill.end)+" · версия операции "+part.line.revision)
+            Text("Основание · "+part.line.reason)
+        }
+        val delta=row.difference
+        when {
+            delta==null || row.full==null -> Text("Операция изменилась, отменена или вне периода. Сверьте версии до сравнения долей.",
+                color=MaterialTheme.colorScheme.error)
+            else -> {
+                Text("Выбрано "+row.sum.calendarMoney()+" из "+row.full.calendarMoney())
+                when {
+                    delta.signum()>0 -> Text("Сверх суммы операции · "+delta.calendarMoney(),color=MaterialTheme.colorScheme.error)
+                    delta.signum()<0 -> Text("Разница до полной суммы · "+delta.abs().calendarMoney())
+                    else -> Text("Выбранные части совпадают с суммой операции.")
+                }
+            }
         }
     }
 }

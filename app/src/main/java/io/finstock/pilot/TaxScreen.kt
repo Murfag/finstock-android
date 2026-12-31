@@ -92,6 +92,7 @@ private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
         if(current.unresolved.isNotEmpty()) Text("Нужно проверить строки · "+current.unresolved.size+". Их суммы временно исключены из сводки.")
         if(current.overlaps.isNotEmpty()) Text("В других обязательствах отмечено тех же операций · "+current.overlaps.size+". Сверьте распределение.")
     } else Text(if(validPeriod) "Суммы слишком велики для сводки" else "Уточните даты периода")
+    if(validPeriod) SharedEvidencePanel(state,draft,chosen.values.toList())
     if(show && validPeriod) {
         var query by remember {mutableStateOf("")}
         var markedOnly by remember {mutableStateOf(false)}
@@ -292,6 +293,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                     Text("Исключено по основаниям "+display(totals.excluded))
                     if(totals.unresolved.isNotEmpty()) Text("Итоги неполные. Изменены или отменены операции · "+totals.unresolved.size)
                     if(totals.overlaps.isNotEmpty()) Text("Включены и в другие обязательства · "+totals.overlaps.size+". Сверьте распределение.")
+                    SharedEvidencePanel(s,h,s.sources(h))
                     if(h.rule==MANUAL_RULE) Text("Сводка показывает введённые суммы. Начисление задаётся вручную по документу.")
                     else approvedRules.byId(h.rule)?.let {rule->
                         Text("Сохранённый расчёт "+h.rule+" · "+rubles(h.amount))

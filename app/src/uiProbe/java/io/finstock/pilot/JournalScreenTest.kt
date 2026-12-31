@@ -2407,4 +2407,36 @@ class JournalScreenTest {
             check(s.sources(s.latest.single()).single().amount==110000L)
         }
     }
+
+    @Test fun sharedTaxOperationShowsExcessAndRecomputesTheDraft() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-01"
+        val a=TaxBill("first",1,true,regimes[0],"Основная часть",day,day,"2024-03-31","Пример",1000L,source="Ведомость")
+        val cash=Draft(kind=1,wallet="card",day=day,business=true,amount="900",label="Поступление")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.journal().commit(cash))
+            val tax=TaxBook(db)
+            val line=TaxBasis(a.id,1,cash.document,1,60000L,true,"Первая доля")
+            tax.record(a,listOf(line))
+            tax.record(a.copy(id="second",name="Другое начисление"),listOf(line.copy(bill="second",amount=40000L,reason="Вторая доля")))
+        }
+        click("Настройки")
+        tapBatch("Налоги")
+        tapBatch("31.03.2024 · ИП · Основная часть · Осталось 10,00 ₽")
+        tapBatch("Сверить доли по обязательствам · 1")
+        revealBatch("Другое начисление · версия начисления 1 · 400,00 ₽")
+        revealBatch("Основание · Вторая доля")
+        revealBatch("Выбрано 1000,00 ₽ из 900,00 ₽")
+        revealBatch("Сверх суммы операции · 100,00 ₽")
+        tapBatch("Уточнить начисление")
+        tapBatch("Сверить доли по обязательствам · 1")
+        revealBatch("Показать исходные операции · выбрано 1")
+        toggleBatch(0)
+        ui.onNode(hasText("Учитываемая сумма, ₽") and hasSetTextAction()).performTextReplacement("500")
+        revealBatch("Выбранные части совпадают с суммой операции.")
+        ui.onNodeWithText("Сверх суммы операции · 100,00 ₽").assertDoesNotExist()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.taxes().sources(a).single().amount==60000L)
+        }
+    }
 }

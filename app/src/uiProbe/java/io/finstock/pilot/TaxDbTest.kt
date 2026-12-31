@@ -411,4 +411,71 @@ class TaxDbTest {
             check(db.taxes().history.map {it.total}==listOf(7000L,5500L,0L))
         }
     }
+
+    @Test fun revisedSiblingShareInvalidatesAcceptedOverrideAndKeepsPayment()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val day="2025-02-11"
+            val cash=Draft(kind=1,wallet="card",day=day,amount="900",business=true,label="Выручка")
+            check(j.commit(cash))
+            val tax=TaxBook(db)
+            val a=TaxBill("a",1,true,regimes[0],"Первая часть",day,day,day,"Торговля",8000L,
+                adjustment=7500L,reason="Сверка",source="Ведомость")
+            val b=a.copy(id="b",name="Вторая часть",adjustment=null)
+            val line=TaxBasis(a.id,1,cash.document,1,60000L,true,"Распределение")
+            val other=line.copy(bill=b.id,amount=30000L)
+            tax.record(a,listOf(line))
+            tax.record(b,listOf(other))
+            tax.pay(SettlementInput("",day,7000L,"card"),mapOf(a.id to 7000L))
+            val next=a.copy(version=2,amount=8100L,reason="Повторная сверка")
+            val items=listOf(line.copy(version=2))
+            val preview=checkNotNull(db.taxes().retainedAdjustment(next,items,null))
+            check(preview.shared.single().difference?.signum()==0)
+            val revised=b.copy(version=2,reason="Новая доля")
+            tax.record(revised,listOf(other.copy(version=2,amount=40000L)))
+            val before=db.taxes()
+            check(runCatching {tax.recordReviewed(next,items,null,preview)}.exceptionOrNull() is AdjustmentChanged)
+            check(db.taxes()==before)
+            val fresh=checkNotNull(before.retainedAdjustment(next,items,null))
+            check(preview.overlaps==fresh.overlaps && preview.shared!=fresh.shared)
+            val row=fresh.shared.single()
+            check(row.others.single().bill==revised && row.difference==10000L.toBigInteger())
+            check(fresh.paid==7000L)
+            tax.recordReviewed(next,items,null,fresh)
+            val saved=db.taxes()
+            check(saved.due(next)==500L && saved.payments==before.payments && saved.sources(a)==listOf(line))
+            check(saved.sharedEvidence(next,items)==fresh.shared)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun sharedPortionsRespectOwnerLatestExclusionsAndRevisedEvidence()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val day="2025-01-07"
+            val cash=Draft(kind=0,wallet="card",day=day,amount="900",business=true,label="Упаковка")
+            check(j.commit(cash))
+            val tax=TaxBook(db)
+            val a=TaxBill("a",1,true,regimes[0],"Первая часть",day,day,day,"Торговля",8000L,source="Пример")
+            val b=a.copy(id="b",name="Другая часть")
+            val line=TaxBasis(a.id,1,cash.document,1,50000L,true,"Расход")
+            val other=line.copy(bill=b.id,amount=30000L)
+            tax.record(a,listOf(line))
+            tax.record(b,listOf(other))
+            tax.record(a.copy(id="c",business=false,regime=regimes[3]),listOf(line.copy(bill="c")))
+            val first=db.taxes()
+            val share=first.sharedEvidence(a,listOf(line)).single()
+            check(share.others.single().bill==b && share.difference==(-10000L).toBigInteger())
+            check(first.sharedEvidence(a,listOf(line.copy(included=false))).isEmpty())
+            check(j.commit(j.history(cash.document).first().edit().copy(amount="700")))
+            val revised=line.copy(revision=2)
+            val state=db.taxes()
+            check(state.sharedEvidence(a,listOf(line)).single().difference==null)
+            check(state.sharedEvidence(a,listOf(revised)).single().difference==null)
+            tax.record(b.copy(version=2,reason="Исключение"),listOf(other.copy(version=2,revision=2,included=false)))
+            check(db.taxes().sharedEvidence(a,listOf(revised)).isEmpty())
+        }
+    }
 }
