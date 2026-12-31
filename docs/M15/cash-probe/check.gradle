@@ -1,0 +1,14 @@
+// Opt-in instrumentation on a separate test package. No change to the pilot APK.
+gradle.beforeProject { p ->
+    if (p.path == ':app') {
+        p.pluginManager.withPlugin('com.android.application') {
+            p.androidComponents.finalizeDsl { dsl ->
+                if (!p.hasProperty('parallelTestInstall')) {
+                    throw new GradleException('Use -PparallelTestInstall on a disposable API 36 emulator')
+                }
+                dsl.defaultConfig.testInstrumentationRunner = 'io.finstock.pilot.CashPdfCheck'
+                dsl.sourceSets.androidTest.java.srcDir(p.rootProject.file('docs/M15/cash-probe/src'))
+            }
+        }
+    }
+}
