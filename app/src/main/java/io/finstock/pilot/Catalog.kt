@@ -146,7 +146,8 @@ data class Catalog(val units:List<Measure>,val types:List<ItemType>,val fields:L
     fun template(type:ItemType)=Template(type,fields.filter { it.type==type.id && it.version==type.version }.sortedBy { it.position })
     fun typeOf(v:Variant)=types.first { it.id==v.type && it.version==v.version }
     fun search(id:String,query:String,filters:Map<String,String>,sort:String,archived:Boolean=false):List<Variant> {
-        val properties=fields.filter {it.type==id}.groupBy {it.key}.mapValues {(_,versions)->versions.maxBy {it.version}.format}
+        val view=CatalogFields(this,id)
+        val properties=view.current.mapValues {it.value.format}
         val numeric=properties.filterValues {it=="Число" || it=="Расчёт"}.keys
         val term=query.trim()
         val terms=filters.filterValues {it.isNotBlank()}.mapValues {it.value.trim()}
@@ -161,7 +162,7 @@ data class Catalog(val units:List<Measure>,val types:List<ItemType>,val fields:L
             val row=values[v.id].orEmpty()
             (term.isEmpty() || v.name.contains(term,true) || row.values.any {it.contains(term,true)}) &&
                 terms.all { (key,expected)->
-                    val actual=row[key].orEmpty()
+                    val actual=view.value(v,key).orEmpty()
                     when(properties[key]) {
                         "Число","Расчёт" -> decimal(actual)?.compareTo(decimals.getValue(key))==0
                         "Выбор","Признак" -> actual.equals(expected,true)
@@ -170,12 +171,12 @@ data class Catalog(val units:List<Measure>,val types:List<ItemType>,val fields:L
                 }
         }
         // Sorting used to parse the same value on both sides of every comparison.
-        if(sort in numeric) return rows.map {it to decimal(values[it.id]?.get(sort).orEmpty())}
+        if(sort in numeric) return rows.map {it to decimal(view.value(it,sort).orEmpty())}
             .sortedBy {it.second}.map {it.first}
         if(properties[sort]=="Дата") return rows.map {v->
-            v to values[v.id]?.get(sort)?.takeIf {it.isNotBlank()}?.let {raw->runCatching {parseDate(raw)}.getOrNull()}
+            v to view.value(v,sort)?.let {raw->runCatching {parseDate(raw)}.getOrNull()}
         }.sortedBy {it.second}.map {it.first}
-        return rows.map {it to (if(sort.isEmpty()) it.name else values[it.id]?.get(sort))?.lowercase()}
+        return rows.map {it to (if(sort.isEmpty()) it.name else view.value(it,sort))?.lowercase()}
             .sortedBy {it.second}.map {it.first}
     }
 }

@@ -68,6 +68,68 @@ class CatalogTest {
         check(book.typeOf(items.first())==t)
     }
 
+    @Test fun revisedUnitsMatchPhysicalSizeAndLeaveOriginalCardUntouched() {
+        val cord=ItemType("cord",1,"Шнур","м")
+        val cm=Property("cord",1,"width",0,"Ширина","Число","см")
+        val old=Variant("old","cord",1,"Вчера","","м")
+        val rows=listOf(old,old.copy(id="new",version=2),old.copy(id="small",version=2))
+        val book=Catalog(measures,listOf(cord,cord.copy(version=2)),listOf(cm,cm.copy(version=2,unit="мм")),
+            rows,listOf(Attribute("old","width","23,5"),Attribute("new","width","235"),Attribute("small","width","23.5")))
+        val similar=CatalogFields(book,"cord").similar(old)
+        check(similar.data["width"]=="235" && similar.notices.single()=="Ширина · 23,5 см → 235 мм")
+        check(book.values["old"]?.get("width")=="23,5" && book.typeOf(old)==cord)
+        fun matches(width:String)=book.search("cord","",mapOf("width" to width),"width").map {it.id}
+        check(matches("235,0")==listOf("old","new"))
+        check(matches("23.5")==listOf("small"))
+        check(matches("")==listOf("small","old","new"))
+    }
+
+    @Test fun similarCardNeverRoundsOrUsesDefaultsForIncompatibleFields() {
+        val type=ItemType("x",1,"Основа","шт")
+        val v=Variant("old","x",1,"Образец","","шт")
+        val old=listOf(Property("x",1,"a",0,"Размер","Число","мм"),
+            Property("x",1,"b",1,"Масса","Число","г"),
+            Property("x",1,"c",2,"Оттенок","Выбор",choices="Медь|Синий"),
+            Property("x",1,"d",3,"Код"),
+            Property("x",1,"e",4,"Дата","Дата"),
+            Property("x",1,"f",5,"В наличии","Признак"),
+            Property("x",1,"g",6,"Служебное"))
+        val next=listOf(old[0].copy(unit="м",preset="1"),old[1].copy(unit="л",preset="5"),
+            old[2].copy(choices="Медь|Белый",preset="Белый"),old[3].copy(format="Число",preset="12"),
+            old[4],old[5],old[6].copy(hidden=true)).map {it.copy(version=2)}
+        val values=listOf("0,001","20","Синий","123","29.02.2024","Нет","Архив")
+        val attrs=old.mapIndexed {i,f->Attribute(v.id,f.key,values[i])}
+        val latest=type.copy(version=2)
+        val book=Catalog(measures,listOf(type,latest),old+next,listOf(v),attrs)
+        val copy=CatalogFields(book,type.id).similar(v)
+        check(copy.notices.size==4 && "g" !in copy.data)
+        val resolved=book.template(latest).resolve(copy.data,measures)
+        for(key in listOf("a","b","c","d")) check(resolved[key]=="")
+        check(resolved["e"]=="29.02.2024" && resolved["f"]=="Нет")
+        check(book.search("x","",mapOf("d" to "123"),"").isEmpty())
+        check(book.search("x","123",emptyMap(),"").single()==v)
+    }
+
+    @Test fun similarCardRecalculatesWithNewFormulaAndKeepsValidChoice() {
+        val t=ItemType("x",1,"Крепление","шт")
+        val old=listOf(Property("x",1,"a",0,"Длина","Число","см"),
+            Property("x",1,"b",1,"Запас","Число","см"),
+            Property("x",1,"c",2,"Итог","Расчёт","см",left="a",right="b",operator="+"),
+            Property("x",1,"d",3,"Цвет","Выбор",choices="Белый|Синий"))
+        val next=old.map {it.copy(version=2,unit=if(it.unit=="см") "мм" else "")}.toMutableList()
+        next[2]=next[2].copy(operator="−")
+        next[3]=next[3].copy(choices="Белый|Зелёный")
+        val latest=t.copy(version=2)
+        val v=Variant("old","x",1,"Образец","","шт")
+        val values=listOf("12","1,5","13,5","Белый")
+        val book=Catalog(measures,listOf(t,latest),old+next,listOf(v),
+            old.mapIndexed {i,f->Attribute(v.id,f.key,values[i])})
+        val copy=CatalogFields(book,"x").similar(v)
+        check("c" !in copy.data && copy.data["d"]=="Белый")
+        check(book.template(latest).resolve(copy.data,measures)["c"]=="105")
+        check(book.values[v.id]?.get("c")=="13,5")
+    }
+
     @Test fun priceRatioRoundsOnlyFinalMoneyAndNeverFractionalInventory() {
         val piece=measures.first {it.symbol=="шт"}
         val box=Measure("коробка","Количество","100",0)

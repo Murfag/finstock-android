@@ -84,10 +84,10 @@ abstract class CatalogDao {
         val template=catalog.template(type)
         val resolved=template.resolve(values,catalog.units)
         if(!allowDuplicate && resolved.values.any { it.isNotBlank() }) {
+            val view=CatalogFields(catalog,type.id)
             val same=catalog.search(type.id,"",resolved,"").any { other->
-                val old=catalog.values[other.id].orEmpty()
                 template.fields.filterNot { it.hidden }.all { field->
-                    val a=old[field.key].orEmpty()
+                    val a=view.value(other,field.key).orEmpty()
                     val b=resolved[field.key].orEmpty()
                     if(field.format in listOf("Число","Расчёт") && a.isNotBlank() && b.isNotBlank()) number(a).compareTo(number(b))==0
                     else a.equals(b,true)

@@ -444,6 +444,36 @@ class JournalScreenTest {
         awaitText("Найдено · 1")
         awaitText("Запчасти")
     }
+    @Test fun similarFilmCardConvertsWidthBeforeDuplicateCheck() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.catalogDao()
+            dao.seed()
+            dao.createVariant(Variant("original","film",1,"Лента","295","кг"),
+                mapOf("material" to "ПВД","width" to "23,5","gauge" to "80"))
+            val old=starterTemplates().first {it.type.id=="film"}
+            dao.saveTemplate(Template(old.type.copy(version=2),old.fields.map {
+                it.copy(version=2,unit=if(it.key=="width") "мм" else it.unit)
+            }))
+        }
+        click("Каталог")
+        revealBatch("Найдено · 1")
+        tapBatch("Лента")
+        revealBatch("Ширина · 23,5 см")
+        tapBatch("Создать похожую")
+        revealBatch("Ширина · 23,5 см → 235 мм")
+        tapBatch("Сохранить позицию")
+        revealBatch("Есть позиция с такими свойствами. Сохранить ещё одну?")
+        tapBatch("Создать ещё одну")
+        revealBatch("Найдено · 2")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val book=db.catalogDao().catalog()
+            val copy=book.variants.single {it.version==2}
+            check(book.values[copy.id]?.get("width")=="235")
+            check(book.values["original"]?.get("width")=="23,5")
+        }
+    }
+
     @Test fun customProductWithoutCode() {
         click("Каталог")
         click("+ Тип")
