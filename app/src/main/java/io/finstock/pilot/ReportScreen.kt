@@ -96,8 +96,10 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
     }
     DisposableEffect(Unit) {refresh();onDispose {}}
     val holder=rememberSaveableStateHolder()
+    var branchChoices by remember {mutableStateOf<List<CashBranch>?>(null)}
     fun back() {
-        if(creditEntry!=null) {holder.removeState("payment");creditEntry=null}
+        if(branchChoices!=null) {holder.removeState("choose-branch");branchChoices=null}
+        else if(creditEntry!=null) {holder.removeState("payment");creditEntry=null}
         else if(statement!=null) {holder.removeState("statement");statement=null}
         else if(doc!=null) {holder.removeState("entry");doc=null}
         else if(details!=null) {holder.removeState("list");details=null} else close()
@@ -122,6 +124,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
     val periodTaxRows=remember(model,applied) {ReportLoad<List<TaxPosition>>()}
     val rows=details
     holder.SaveableStateProvider(when {
+        branchChoices!=null->"choose-branch"
         creditEntry!=null->"payment"
         statement!=null->"statement"
         doc!=null->"entry"
@@ -130,6 +133,14 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
     }) {
         Sheet {
             TextButton({back()}) {Text("Назад")}
+            val choices=branchChoices
+            if(choices!=null) {
+                CashCategoryPicker(choices) {
+                    cashFilter=cashFilter.copy(branch=it)
+                    back()
+                }
+                return@Sheet
+            }
             if(error.isNotBlank()) Text(error)
             val a=model
             if(busy) LinearProgressIndicator()
@@ -322,8 +333,12 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                     Choice("Метка операции",filter.tag,listOf(MovementTag(),MovementTag(""))+view.tags,{it.label}) {
                         cashFilter=filter.copy(tag=it)
                     }
-                    if(view.branches.isNotEmpty() || filter.branch!=null)
-                        CashCategoryPicker(filter.branch,view.branches) {cashFilter=filter.copy(branch=it)}
+                    if(view.branches.isNotEmpty() || filter.branch!=null) {
+                        OutlinedButton({branchChoices=view.branches}) {
+                            Text("Ветка категорий · "+(filter.branch?.label ?: "Все категории"))
+                        }
+                        if(filter.branch!=null) Text("Включены подкатегории. Переводы и операции без связи с веткой исключены.")
+                    }
                     if(filter!=CashSelection()) TextButton({cashFilter=CashSelection()}) {Text("Сбросить отбор денег")}
                     if(client.isNotBlank()) Text("Выбор клиента действует на сделки и доходность. В этом разделе действуют только фильтры денег и период.")
                     if(accounts.size!=wallets.size) Text("Займы из FinancePM вынесены в раздел «Долги». В переводах учтена только сторона денежного счёта.")
