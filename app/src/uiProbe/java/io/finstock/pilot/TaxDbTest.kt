@@ -248,7 +248,7 @@ class TaxDbTest {
             t.record(h,listOf(income,expense,fixed,edited))
             t.record(h.copy(id="other",name="Другой расчёт"),listOf(income.copy(bill="other",amount=20000)))
             t.record(h.copy(id="private",business=false,regime=regimes[3]),listOf(income.copy(bill="private")))
-            check(j.commit(j.history(cash.document).first().edit().copy(amount="1500",label="Уточнённый заказ")))
+            check(j.commit(j.history(cash.document).first().edit().copy(amount="1500",categoryId=null,label="Уточнённый заказ")))
             val h2=h.copy(version=2,adjustment=850,reason="Сверка")
             t.record(h2,listOf(income.copy(version=2,revision=2,amount=140000),
                 TaxBasis("a",2,add.document,1,5000,true,"Часть связи"),
