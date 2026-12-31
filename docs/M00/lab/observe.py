@@ -452,6 +452,8 @@ def read_files(stage):
     files=shell('find',folder,'-type','f').splitlines()
     result=[]
     newest = -1
+    reports=[]
+    sources=[]
     for f in sorted(files[:12]):
         if not re.fullmatch(re.escape(folder)+r'/[\w/ .()_-]+',f) or '..' in f:
             continue
@@ -468,6 +470,8 @@ def read_files(stage):
         kind='other'
         if raw.startswith(bytes.fromhex('d0cf11e0a1b11ae1')):
             kind='OLE'
+            if stage=='crosscheck':
+                reports.append(raw)
             if stage=='xls':
                 from workbook import describe
                 describe(raw)
@@ -487,6 +491,8 @@ def read_files(stage):
             data=json.loads(raw)
             kind='JSON'
             if data.get('version')==2:
+                if stage=='crosscheck':
+                    sources.append(data)
                 counts={k:len(data[k]) for k in ('accounts','transactions','transfers') if k in data}
                 print('Snapshot', stage, counts,flush=True)
                 if stage in ('debt','exchange'):
@@ -503,6 +509,27 @@ def read_files(stage):
                     Path(os.environ['RUNNER_TEMP'],'fixture-'+stage+'.data').write_bytes(raw)
         result.append((Path(f).suffix,kind,len(raw)))
     print('Local export files', stage,result,flush=True)
+    if stage=='crosscheck':
+        from workbook import reconcile
+        if len(reports)!=1 or not sources:
+            raise RuntimeError('Expected one XLS and a JSON export from this test')
+        # The restore case also leaves sample.data (same original snapshot).
+        for source in sources[1:]:
+            if source!=sources[0]:
+                raise RuntimeError('Restoration sources differ')
+        reconcile(reports[0],sources[0],os.environ['SCENARIO'])
+
+
+def check_expense_export(case):
+    # After replay compare the actual report with the original backup.
+    if case!='conflict':
+        save_export(open_export(True),'comparison')
+    nodes=action(open_export(False),'Экспорт в XLS','check-xls-panel')
+    if not find(nodes,'Экспорт в XLS'):
+        raise RuntimeError('No XLS panel')
+    action(nodes,'Экспорт','check-create-xls')
+    time.sleep(2)
+    read_files('crosscheck')
 
 
 def save_export(nodes, stage):
@@ -1104,6 +1131,8 @@ if __name__ == '__main__':
             'income_series':income_series,'transfer_series':transfer_series,
             'combined':forms,'report_matrix':reports,'expense':expense_cycle,'panels':panels}
     suites[os.environ['SCENARIO']](initial)
+    if os.environ['SCENARIO'] in ('search','archive','conflict'):
+        check_expense_export(os.environ['SCENARIO'])
     from evidence import observed
     checks = observed(report)
     print("Recorded views",len(report),checks)
