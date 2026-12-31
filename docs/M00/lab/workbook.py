@@ -67,11 +67,21 @@ def reconcile(raw, profile, case):
                    'Время', 'Подкатегория', 'Тип операции', 'Счет', 'Счёт'}
         print('XLS known headers', [(i+1,h) for i,h in enumerate(sheet.row_values(0))
                                     if h in allowed], flush=True)
+        # Only fixed probes for the Russian locale and this synthetic profile.
+        # Do not dump unrecognised cells, identifiers or the workbook.
+        import re
+        fourth = sheet.cell_value(0,3)
+        if isinstance(fourth,str) and re.fullmatch(r'[а-яА-ЯёЁ /()-]{1,48}', fourth):
+            print('XLS column D header', fourth, flush=True)
         seen = Counter()
         for n in range(1, sheet.nrows):
             if sheet.cell_type(n,2) != 1 or sheet.cell_type(n,5) != 2:
                 raise ValueError('Expected wallet text and signed numeric amount')
             seen[(sheet.cell_value(n,2), Decimal(str(sheet.cell_value(n,5))) * 100)] += 1
+            cols=sheet.row_values(n)
+            known={'₽','руб.','RUB','руб','Рубль','Российский рубль','Pilot','PilotTwo','Spare',''}
+            print('XLS test wallet, D, currency', [cols[i] if cols[i] in known else '?' for i in (2,3,6)],
+                  'date as Excel serial', sheet.cell_type(n,7)==3, flush=True)
             print('XLS test row', n+1, 'types', list(sheet.row_types(n)),
                   'known labels', [(i+1,v) for i,v in enumerate(sheet.row_values(n))
                                    if v in {'Metro','Taxi','Другое','Расход'}], flush=True)

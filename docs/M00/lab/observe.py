@@ -17,7 +17,10 @@ input_counts = dict(tap=0, text=0, keyevent=0, swipe=0)
 def shell(*args):
     if len(args)>1 and args[0]=='input' and args[1] in input_counts:
         input_counts[args[1]] += 1
-    return subprocess.check_output(["adb", "shell", *map(str, args)], timeout=25).decode().strip()
+    # The cold start after clearing the disposable profile can exceed 25s.
+    # Only wait longer for Android's launch acknowledgement, never repeat a write.
+    timeout = 75 if args[:3] == ('am','start','-W') else 25
+    return subprocess.check_output(["adb", "shell", *map(str, args)], timeout=timeout).decode().strip()
 
 
 def snapshot(label):
