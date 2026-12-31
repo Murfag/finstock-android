@@ -144,6 +144,10 @@ class PurchaseDbTest {
             val trip=SettlementInput("Доставка",day,10001L,"card",fuel.document)
             p.receive(h,lines,listOf(trip))
             check(dao.items().all {it.cost==null})
+            val pending=db.analytics().supplierClosing(day).inbound
+            check(pending.pendingWeight.single().value==10001L && pending.due.isEmpty())
+            check(pending.applied.single().document==fuel.document)
+            check(trade.trading().invoice(h).freightBasis().contains("массу"))
             check(db.analytics().report(day,day,methods.first()).common.isEmpty())
             check(runCatching {p.receive(h.copy(id="again"),lines,listOf(trip))}.isFailure)
             val prices=lines.map {it.total}
@@ -154,6 +158,10 @@ class PurchaseDbTest {
             p.revise("b",2,prices,listOf("15","5"),10001L,"c","Уточнили массу упаковки")
             val corrected=trade.trading().invoice(h.copy(version=3))
             check(corrected.lines.map {it.shipping}==listOf(7501L,2500L))
+            val assigned=db.analytics().supplierClosing(day).inbound
+            check(assigned.pendingWeight.isEmpty() && assigned.charges.single().value==10001L)
+            check(assigned.applied.sumKnown()==10001L && assigned.due.isEmpty())
+            check(corrected.freightBasis()=="Масса · 20 кг · доставка 5,00 ₽/кг")
             check(dao.items().sumOf {requireNotNull(it.cost)}==70001L)
             check(j.ledger().live.size==1 && j.ledger().balances.getValue("card")==989999L)
             check(runCatching {p.revise("b",3,prices,listOf("15","6"),10001L,"c","Несовпадение")}.isFailure)
@@ -230,6 +238,44 @@ class PurchaseDbTest {
             val incomplete=splitPurchase(listOf(PurchasePart("a",listOf("2"),10,"10"),PurchasePart("b",listOf("1"),5)),50)
             check(incomplete.all { it.total(0)==null })
         } finally {db.close()}
+    }
+
+    @Test fun deliveryCutoffCountsOnlyAllocatedFreightOnReceivedInvoices()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val jan="2026-01-25"
+            val feb="2026-02-14"
+            val mar="2026-03-10"
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.tradeDao().saveParty(Party("p","Поставщик"))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Лента","20","шт"),emptyMap())
+            db.stockDao().savePlace(Place("s","Ангар"))
+            val doc=db.supplierAdvance("p",SettlementInput(SUPPLIER_CASH,jan,30000L,"card"))
+            val orders=Purchases(db)
+            val bill=Purchase("one",1,"p","p","s",feb,15000L)
+            val row=PurchasePart("v",listOf("5"),10000L,weightKg="2")
+            orders.receive(bill,listOf(row))
+            orders.receive(bill.copy(id="two",day=mar,freight=8000L),listOf(row))
+            db.distributeSupplierPayment(doc,emptyList(),listOf(SupplierShare(doc,"one","Товар",10000L),
+                SupplierShare(doc,"one","Доставка",12000L),SupplierShare(doc,"two","Доставка",8000L)))
+            orders.pay("one",SettlementInput("Доставка",mar,3000L,"card"))
+            val a=db.analytics()
+            val before=a.supplierClosing(jan)
+            check(before.inbound.charges.isEmpty() && before.inbound.applied.isEmpty())
+            check(before.advances.single().value==30000L)
+            val middle=a.supplierClosing(feb)
+            check(middle.inbound.charges.single().value==15000L)
+            check(middle.inbound.applied.single().document==doc && middle.inbound.applied.single().value==12000L)
+            check(middle.inbound.due.single().value==3000L && middle.advances.single().value==8000L)
+            val part=a.invoiceCredits("one","Доставка",feb).single()
+            check(part.shared && part.amount==12000L && part.row.amount == -30000L)
+            val last=a.supplierClosing(mar).inbound
+            check(last.charges.sumKnown()==23000L && last.applied.sumKnown()==23000L && last.due.isEmpty())
+            check(last.applied.count {it.document==doc}==2)
+            check(a.invoiceCredits("one","Доставка",mar).map {it.amount}==listOf(12000L,3000L))
+            check(a.invoiceCredits("one","Товар",mar).single().amount==10000L)
+            check(db.journal().ledger().live.size==2)
+        }
     }
 
     @Test fun supplierCutoffSeparatesLinkedAndSharedPrepaymentsFromLateFreight()=runBlocking {

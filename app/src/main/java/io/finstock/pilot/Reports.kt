@@ -556,7 +556,8 @@ internal fun Analytics.customerClosing(end:String,client:String=""):CustomerClos
     return CustomerClosing(due,advances,deals.isNotEmpty() || receipts.isNotEmpty())
 }
 
-internal data class SupplierClosing(val due:List<Figure>,val advances:List<Figure>,val hasSources:Boolean)
+internal data class SupplierClosing(val due:List<Figure>,val advances:List<Figure>,val hasSources:Boolean,
+                                    val inbound:InboundFreight=InboundFreight())
 
 // A direct payment can precede the invoice. A shared payment can cover both
 // goods and freight on several invoices, each received on a different day.
@@ -570,8 +571,16 @@ internal fun Analytics.supplierClosing(end:String):SupplierClosing {
     }.associateBy {it.document}
     val paid=mutableMapOf<Pair<String,String>,Long>()
     val used=mutableMapOf<String,Long>()
+    val freightPayments=mutableListOf<Figure>()
     fun applyPart(document:String,bill:String,role:String,amount:Long) {
         if(bill !in headers || document !in links) return
+        if(role=="Доставка") {
+            val link=links.getValue(document)
+            val payment=sales.cash.getValue(document)
+            val label=if(link.role==SUPPLIER_CASH) "Из аванса" else payment.revision.label
+            freightPayments.add(Figure(payment.revision.day,
+                names.getValue(link.party)+" · "+label+" · "+bill.take(8),amount,document))
+        }
         val key=bill to role
         paid[key]=Math.addExact(paid[key] ?: 0L,amount)
         used[document]=Math.addExact(used[document] ?: 0L,amount)
@@ -598,7 +607,18 @@ internal fun Analytics.supplierClosing(end:String):SupplierClosing {
         if(left==0L) null else Figure(debit.revision.day,names.getValue(link.party)+
             " · перечислено "+rubles(total)+" · зачтено "+rubles(applied),left,link.document)
     }
-    return SupplierClosing(due,advances,headers.isNotEmpty() || links.isNotEmpty())
+    val freightBills=mutableListOf<Figure>()
+    val pendingWeight=mutableListOf<Figure>()
+    for(h in headers.values) {
+        if(h.freight<=0L) continue
+        val carrier=names.getValue(requireNotNull(h.carrier))
+        val figure=Figure(h.day,carrier+" · до склада · "+h.id.take(8),h.freight,h.id,
+            purchaseRole="Доставка",purchaseThrough=end)
+        freightBills.add(figure)
+        if(trade.invoice(h).lines.any {it.shipping==null}) pendingWeight.add(figure)
+    }
+    return SupplierClosing(due,advances,headers.isNotEmpty() || links.isNotEmpty(),
+        InboundFreight(freightBills,freightPayments,due.filter {it.purchaseRole=="Доставка"},pendingWeight))
 }
 
 internal data class CarrierClosing(
@@ -606,6 +626,10 @@ internal data class CarrierClosing(
     val prepaid:List<Figure>,val compensation:List<Figure>
 ) {
     val hasSources get()=charges.isNotEmpty() || prepaid.isNotEmpty()
+    fun ownCharges():List<Figure> {
+        val refunds=compensation.associate {it.document to requireNotNull(it.value)}
+        return charges.map {it.copy(value=Math.subtractExact(requireNotNull(it.value),refunds[it.document] ?: 0L))}
+    }
     fun totals()=listOf(
         "Стоимость отправок ИП" to charges,
         "Зачтено перевозчикам" to applied,

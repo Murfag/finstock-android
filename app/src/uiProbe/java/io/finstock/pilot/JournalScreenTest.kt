@@ -1600,6 +1600,51 @@ class JournalScreenTest {
         ui.waitForIdle()
     }
 
+    @Test fun paidTripOpensReceiptAndOriginalPostingWithoutCreatingAnotherExpense() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val fuel=Draft(kind=0,wallet="card",amount="3500",day=day,business=true,label="Поездка за плёнкой")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","film",1,"Рукав","295","кг"),
+                mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            db.stockDao().savePlace(Place("s","Ангар"))
+            db.tradeDao().saveParty(Party("p","Поставщик"))
+            db.tradeDao().saveParty(Party("c","Заправка"))
+            db.journal().commit(fuel)
+            Purchases(db).receive(Purchase("trip",1,"p","c","s",day,350000L),
+                listOf(PurchasePart("v",listOf("90","110"),3600000L)),
+                listOf(SettlementInput("Доставка",day,350000L,"card",fuel.document)))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Долги")
+        revealBatch("К оплате за доставку до склада · 0,00 ₽")
+        revealBatch("Зачтено за доставку до склада · 3500,00 ₽")
+        tapBatch("По принятым накладным · 3500,00 ₽")
+        tapBatch(dateLabel(day)+" · Заправка · до склада · trip · 3500,00 ₽")
+        revealBatch("Масса · 200 кг · доставка 17,50 ₽/кг")
+        revealBatch("200 кг · с доставкой 39500,00 ₽")
+        revealBatch("Себестоимость по строке · 197,50 ₽/кг")
+        revealBatch("На "+dateLabel(day)+" · остаток 0,00 ₽")
+        tapBatch("Открыть платёж · Поездка за плёнкой · 3500,00 ₽")
+        revealBatch("Документ "+fuel.document)
+        revealBatch("Карта · -3500,00 RUB")
+        tapBatch("Назад")
+        revealBatch("Закупка trip · версия 1")
+        tapBatch("Назад")
+        revealBatch("Расшифровка · 3500,00 ₽")
+        tapBatch("Назад")
+        revealBatch("Доставка до склада на "+dateLabel(day))
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val ledger=db.journal().ledger()
+            check(ledger.live.single().revision.document==fuel.document && ledger.balances["card"]==650000L)
+            check(db.analytics().report(day,day,methods.first()).common.isEmpty())
+            check(db.stockDao().items().sumOf {requireNotNull(it.cost)}==3950000L)
+        }
+    }
+
     @Test fun carrierBalanceOpensDealWithOnlyThePaymentsMadeByMonthEnd() {
         val db=(ui.activity.application as PilotApplication).db
         val day="2024-01-10"
@@ -1628,6 +1673,7 @@ class JournalScreenTest {
         ui.onAllNodes(hasSetTextAction())[0].performTextReplacement(dateLabel(end))
         ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(end))
         tap("Рассчитать")
+        find("Затраты ИП после согласованного возмещения · 250,00 ₽")
         tap("Осталось перевозчикам · 275,00 ₽")
         tap(dateLabel(day)+" · Курьер · Магазин · visit · 275,00 ₽")
         find("Перевозчику уплачено · 125,00 ₽ · осталось 275,00 ₽")

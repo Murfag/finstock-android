@@ -134,6 +134,13 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
             if(a==null) {if(!busy) Button({refresh()}) {Text("Повторить")};return@Sheet}
             val s=a.sales
             val card=statement
+            val purchasePayment=creditEntry
+            if(card==null && purchasePayment!=null) {
+                Text("Платёж от "+dateLabel(purchasePayment.revision.day))
+                Text("Показана вся операция. Доля этой закупки указана в накладной.")
+                CashDocumentDetails(a.book,purchasePayment)
+                return@Sheet
+            }
             if(card!=null) {
                 val payment=creditEntry
                 Text(card.wallet.name+" · "+dateLabel(card.terms.end),style=MaterialTheme.typography.titleLarge)
@@ -165,7 +172,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     else if(current.materialMove.isNotEmpty()) MaterialMovementDetails(a,current,applied[2],parseDate(applied[1]))
                     else if(current.settlement.isNotBlank()) LoanDetails(a,current)
                     else if(current.lot!=null) LotDetails(a,current,applied[2])
-                    else if(current.purchaseRole.isNotBlank()) PurchaseDetails(a,current)
+                    else if(current.purchaseRole.isNotBlank()) PurchaseDetails(a,current) {creditEntry=it}
                     else when(current.origin) {
                         ReportOrigin.SALE,ReportOrigin.CURRENT_SALE -> SaleDetails(a,current,parseDate(applied[1]),applied[2])
                         ReportOrigin.MONEY -> s.cash[doc]?.let {r->CashDocumentDetails(a.book,r)}
@@ -552,6 +559,16 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                             metric("Долг по закупкам на дату",invoices.due)
                             metric("Предоплаты по закупкам на дату",invoices.advances)
                             Text("Товар и доставка до склада показаны отдельно. Оплата будущих поставок входит в предоплаты. Суммы рассчитаны по действующим накладным.")
+                            val inbound=invoices.inbound
+                            if(inbound.charges.isNotEmpty()) {
+                                Text("Доставка до склада на "+last,style=MaterialTheme.typography.titleMedium)
+                                metric("По принятым накладным",inbound.charges)
+                                metric("Зачтено за доставку до склада",inbound.applied)
+                                metric("К оплате за доставку до склада",inbound.due)
+                                if(inbound.pendingWeight.isNotEmpty())
+                                    metric("В начислениях без распределения по массе",inbound.pendingWeight)
+                                Text("Эти суммы уже входят в закупки. Нажмите на начисления для проверки массы и стоимости. Для общего аванса показана только доля доставки.")
+                            }
                             HorizontalDivider()
                         }
                     }
@@ -563,6 +580,8 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     else if(outgoing.hasSources) {
                         Text("Отправки клиентам на "+last,style=MaterialTheme.typography.titleMedium)
                         for((title,entries) in outgoing.totals()) metric(title,entries)
+                        if(outgoing.compensation.isNotEmpty())
+                            metric("Затраты ИП после согласованного возмещения",outgoing.ownCharges())
                         Text("Отправка учитывается с даты сделки. Возмещение входит в цену для покупателя и не погашает долг перевозчику. Прямая оплата покупателем исключена.")
                         HorizontalDivider()
                     }

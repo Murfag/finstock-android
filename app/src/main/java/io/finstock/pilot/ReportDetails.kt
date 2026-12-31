@@ -77,25 +77,41 @@ fun LotDetails(a:Analytics,row:Figure,method:String) {
 }
 
 @Composable
-fun PurchaseDetails(a:Analytics,row:Figure) {
+fun PurchaseDetails(a:Analytics,row:Figure,openPayment:((Posted)->Unit)?=null) {
     val t=a.sales.trade
     val bill=t.data.latest.first {it.id==row.document}
     val invoice=t.data.invoice(bill)
     Text("Закупка "+bill.id.take(8)+" · версия "+bill.version)
     Text("Начислено · "+rubles(invoice.amount(row.purchaseRole)))
     if(bill.note.isNotBlank()) Text(bill.note)
-    for(line in invoice.lines) Text(t.item(line.variant).name+" · "+rubles(line.total)+" · доставка "+rubles(line.shipping))
-    Text("Оплаты по статье «"+row.purchaseRole+"»")
-    fun included(document:String)=row.purchaseThrough.isEmpty() ||
-        a.sales.cash.getValue(document).revision.day<=row.purchaseThrough
-    if(row.purchaseThrough.isNotEmpty()) Text("На "+dateLabel(row.purchaseThrough)+" · остаток "+rubles(row.value))
-    val payments=t.data.links.filter {it.bill==bill.id && it.role==row.purchaseRole && included(it.document)}
-        .mapNotNull {a.sales.cash[it.document]}
-    for(part in t.data.shares.filter {it.bill==bill.id && it.role==row.purchaseRole && included(it.document)}) {
-        val p=a.sales.cash.getValue(part.document)
-        Text(dateLabel(p.revision.day)+" · зачтено из аванса "+part.document.take(8)+" · "+rubles(part.amount))
+    if(bill.freight>0) {
+        Text(invoice.freightBasis())
+        if(invoice.lines.all {it.shipping!=null && it.kg.isNotBlank()})
+            Text("Округлённая цена за кг приведена для справки. В стоимость включены суммы по строкам.")
     }
-    ReportPage(payments) {p->Text(dateLabel(p.revision.day)+" · "+t.data.links.single {it.document==p.revision.document}.describePayment(p,t.book))}
+    for(line in invoice.lines) {
+        Text(t.item(line.variant).name+" · "+rubles(line.total)+" · доставка "+rubles(line.shipping))
+        if(bill.freight>0) {
+            val weight=if(line.kg.isBlank()) "Масса не указана" else number(line.kg).label()+" кг"
+            Text(weight+" · с доставкой "+rubles(line.shipping?.let {Math.addExact(line.total,it)}))
+            line.landedRate()?.let {Text("Себестоимость по строке · "+it)}
+        }
+    }
+    Text("Оплаты по статье «"+row.purchaseRole+"»")
+    val payments=remember(a,row) {a.invoiceCredits(bill.id,row.purchaseRole,row.purchaseThrough)}
+    val paid=payments.fold(0L) {sum,item->Math.addExact(sum,item.amount)}
+    if(row.purchaseThrough.isNotEmpty()) {
+        val balance=Math.subtractExact(invoice.amount(row.purchaseRole),paid)
+        Text("На "+dateLabel(row.purchaseThrough)+" · остаток "+rubles(balance))
+        Text("Зачтено · "+rubles(paid))
+    }
+    ReportPage(payments) {entry->
+        val p=entry.row
+        val description=if(entry.shared) "зачтено из аванса "+p.revision.document.take(8)+" · "+rubles(entry.amount)
+            else entry.link.describePayment(p,t.book)
+        Text(dateLabel(p.revision.day)+" · "+description)
+        if(openPayment!=null) TextButton({openPayment(p)}) {Text("Открыть платёж · "+p.revision.label+" · "+rubles(entry.amount))}
+    }
 }
 
 @Composable
