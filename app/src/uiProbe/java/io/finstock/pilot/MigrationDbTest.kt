@@ -1155,4 +1155,57 @@ internal val financeLoanSample="""{"version":2,
                 {"id":1,"arrearId":"out","transactionId":"a"},
                 {"id":2,"arrearId":"out","transactionId":"b"},
                 {"id":3,"arrearId":"in","transactionId":"c"},
-                {"id":4,"arrearId":"in","transactionId":"d"}]}"""
+                {"id":4,"arrearId":"in","transactionId":"d"}]}""
+    @Test fun archivedPlansLimitsPatternsAndPhotosAreCountedWithoutCreatingPayments()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        val db=fresh()
+        val target=fresh()
+        val raw=sample.dropLast(1)+""",
+            "plan_operations":[{"id":31,"sum":"125.5","accountId":11,"name":"Связь","available":1},
+                               {"id":32,"sum":"125.5","accountId":11,"name":"Связь","available":0}],
+            "limits":[{"id":60}],"limit_parameters":[{"id":61},{"id":62}],
+            "patterns":[{"id":71,"name":"Доход"}],
+            "transaction_photos":[{"id":81,"transactionId":"a"}],
+            "other_section":[{"id":91}]}"""
+        try {
+            val trial=db.migrate(context,raw,true,opts)
+            fun verify(rows:List<SourceRow>) {
+                val expected=mapOf(PmCheck.PLAN to 2,PmCheck.LIMIT to 3,PmCheck.TEMPLATE to 1,PmCheck.PHOTO to 1)
+                check(archivedSettings(rows)==expected)
+                val groups=financeChecks(rows).associate {it.check to it.items}
+                for((type,n) in expected) check(groups.getValue(type).size==n)
+                check(groups.getValue(PmCheck.PLAN).values.toSet()==setOf("План · ID 31 · Связь","План · ID 32 · Связь"))
+                check(groups.getValue(PmCheck.LIMIT).values.count {it.startsWith("Параметры лимита")}==2)
+                check(groups.getValue(PmCheck.ARCHIVE).size==1)
+                check(filterSources(groups.getValue(PmCheck.PLAN).keys.toList(),"Все","Связь").size==2)
+            }
+            verify(trial.archive)
+            check(db.journal().wallets().isEmpty())
+            db.replace(trial.trial)
+            val snapshot=db.exportAll()
+            target.replace(target.inspect(Exchange.read(Exchange.write(snapshot))))
+            for(source in listOf(db,target)) {
+                verify(source.sourceDao().rows())
+                val again=source.migrate(context,raw,true,opts)
+                check(again.trial.same)
+                verify(again.archive)
+                val book=source.journal().ledger()
+                check(book.live.size==3 && book.balances==mapOf("pm-11" to 144900L,"pm-12" to 10000L))
+                check(book.plans==Plans())
+            }
+        } finally {target.close();db.close()}
+    }
+
+    @Test fun emptyFinanceProfileCannotReplaceAccounts()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        val raw="""{"version":2,"accounts":[],"currencies":[],"categories":[],"transactions":[],"transfers":[]}"""
+        try {
+            val before=db.exportAll()
+            val error=runCatching {db.migrate(context,raw,true,opts)}.exceptionOrNull()
+            check(error is ImportIssue && error.message=="Не найден активный кошелёк")
+            check(db.exportAll().sheets==before.sheets && db.sourceDao().rows().isEmpty())
+            val trial=db.migrate(context,sample,true,opts)
+            check(trial.statements.size==2)
+        } finally {db.close()}
+    }
+}

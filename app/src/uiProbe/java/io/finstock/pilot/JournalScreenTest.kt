@@ -1736,4 +1736,29 @@ class JournalScreenTest {
         tapBatch("Назад")
         revealBatch("Уточнить начисление")
     }
+
+    @Test fun reviewArchiveOnlySettingsOpensPlansAndPhotoWarnings() {
+        val db=(ui.activity.application as PilotApplication).db
+        val a=SourceRow("pm-demo",1,"",REVIEW,"""{"id":"31","name":"Связь"}""","plan_operations · Только архив, без движений")
+        val b=SourceRow("pm-demo",2,"",REVIEW,"""{"id":"32"}""","transaction_photos · Только архив, без движений")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.sourceDao().store(listOf(a,b))
+        }
+        click("Настройки")
+        tapBatch("Excel, PDF и полная копия")
+        tapBatch("Архив и спорные строки")
+        revealBatch("Только в архиве FinancePM · строк 2")
+        revealBatch("Сохраните оригиналы фотографий отдельно.")
+        tapBatch("Что проверить после переноса")
+        tapBatch("Планы без проводки · 1")
+        revealBatch("План · ID 31 · Связь")
+        revealBatch("Строк 1 · страница 1 из 1")
+        tapBatch("Ссылки на фотографии · 1")
+        revealBatch("Запись о фотографии · ID 32")
+        ui.onNodeWithText("План · ID 31 · Связь").assertDoesNotExist()
+        tapBatch("Снять отбор по замечанию")
+        revealBatch("Строк 2 · страница 1 из 1")
+        tapBatch("Закрыть архив")
+        revealBatch("Проверить financePM.data")
+    }
 }

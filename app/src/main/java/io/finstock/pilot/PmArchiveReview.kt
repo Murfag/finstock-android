@@ -18,6 +18,10 @@ internal enum class PmCheck(val title:String,val help:String) {
     LABEL("Изменённые названия","Проверьте подписи кошельков и категорий по исходным ID. Пустые, длинные и повторяющиеся названия могли измениться."),
     TEXT("Текст только в архиве","Сравните исходную подпись и описание с карточкой. Полный текст можно найти в исходной строке. Дополните примечание без повторного ввода суммы."),
     EXTRA("Дополнительные поля","Проверьте назначение полей по исходной записи. Если нужны метки или настройки, перенесите их отдельно. Сумму второй раз не вводите."),
+    PLAN("Планы без проводки","Сверьте кошелёк, дату, сумму и повтор в FinancePM. Перед ручным вводом проверьте, нет ли уже выполненной операции в журнале."),
+    LIMIT("Лимиты и параметры","Сверьте срок, валюту, категорию и сумму каждого лимита. Создайте необходимые лимиты вручную. У одного лимита может быть несколько строк параметров."),
+    TEMPLATE("Шаблоны FinancePM","Сверьте вид операции, счёт и категорию. Сохраните нужные настройки отдельно. Создавать реальную операцию при проверке шаблона не нужно."),
+    PHOTO("Ссылки на фотографии","Проверьте связь с операцией. Сохраните исходные фотографии отдельно. Наличие записи в архиве не подтверждает, что сам файл фотографии перенесён."),
     ARCHIVE("Прочие строки без проводки","Сверьте исходный раздел и пояснение. Планы и настройки при необходимости создайте вручную. До ввода суммы убедитесь, что соответствующего движения ещё нет."),
     UNKNOWN("Неразобранные записи","Сравните исходный файл и сохранённую копию. Эта строка не проверена.")
 }
@@ -34,6 +38,36 @@ private val pmFields=mapOf(
     "arrear_transaction_relations" to setOf("id","transactionId","arrearId")
 )
 
+// Count source rows, not inferred objects. For example, a budget can have
+// multiple limit_parameters and a photo record is not the image itself.
+private val archivedSections=mapOf(
+    "plan_operations" to PmCheck.PLAN,
+    "limits" to PmCheck.LIMIT,
+    "limit_parameters" to PmCheck.LIMIT,
+    "patterns" to PmCheck.TEMPLATE,
+    "transaction_photos" to PmCheck.PHOTO
+)
+
+internal fun archivedSettings(rows:List<SourceRow>):Map<PmCheck,Int> =
+    rows.asSequence().filter {it.source.startsWith("pm-") && it.type==REVIEW}
+        .mapNotNull {archivedSections[it.note.substringBefore(" · ")]}
+        .groupingBy {it}.eachCount()
+
+private fun archiveCaption(section:String,fields:JSONObject):String {
+    val label=when(section) {
+        "plan_operations"->"План"
+        "limits"->"Лимит"
+        "limit_parameters"->"Параметры лимита"
+        "patterns"->"Шаблон"
+        "transaction_photos"->"Запись о фотографии"
+        else->section
+    }
+    val id=fields.optString("id").trim().take(64)
+    val name=fields.optString("name").trim().take(96)
+    return listOfNotNull(label,id.takeIf {it.isNotEmpty()}?.let {"ID "+it},
+        name.takeIf {it.isNotEmpty()}).joinToString(" · ")
+}
+
 internal fun financeChecks(rows:List<SourceRow>):List<PmCheckGroup> {
     val groups=mutableMapOf<PmCheck,MutableMap<SourceRow,String>>()
     for(r in rows) {
@@ -49,7 +83,7 @@ internal fun financeChecks(rows:List<SourceRow>):List<PmCheckGroup> {
         when {
             r.type==LOAN_REVIEW -> flag(PmCheck.LOAN,"Проверьте цепочку займа")
             r.type==REVIEW -> {
-                val group=when {
+                val group=archivedSections[section] ?: when {
                     section=="arrears" || section=="arrear_transaction_relations" || reason.startsWith("Долговое движение") -> PmCheck.LOAN
                     reason.startsWith("Не указано состояние") -> PmCheck.STATUS
                     reason=="Не разрешена категория" -> PmCheck.CATEGORY
@@ -57,7 +91,7 @@ internal fun financeChecks(rows:List<SourceRow>):List<PmCheckGroup> {
                     reason=="Позже даты среза" -> PmCheck.LATER
                     else -> PmCheck.ARCHIVE
                 }
-                flag(group,section+" · "+reason)
+                flag(group,if(section in archivedSections) archiveCaption(section,fields) else section+" · "+reason)
             }
         }
         if(r.note.endsWith(" · Рублёвая стоимость неизвестна") ||
@@ -93,6 +127,13 @@ internal fun financeChecks(rows:List<SourceRow>):List<PmCheckGroup> {
 @Composable
 internal fun FinanceChecks(rows:List<SourceRow>,selected:PmCheckGroup?,choose:(PmCheckGroup?)->Unit) {
     var open by remember(rows) {mutableStateOf(false)}
+    val pending=remember(rows) {archivedSettings(rows)}
+    if(pending.isNotEmpty()) {
+        Text("Только в архиве FinancePM · строк "+pending.values.sum(),style=MaterialTheme.typography.titleMedium)
+        Text(pending.entries.joinToString(" · ") {it.key.title+" "+it.value})
+        Text("Эти записи сохранены как исходные строки. Активные настройки и денежные операции по ним не создаются.")
+        if(PmCheck.PHOTO in pending) Text("Сохраните оригиналы фотографий отдельно.")
+    }
     OutlinedButton({
         if(open) choose(null)
         open=!open

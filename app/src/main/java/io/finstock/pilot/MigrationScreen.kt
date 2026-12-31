@@ -82,6 +82,7 @@ fun ImportOptions(form:MigrationForm,choose:(Boolean)->Unit,archive:()->Unit) {
     Field(form.day,"Дата среза ДД.ММ.ГГГГ") {form.day=it}
     Field(form.zone,"Часовой пояс FinancePM") {form.zone=it}
     Field(form.codes,"Коды валют по ID, например 10=RUB,20=USD") {form.codes=it}
+    Text("Выберите экспорт .data за нужную дату. XLS нужен для сравнения. В той же папке может лежать файл без расширения и без счетов.")
     OutlinedButton({choose(true)}) {Text("Проверить financePM.data")}
     Field(form.year,"Год записей без года, если известен") {form.year=it}
     Field(form.place,"Склад начальных остатков") {form.place=it}
