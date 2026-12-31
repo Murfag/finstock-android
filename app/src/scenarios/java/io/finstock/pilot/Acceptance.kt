@@ -176,13 +176,31 @@ suspend fun acceptance(context:Context,device:Boolean,prepaid:Boolean=false) {
             val file=java.io.File(context.filesDir,"control.fsb")
             val recovery=java.io.File(context.filesDir,"qa-recovery.txt")
             val excel=java.io.File(context.filesDir,"control.xlsx")
+            val checksum=java.io.File(context.filesDir,"control.sha256")
             if(android.os.Build.VERSION.SDK_INT==34) {
+                val payload=emailPayload("qa@example.invalid","2026-03-02",copy)
+                java.io.File(context.cacheDir,"control-mail.json").writeBytes(payload)
+                checksum.writeText(backupDigest(copy))
                 file.writeBytes(copy)
                 recovery.writeText(code)
                 excel.writeBytes(Exchange.write(snapshot))
             } else {
                 check(android.os.Build.VERSION.SDK_INT==36)
-                val incoming=FullBackup.open(file.readBytes(),recovery.readText())
+                // Separate AVD with no weekly history. Verify the bytes that
+                // the offline MIME receiver extracted, before preparing restore.
+                val app=context.applicationContext as PilotApplication
+                val schedule=app.getSharedPreferences("schedule",Context.MODE_PRIVATE)
+                val prior=schedule.all.toMap()
+                val original=app.db.exportAll()
+                val expected=checksum.readText()
+                val key=recovery.readText()
+                val review=MailPlan(app).reviewAttachment(file.readBytes(),key,expected)
+                check(review.digest==expected && "нет контрольных сумм" in review.message)
+                check(schedule.all==prior && app.db.exportAll().sheets==original.sheets)
+                val incoming=openBackupFile(file.readBytes(),key,review.digest).snapshot
+                val second=FullBackup.seal(incoming,key)
+                val refused=runCatching {openBackupFile(second,key,review.digest)}.exceptionOrNull()
+                check(refused is ImportIssue && "Выбран другой файл" in refused.detail)
                 check(incoming==Exchange.read(excel.readBytes()))
                 val testName="restore-"+uid()+".db"
                 try {
@@ -195,7 +213,7 @@ suspend fun acceptance(context:Context,device:Boolean,prepaid:Boolean=false) {
                         check(target.exportAll().sheets==incoming.sheets)
                     }
                 } finally {context.deleteDatabase(testName)}
-                check(file.delete() && recovery.delete() && excel.delete())
+                check(file.delete() && recovery.delete() && excel.delete() && checksum.delete())
             }
         }
         db.close()

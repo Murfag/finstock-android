@@ -1,4 +1,9 @@
 """Hand off only a synthetic journal between two clean, ephemeral CI emulators."""
+import base64
+import hashlib
+import json
+from email import policy
+from email.parser import BytesParser
 import os
 import re
 from datetime import date
@@ -13,6 +18,26 @@ spec = spec_from_file_location("device_ui", Path(__file__).with_name("device-ui.
 ui = module_from_spec(spec)
 spec.loader.exec_module(ui)
 adb, package = ui.adb, ui.PACKAGE
+
+
+def full_attachment(envelope, expected, digest):
+    """Independently parse the actual Android sender's Gmail body. No network or API tokens."""
+    request = json.loads(envelope)
+    if set(request) != {"raw"}:
+        raise RuntimeError("Unexpected message fields")
+    raw = request["raw"].encode("ascii")
+    wire = base64.b64decode(raw + b"=" * (-len(raw) % 4), altchars=b"-_", validate=True)
+    msg = BytesParser(policy=policy.default).parsebytes(wire)
+    received = msg.get_payload(decode=True)
+    if (msg.defects or msg.is_multipart() or msg["To"] != "qa@example.invalid"
+            or msg["Subject"] != "FinStock 2026-03-02"
+            or msg.get_content_disposition() != "attachment"
+            or msg.get_content_type() != "application/octet-stream"
+            or msg.get_filename() != "FinStock-2026-03-02.fsb"
+            or msg["Content-Transfer-Encoding"] != "base64"
+            or received != expected or hashlib.sha256(received).hexdigest().encode("ascii") != digest):
+        raise RuntimeError("Unexpected full backup attachment")
+    return received
 
 
 def document_nodes():
@@ -482,7 +507,7 @@ def main():
     if sdk not in (34, 36):
         raise RuntimeError("Unexpected device")
     area = Path(os.environ["RUNNER_TEMP"]) / "synthetic-handoff"
-    files = ("transfer.fsb", "test-recovery.txt", "control.fsb", "qa-recovery.txt", "control.xlsx")
+    files = ("transfer.fsb", "test-recovery.txt", "control.sha256", "control.fsb", "qa-recovery.txt", "control.xlsx")
     adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
     adb("shell", "svc", "wifi", "disable")
     adb("shell", "svc", "data", "disable")
@@ -592,8 +617,16 @@ def main():
         for name in files:
             blob = adb("exec-out", "run-as", package, "cat", "files/" + name, binary=True)
             signatures = {"transfer.fsb": b"FinStock:pilot:1", "control.fsb": b"FinStock:full:1", "control.xlsx": b"PK"}
-            if not (blob.startswith(signatures[name]) if name in signatures else len(blob) == 43):
+            if name == "control.sha256":
+                if not re.fullmatch(rb"[0-9a-f]{64}", blob):
+                    raise RuntimeError("Missing checksum from API 34")
+            elif not (blob.startswith(signatures[name]) if name in signatures else len(blob) == 43):
                 raise RuntimeError("Missing or invalid transfer file")
+            if name == "control.fsb":
+                envelope = adb("exec-out", "run-as", package, "cat", "cache/control-mail.json", binary=True)
+                blob = full_attachment(envelope, blob, (area / "control.sha256").read_bytes())
+                adb("shell", "run-as", package, "rm", "cache/control-mail.json")
+                print("PASS API 34: Android full FSB attachment decoded offline and SHA-256 matched")
             if name == "transfer.fsb":
                 # Simulate the Gmail API locally. Never include the key in MIME.
                 sent = []
@@ -615,6 +648,7 @@ def main():
     else:
         # Instrumentation closes and reopens Room. Start a new process after
         # test teardown, without clearing the database or authentication state.
+        print("PASS API 36: full FSB review without history, substitution refused, reopened on disk")
         print("PASS API 36: K01-K08 restored from API 34, Excel equality and on-disk verification")
         adb("shell", "am", "force-stop", package)
         print("PASS API 36: restored network triggered Android JobScheduler, fake Gmail accepted once, money and stock unchanged")
