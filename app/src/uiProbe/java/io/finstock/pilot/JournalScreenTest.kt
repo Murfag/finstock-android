@@ -967,6 +967,46 @@ class JournalScreenTest {
         showRow("Порядок · Как в отчёте")
     }
 
+    @Test fun receivedAttachmentUsesSelectedBytesAndLeavesScheduleAndJournalIntact() {
+        val app=ui.activity.application as PilotApplication
+        val prefs=app.getSharedPreferences("schedule",android.content.Context.MODE_PRIVATE)
+        val plan=MailPlan(app)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val original=app.db.exportAll()
+            val code=JournalBackup.recoveryCode()
+            val received=FullBackup.seal(original,code)
+            val digest=java.util.Base64.getEncoder().encodeToString(
+                java.security.MessageDigest.getInstance("SHA-256").digest(received))
+            val noHistory=plan.checkAttachment(received,code)
+            check("нет контрольных сумм" in noHistory && "Таблицы совпадают" in noHistory)
+            check(prefs.edit().putString("digest_2024-02-05",digest)
+                .putString("copy_2024-02-05","queue:example").commit())
+            val queue=prefs.all.toMap()
+            val verified=plan.checkAttachment(received,code)
+            check("неделю с 05.02.2024" in verified && code !in verified)
+            val different=FullBackup.seal(original,code)
+            check("Совпадений с сохранёнными" in plan.checkAttachment(different,code))
+            val bad=received.copyOf(received.size-1)
+            check(runCatching {plan.checkAttachment(bad,code)}.exceptionOrNull() is ImportIssue)
+            check(runCatching {plan.checkAttachment(received,JournalBackup.recoveryCode())}.exceptionOrNull() is ImportIssue)
+            check(runCatching {plan.checkAttachment(received,"")}.exceptionOrNull() is ImportIssue)
+            check(prefs.all==queue && app.db.exportAll().sheets==original.sheets)
+        }
+    }
+
+    @Test fun attachmentReviewUsesSeparateReadOnlyActionAndRequiresKey() {
+        click("Настройки")
+        awaitText("Excel, PDF и полная копия")
+        ui.onNodeWithText("Excel, PDF и полная копия").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        val action="Проверить вложение без замены"
+        awaitText(action)
+        ui.onNodeWithText(action).assertIsNotEnabled()
+        ui.onNode(hasSetTextAction() and hasText("Ключ восстановления")).performTextReplacement("a".repeat(43))
+        ui.onNodeWithText(action).assertIsEnabled()
+        ui.onNodeWithText("Подтвердить замену").assertDoesNotExist()
+        ui.onNodeWithText("Выгрузить полную книгу").assertIsNotEnabled()
+    }
+
     @Test fun localRehearsalWithoutExportConsentOrSavedKey() {
         val db=(ui.activity.application as PilotApplication).db
         fun snapshot()=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {db.exportAll().sheets}

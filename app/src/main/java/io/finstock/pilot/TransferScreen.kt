@@ -89,6 +89,11 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         operation="check-report"
         chosen(uri)
     }
+    val attachmentInput=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
+        operation="attachment-check"
+        if(uri==null) typed=""
+        chosen(uri)
+    }
     suspend fun reportSnapshot():Snapshot {
         val request=reportRequest
         val start=from
@@ -108,6 +113,12 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         file=null
         task {
             when(operation) {
+                "attachment-check"->{
+                    val entered=typed.trim()
+                    typed=""
+                    if(entered.length!=43) throw ImportIssue("Введите исходный ключ копии и выберите файл заново.")
+                    withContext(Dispatchers.IO) {MailPlan(app).checkAttachment(read(uri),entered)}
+                }
                 "check-report"->{
                     val source=reportSnapshot()
                     withContext(Dispatchers.IO) {Exchange.checkReport(read(uri),source)}
@@ -361,6 +372,11 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         }
         OutlinedButton({mailing=true}) {Text("Еженедельные копии и Gmail")}
         OutlinedTextField(typed,{if(it.length<=60) typed=it},label={Text("Ключ восстановления")},visualTransformation=PasswordVisualTransformation())
+        Text("Скачайте вложение из письма и введите исходный ключ. Проверка пройдёт во временной базе. Подключать Gmail не требуется.")
+        OutlinedButton({attachmentInput.launch(arrayOf("*/*"))},enabled=!pending && typed.trim().length==43) {
+            Text("Проверить вложение без замены")
+        }
+        Text("Для переноса данных откройте копию и сверьте изменения перед заменой.")
         OutlinedButton({operation="restore";input.launch(arrayOf("*/*"))},enabled=!pending && typed.trim().length==43) {Text("Проверить копию")}
         HorizontalDivider()
         if(trial==null && form.archive.isEmpty()) {

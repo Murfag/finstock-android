@@ -191,6 +191,40 @@ class MailPlan(val app:PilotApplication) {
         return bytes to if(expected==null) "Старая копия без контрольной суммы. Проверьте её исходным ключом."
             else "Контрольная сумма совпала. Для проверки содержимого нужен исходный ключ."
     }
+    // Use the bytes from the picker, never the local copy or the device key.
+    // A matching digest establishes file identity, not delivery by Gmail.
+    internal suspend fun checkAttachment(bytes:ByteArray,entered:String):String=withContext(Dispatchers.IO) {
+        if(entered.trim().length!=43) throw ImportIssue("Введите исходный ключ копии и выберите файл заново.")
+        if(bytes.size !in 1..MAX_FILE) throw ImportIssue("Проверьте размер вложения.")
+        val snapshot=try {
+            FullBackup.open(bytes,entered.trim())
+        } catch(e:CancellationException) {throw e}
+          catch(_:Exception) {throw ImportIssue("Не удалось открыть вложение. Проверьте исходный ключ и файл FSB.")}
+        ensureActive()
+        restoreInMemory(app,snapshot)
+        ensureActive()
+        val digest=fingerprint(bytes)
+        val recorded=prefs.all.mapNotNull { (name,value)->
+            if(!name.startsWith("digest_") || value !is String || value.isBlank()) return@mapNotNull null
+            val day=runCatching {LocalDate.parse(name.removePrefix("digest_"))}.getOrNull()
+                ?: return@mapNotNull null
+            if(day.dayOfWeek!=DayOfWeek.MONDAY) null else day.toString() to value
+        }
+        val matches=recorded.filter {it.second==digest}
+        val identity=when {
+            recorded.isEmpty() -> "На этом устройстве нет контрольных сумм для сравнения."
+            matches.isEmpty() -> "Совпадений с сохранёнными контрольными суммами нет. Сверьте отправителя и неделю."
+            matches.size==1 -> "Контрольная сумма совпала с копией за неделю с "+dateLabel(matches.single().first)+"."
+            else -> "Контрольная сумма совпала для нескольких недель. Проверьте дату вручную."
+        }
+        val same=app.db.exportAll().sheets==snapshot.sheets
+        listOf("Вложение восстановлено во временной базе.",
+            identity,
+            "Проверено таблиц · "+snapshot.sheets.size+" · строк · "+snapshot.size()+".",
+            if(same) "Таблицы совпадают с журналом." else "Таблицы отличаются от журнала. Сверьте дату копии.",
+            "Журнал и очередь не менялись. Письмо не отправлялось.").joinToString("\n")
+    }
+
     internal suspend fun rehearse(file:File,entered:String):String=withContext(Dispatchers.IO) {
         val week=file.nameWithoutExtension
         require(file==File(dir,"$week.fsb") && LocalDate.parse(week).toString()==week)
