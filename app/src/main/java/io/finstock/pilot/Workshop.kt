@@ -181,29 +181,29 @@ class Workshop(val db:PilotDb) {
         dao.addTargets(target)
     }
 
-    suspend fun finish(batch:Production,c:Completion,inputs:List<Usage>,parts:List<OutputPart>)=
-        post(batch,c,inputs,parts,null)
+    suspend fun finish(batch:Production,c:Completion,inputs:List<Usage>,parts:List<OutputPart>,consumptionDay:String=c.day)=
+        post(batch,c,inputs,parts,null,consumptionDay)
 
     internal suspend fun confirm(review:ProductionReview)=
-        post(review.batch,review.record,review.inputs,review.parts,review)
+        post(review.batch,review.record,review.inputs,review.parts,review,review.consumptionDay)
 
     private suspend fun post(batch:Production,c:Completion,inputs:List<Usage>,parts:List<OutputPart>,
-                             checked:ProductionReview?)=db.withTransaction {
+                             checked:ProductionReview?,consumptionDay:String)=db.withTransaction {
         val previous=dao.finished().filter {it.batch==batch.id}
-        check(previous.all {it.day<=c.day})
+        if(previous.any {it.day>consumptionDay}) throw ProductionIssue("Дата расхода раньше завершения предыдущего этапа.")
         val actual=dao.batches().single {it.id==batch.id}
         require(actual==batch && batch.state==RUNNING)
         val plan=dao.plan(batch.id)
         val stage=plan.filter {it.stage==batch.stage}
         val snapshot=stock.snapshot(db.catalogDao().catalog())
-        val current=reviewProduction(batch,c,inputs,parts,stage,snapshot)
+        val current=reviewProduction(batch,c,inputs,parts,stage,snapshot,consumptionDay)
         if(checked!=null && checked!=current) throw ProductionIssue("Остатки или стоимость изменились. Откройте задание заново и проверьте расход.")
         dao.complete(current.record)
         dao.inputs(inputs)
         val events=mutableListOf<StockMove>()
         for((site,lines) in current.raw.groupBy {it.item.place}) {
             val action="use/"+c.id+"/"+site
-            stock.issue(action,site,c.day,USE,lines.associate {it.item.id to it.quantity},c.id)
+            stock.issue(action,site,consumptionDay,USE,lines.associate {it.item.id to it.quantity},c.id)
             events+=stock.actionRows(action)
         }
         check(events.associate {it.item to it.amount}==current.raw.associate {it.item.id to it.cost})

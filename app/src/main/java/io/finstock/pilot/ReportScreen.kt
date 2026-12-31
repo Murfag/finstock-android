@@ -291,6 +291,14 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     val missing=times.count {it.minutes==null}
                     if(missing>0) Text("Итог неполный. Без длительности · "+missing)
                     WorkChart(times)
+                    val pending by rememberLoad<List<Figure>>(a,method,range.endInclusive) {
+                        withContext(Dispatchers.Default) {a.pendingMaterials(method,range.endInclusive)}
+                    }
+                    pending?.takeIf {it.isNotEmpty()}?.let {rows->
+                        Text("Сырьё до закрытия этапа · "+rubles(rows.sumKnown()),style=MaterialTheme.typography.titleMedium)
+                        Text("Уже списано со склада на "+dateLabel(range.endInclusive)+". В расходах по прибыли пока не учтено.")
+                        ReportPage(rows) {row->Text(dateLabel(row.day)+" · "+row.title+" · "+rubles(row.value))}
+                    }
                     var expanded by rememberSaveable(applied) {mutableStateOf("")}
                     val targets=remember(s) {s.shop.plans.groupBy {it.batch to it.stage}}
                     val outputs=remember(s) {s.shop.outputs.groupBy {it.action}}

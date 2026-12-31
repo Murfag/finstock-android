@@ -128,6 +128,8 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             table("Расчёты по займам",cash.filter {it.wallet.isLoanSettlement}.map {it.signed()})
         }
         val values=a.closing(method,last).movements
+        val pending=a.pendingMaterials(method,last)
+        if(pending.isNotEmpty()) table("Сырьё до закрытия этапа",pending)
         val stages=a.sales.shop.stages.filter {it.day in first..last}
         val made=mutableMapOf<String,StageLine>()
         if(stages.isNotEmpty()) {
@@ -138,7 +140,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
                 val audit=a.stageAudit(c,method,last)
                 val label=buildString {
                     append("Партия "+c.batch+" · этап "+c.stage)
-                    if(c.totalLoss) append(" · полная потеря")
+                    if(c.totalLoss) append(" · полная потеря · "+lossDates(audit.consumptionDay,c.day))
                     if(c.span.isNotBlank()) append((if(c.estimated) " · оценка " else " · расход ")+c.span+" м")
                     if(c.loss.isNotBlank()) append(" · потери "+c.loss+" м")
                     if(audit.work.isEmpty()) append(" · нет записей времени")
@@ -154,7 +156,8 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
                     includedWaste.add(Figure(c.day,note,audit.includedWaste,c.id))
                 }
                 for(line in audit.inputs) {
-                    costs.add(Figure(c.day,line.title+" · "+line.quantity+" · "+line.detail+" · "+line.item,line.cost,c.id))
+                    costs.add(Figure(c.day,line.title+" · "+line.quantity+" · "+line.detail+" · "+line.item+
+                        (if(audit.consumptionDay==c.day) "" else " · расход "+dateLabel(audit.consumptionDay)),line.cost,c.id))
                 }
                 if(c.direct!=0L) costs.add(Figure(c.day,"Прямые затраты этапа",c.direct,c.id))
                 for(y in a.stageProducts[c.id].orEmpty()) if(y.direct!=0L)

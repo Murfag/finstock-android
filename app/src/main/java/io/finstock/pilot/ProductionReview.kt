@@ -10,7 +10,12 @@ internal data class RawReview(val item:StockItem,val last:String,val name:String
 internal data class ProductReview(val name:String,val unit:String,val cost:Long?)
 internal data class ProductionReview(val batch:Production,val record:Completion,val inputs:List<Usage>,
     val parts:List<OutputPart>,val raw:List<RawReview>,val output:List<ProductReview>,val site:String,
-    val total:Long?,val extras:Long,val includedWaste:Long?)
+    val total:Long?,val extras:Long,val includedWaste:Long?,val consumptionDay:String=record.day)
+
+internal fun Completion.validConsumptionDay(issued:String)=runCatching {
+    day.length==10 && LocalDate.parse(day).toString()==day &&
+        (issued==day || (totalLoss && issued<day && issued.length==10 && LocalDate.parse(issued).toString()==issued))
+}.getOrDefault(false)
 
 // This is a share of the main material already charged to the finished goods.
 // Never create an additional expense or include labour, packaging or supplements.
@@ -32,9 +37,10 @@ internal fun Completion.wasteLabel(amount:Long?)="В том числе поте�
 
 // No database write, even temporarily. Re-evaluated inside the posting transaction.
 internal fun reviewProduction(batch:Production,c:Completion,inputs:List<Usage>,parts:List<OutputPart>,
-                              stage:List<Target>,stock:Stock):ProductionReview {
+                              stage:List<Target>,stock:Stock,consumptionDay:String=c.day):ProductionReview {
     require(c.batch==batch.id && c.stage==batch.stage && c.direct>=0 && c.id.isNotBlank())
-    require(LocalDate.parse(c.day).toString()==c.day && c.day.length==10)
+    if(!c.validConsumptionDay(consumptionDay))
+        throw ProductionIssue("Дата расхода должна совпадать с датой этапа или предшествовать подтверждению полной потери.")
     require(batch.state==RUNNING && stage.all {it.batch==batch.id && it.stage==c.stage})
     require(parts.isEmpty()==c.totalLoss)
     if(c.totalLoss && c.note.isBlank()) throw ProductionIssue("Укажите причину полной потери.")
@@ -55,7 +61,7 @@ internal fun reviewProduction(batch:Production,c:Completion,inputs:List<Usage>,p
         val type=stock.catalog.typeOf(v)
         val qty=units.getValue(type.unit).read(line.quantity)
         val left=on.quantity-qty
-        if(last.day>c.day) throw ProductionIssue(v.name+" · дата раньше последнего движения.")
+        if(last.day>consumptionDay) throw ProductionIssue(v.name+" · дата раньше последнего движения.")
         if(qty.signum()<=0 || left.signum()<0) throw ProductionIssue(v.name+" · проверьте расход. Доступно "+on.quantity.label()+" "+type.unit+".")
         if(!type.partialUse && left.signum()!=0) throw ProductionIssue(v.name+" · используйте экземпляр целиком.")
         RawReview(item,last.id,v.name,places.getValue(item.place).name,type.unit,line.quantity,left.label(),
@@ -85,5 +91,5 @@ internal fun reviewProduction(batch:Production,c:Completion,inputs:List<Usage>,p
     val total=if(raw.any {it.cost==null}) null else raw.fold(extras) {sum,row->Math.addExact(sum,requireNotNull(row.cost))}
     if(!c.totalLoss && total!=null) check(costs.fold(0L) {sum,cost->Math.addExact(sum,requireNotNull(cost))}==total)
     val included=record.wasteShare(raw.filter {it.item.variant==main.variant}.map {it.cost})
-    return ProductionReview(batch,record,inputs.toList(),parts.toList(),raw,output,site.name,total,extras,included)
+    return ProductionReview(batch,record,inputs.toList(),parts.toList(),raw,output,site.name,total,extras,included,consumptionDay)
 }

@@ -11,15 +11,32 @@ internal data class StageLine(
 
 internal data class StageAudit(
     val inputs:List<StageLine>,val outputs:List<StageLine>,val work:List<WorkLog>,
-    val extra:Long,val total:Long?,val produced:Long?,val includedWaste:Long?
+    val extra:Long,val total:Long?,val produced:Long?,val includedWaste:Long?,val consumptionDay:String
 )
+
+internal fun lossDates(issued:String,confirmed:String)=
+    "Расход сырья · "+dateLabel(issued)+" · подтверждение потери · "+dateLabel(confirmed)
+
+// Show the historical gap without disclosing a future reason, result or direct charge.
+internal fun Analytics.pendingMaterials(method:String,end:String):List<Figure> {
+    val values=closing(method,end).movements
+    return sales.shop.stages.asSequence().filter {it.totalLoss && it.day>end}.mapNotNull {c->
+        val issues=events[c.id].orEmpty().filter {it.reason==USE && it.day<=end}
+        if(issues.isEmpty()) return@mapNotNull null
+        val cost=issues.fold<StockMove,Long?>(0L) {sum,m->
+            val value=values[m.id]
+            if(sum==null || value==null) null else Math.addExact(sum,value)
+        }
+        Figure(issues.first().day,"Партия "+c.batch+" · этап "+c.stage+" · без влияния на прибыль",cost,c.id)
+    }.sortedByDescending {it.day}.toList()
+}
 
 // The ledger already contains the original receipt and issue charges. Reuse
 // the report's replay for FIFO and average, including intermediate products.
 internal fun Analytics.stageAudit(c:Completion,method:String,end:String):StageAudit {
     require(c.day<=end)
     val values=closing(method,end).movements
-    val issued=events[c.id].orEmpty().filter {it.reason==USE && it.day==c.day}.associateBy {it.item}
+    val issued=events[c.id].orEmpty().filter {it.reason==USE && c.validConsumptionDay(it.day)}.associateBy {it.item}
     val received=stageReceipts[c.id].orEmpty().filter {it.day==c.day}.associateBy {it.item}
     fun line(id:String,qty:String,move:StockMove?,note:String):StageLine {
         val x=sales.items.getValue(id)
@@ -52,7 +69,7 @@ internal fun Analytics.stageAudit(c:Completion,method:String,end:String):StageAu
     val work=stageHours[c.ref()].orEmpty().filter {it.day<=end}
     val primary=primaryInputs[c.batch to c.stage]
     val included=c.wasteShare(inputs.filter {sales.items.getValue(it.item).variant==primary}.map {it.cost})
-    return StageAudit(inputs,outputs,work,extra,sum(inputs,extra),sum(outputs,0L),included)
+    return StageAudit(inputs,outputs,work,extra,sum(inputs,extra),sum(outputs,0L),included,issued.values.firstOrNull()?.day ?: c.day)
 }
 
 @Composable
@@ -68,6 +85,7 @@ internal fun StageDetails(a:Analytics,c:Completion,method:String,end:String) {
         return
     }
     Text("Партия "+c.batch+" · этап "+c.stage+" · "+method)
+    if(c.totalLoss) Text(lossDates(audit.consumptionDay,c.day))
     if(c.note.isNotBlank()) Text(c.note)
     if(c.span.isNotBlank()) Text((if(c.estimated) "Оценка расхода" else "Расход по длине")+" · "+c.span+" м")
     Text("Списано со склада",style=MaterialTheme.typography.titleMedium)

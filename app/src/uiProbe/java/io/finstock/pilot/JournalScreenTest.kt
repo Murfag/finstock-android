@@ -650,7 +650,7 @@ class JournalScreenTest {
         check(snapshot()==before)
     }
 
-    @Test fun inspectProductionRetainsExtrasAfterLossToggleAndBack() {
+    private fun prepareBatch() {
         val db=(ui.activity.application as PilotApplication).db
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
             val cat=db.catalogDao()
@@ -658,53 +658,92 @@ class JournalScreenTest {
             for(id in listOf("raw","done")) cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
             val stock=db.stockDao()
             stock.savePlace(Place("s","Цех"))
-            stock.receive("supply","raw","s",java.time.LocalDate.now().toString(),"",START_STOCK,listOf(Intake("2",1000)))
+            stock.receive("supply","raw","s","2026-03-29","",START_STOCK,listOf(Intake("2",1000)))
             val rules=listOf(Rule(role=STAGE,name="Сборка"),
                 Rule(role=INPUT,name="Сырьё",unit="шт",variant="raw",formula="2"),
                 Rule(role=OUTPUT,name="Изделие",unit="шт",variant="done",formula="1"))
             db.recipeDao().save(ProcessPlan(Recipe("p",0,"Моя сборка"),rules),stock.snapshot(cat.catalog()),"s","1",false)
             Workshop(db).start(Production("batch","p",1,"1","s","s"))
         }
-        fun reveal(label:String) {
-            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
-            // The device path tests physical gestures and keyboard visibility.
-            // This dispatcher drives form state, including off-screen controls.
-            ui.onNodeWithText(label).assertExists()
-        }
-        fun tap(label:String) {
-            reveal(label)
-            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        }
-        fun toggle(i:Int) {
-            ui.onAllNodes(isToggleable())[i].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        }
+    }
+
+    private fun revealBatch(label:String) {
+        ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        // The device path tests physical gestures and keyboard visibility.
+        // This dispatcher drives form state, including off-screen controls.
+        ui.onNodeWithText(label).assertExists()
+    }
+
+    private fun tapBatch(label:String) {
+        revealBatch(label)
+        ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+    }
+
+    private fun toggleBatch(i:Int) {
+        ui.onAllNodes(isToggleable())[i].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+    }
+    private fun reachCompletionForm() {
+        prepareBatch()
         click("Настройки")
-        tap("Производство")
-        tap("Работы и выпуск")
-        tap("Моя сборка · 1 · batch · В работе")
-        tap("Завершить этап")
+        tapBatch("Производство")
+        tapBatch("Работы и выпуск")
+        tapBatch("Моя сборка · 1 · batch · В работе")
+        tapBatch("Завершить этап")
         awaitText("Фактический расход")
-        toggle(1)
+        toggleBatch(1)
         awaitText("Расход 2 · остаток 0 шт")
+    }
+
+    @Test fun lossFormChecksEarlierIssueDateBeforePosting() {
+        val db=(ui.activity.application as PilotApplication).db
+        reachCompletionForm()
+        toggleBatch(3)
+        revealBatch("Дата расхода сырья · если раньше")
+        fun enterField(index:Int,value:String) {
+            ui.onAllNodes(hasSetTextAction())[index].assertExists()
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
+                    check(enter(androidx.compose.ui.text.AnnotatedString(value)))
+                }
+        }
+        enterField(0,dateLabel("2026-04-04"))
+        enterField(3,dateLabel("2026-04-05"))
+        enterField(5,"Сверка")
+        tapBatch("Проверить и провести")
+        revealBatch("Дата расхода должна совпадать с датой этапа или предшествовать подтверждению полной потери.")
+        tapBatch("Вернуться")
+        enterField(3,dateLabel("2026-03-31"))
+        tapBatch("Проверить и провести")
+        revealBatch(lossDates("2026-03-31","2026-04-04"))
+        tapBatch("Провести")
+        revealBatch("Исправить последний проведённый этап")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.workshopDao().finished().single().day=="2026-04-04")
+            check(db.stockDao().moves().single {it.reason==USE}.day=="2026-03-31")
+        }
+    }
+
+    @Test fun inspectProductionRetainsExtrasAfterLossToggleAndBack() {
+        val db=(ui.activity.application as PilotApplication).db
+        reachCompletionForm()
         // Set the amount without keeping the keyboard open while the field
         // is hidden and restored. The device test uses keyboard input.
         ui.onAllNodes(hasSetTextAction())[5].assertExists()
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
                 check(enter(androidx.compose.ui.text.AnnotatedString("7,50")))
             }
-        toggle(3)
+        toggleBatch(3)
         ui.onNodeWithText("Доплаты за отдельные изделия",substring=true).assertExists()
-        toggle(3)
-        reveal("7,50")
-        tap("Назад")
-        tap("Продолжить ввод")
-        tap("Проверить и провести")
-        reveal("Себестоимость выпуска · 17,50 ₽")
-        tap("Вернуться")
-        reveal("7,50")
-        tap("Проверить и провести")
-        tap("Провести")
-        reveal("Исправить последний проведённый этап")
+        toggleBatch(3)
+        revealBatch("7,50")
+        tapBatch("Назад")
+        tapBatch("Продолжить ввод")
+        tapBatch("Проверить и провести")
+        revealBatch("Себестоимость выпуска · 17,50 ₽")
+        tapBatch("Вернуться")
+        revealBatch("7,50")
+        tapBatch("Проверить и провести")
+        tapBatch("Провести")
+        revealBatch("Исправить последний проведённый этап")
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
             check(db.workshopDao().finished().size==1)
             check(db.stockDao().snapshot(db.catalogDao().catalog()).active().single().remainingCost==1750L)
