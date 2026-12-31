@@ -341,6 +341,14 @@ def report_gesture():
     tap(reveal(closing)[0])
     text("Расшифровка · 9874,50 ₽")
     text("Порядок · Как в отчёте")
+    tap(find("report timing", lambda n: n["text"] == "Время отклика" and n.get("enabled") == "true"))
+    text("Замеры отчётов")
+    for label in ("Открытие отчётов", "Переход к расшифровке"):
+        find("measured report action", lambda n: re.fullmatch(
+            re.escape(label) + r" · (?:менее 1|[0-9]+) мс", n.get("text", "")))
+    tap(text("Назад"))
+    text("Расшифровка · 9874,50 ₽")
+    print("PASS API 34: report opening and detail frame timings, back to the same balance")
     tap(text("Назад"))
     text(closing)
     print("PASS API 34: cash balance including opening amount and separate expense")

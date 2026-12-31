@@ -60,7 +60,7 @@ private fun Bars(rows:List<GroupTotal>,metric:ProfitMetric,select:(List<Figure>)
 }
 
 @Composable
-internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((ReportExport)->Unit)?=null,close:()->Unit) {
+internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((ReportExport)->Unit)?=null,openedAt:Long?=null,close:()->Unit) {
     val scope=journalScope()
     val focus=LocalFocusManager.current
     var model by remember {mutableStateOf<Analytics?>(null)}
@@ -80,24 +80,39 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
     var comparison by remember {mutableStateOf<CostComparison?>(null)}
     var applied by remember {mutableStateOf(emptyList<String>())}
     var busy by remember {mutableStateOf(false)}
-    fun refresh() {
+    val timing=remember {ReportTiming()}
+    var showTiming by remember {mutableStateOf(false)}
+    fun refresh(initial:Boolean=false,automatic:Boolean=false) {
         if(busy) return
         busy=true
         val args=listOf(first,last,method,client)
+        when {
+            initial && openedAt!=null -> timing.start(ReportStep.OPEN,openedAt)
+            initial || automatic -> timing.cancel()
+            applied.isNotEmpty() && args!=applied && args.drop(2)==applied.drop(2) -> timing.start(ReportStep.PERIOD)
+            else -> timing.start(ReportStep.RECALCULATE)
+        }
         scope.launch {
             try {
                 val source=model ?: db.analytics().also {model=it}
                 comparison=withContext(Dispatchers.Default) {source.comparison(parseDate(args[0]),parseDate(args[1]),args[2],args[3])}
+                if(args!=listOf(first,last,method,client)) timing.cancel()
                 applied=args
                 error=""
-            } catch(_:Exception){error="Не удалось рассчитать отчёт. Проверьте даты и исходные данные."}
+            } catch(e:CancellationException) {throw e}
+            catch(_:Exception) {
+                timing.cancel()
+                error="Не удалось рассчитать отчёт. Проверьте даты и исходные данные."
+            }
             finally {busy=false}
         }
     }
-    DisposableEffect(Unit) {refresh();onDispose {}}
+    DisposableEffect(Unit) {refresh(initial=true);onDispose {timing.cancel()}}
     val holder=rememberSaveableStateHolder()
     var branchChoices by remember {mutableStateOf<List<CashBranch>?>(null)}
     fun back() {
+        if(showTiming) {holder.removeState("timing");showTiming=false;return}
+        if(details!=null) timing.cancel()
         if(branchChoices!=null) {holder.removeState("choose-branch");branchChoices=null}
         else if(creditEntry!=null) {holder.removeState("payment");creditEntry=null}
         else if(statement!=null) {holder.removeState("statement");statement=null}
@@ -124,6 +139,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
     val periodTaxRows=remember(model,applied) {ReportLoad<List<TaxPosition>>()}
     val rows=details
     holder.SaveableStateProvider(when {
+        showTiming->"timing"
         branchChoices!=null->"choose-branch"
         creditEntry!=null->"payment"
         statement!=null->"statement"
@@ -132,7 +148,15 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
         else->"report-"+mode
     }) {
         Sheet {
-            TextButton({back()}) {Text("Назад")}
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                TextButton({back()}) {Text("Назад")}
+                if(!showTiming && branchChoices==null && doc==null && statement==null && creditEntry==null)
+                    TextButton({showTiming=true},enabled=!busy && model!=null && timing.pending==null) {Text("Время отклика")}
+            }
+            if(showTiming) {
+                TimingPanel(timing)
+                return@Sheet
+            }
             val choices=branchChoices
             if(choices!=null) {
                 CashCategoryPicker(choices) {
@@ -175,7 +199,8 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
             if(rows!=null) {
                 val current=doc
                 if(current==null) {
-                    DetailRows(rows,applied[2]) {doc=it}
+                    DetailRows(rows,applied[2]) {timing.cancel();doc=it}
+                    ReportFrame(timing,detail=true)
                 } else {
                     val doc=current.document
                     Text(current.title,style=MaterialTheme.typography.titleLarge)
@@ -208,9 +233,14 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
             val r=compare.chosen
             if(applied!=listOf(first,last,method,client)) {Text("Примените новые параметры");return@Sheet}
             val range=parseDate(first)..parseDate(last)
-            fun selectRows(list:List<Figure>) {details=list}
+            if(!busy && error.isEmpty()) ReportFrame(timing,detail=false)
+            fun openRows(source:()->List<Figure>) {
+                timing.start(ReportStep.LIST)
+                details=source()
+            }
+            fun selectRows(list:List<Figure>) {openRows {list}}
             @Composable fun metric(title:String,lines:List<Figure>,value:Long?=lines.sumKnown()) {
-                TextButton({details=lines}) {Text(title+" · "+rubles(value))}
+                TextButton({openRows {lines}}) {Text(title+" · "+rubles(value))}
             }
             if(mode=="Склад") {
                 val sites=remember(a) {a.sales.stock.places.sortedBy {it.name}.map {it.id}}
@@ -225,12 +255,13 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                         TextButton(enabled=!busy,onClick={
                             if(!busy) {
                                 busy=true
+                                timing.start(ReportStep.LIST)
                                 scope.launch {
                                     try {
                                         details=withContext(Dispatchers.Default) {source()}
                                         error=""
                                     } catch(ex:CancellationException) {throw ex}
-                                    catch(_:Exception) {error="Не удалось сопоставить строки двух оценок. Пересчитайте отчёт."}
+                                    catch(_:Exception) {timing.cancel();error="Не удалось сопоставить строки двух оценок. Пересчитайте отчёт."}
                                     finally {busy=false}
                                 }
                             }
@@ -244,7 +275,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                     }
                     Text("Изменён только отчёт. Физические остатки не менялись.")
                 }
-                if(compare.missing.isNotEmpty()) TextButton({details=compare.missing}) {
+                if(compare.missing.isNotEmpty()) TextButton({openRows {compare.missing}}) {
                     Text("Без полной оценки · "+compare.missing.size)
                 }
             }
@@ -255,7 +286,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                     metric("Ожидается по исполненным на конец периода",r.expected)
                     if(client.isBlank()) {
                         metric("Общие расходы",r.common)
-                        TextButton({details=r.breakdown(false)}) {Text("До налогов · "+rubles(r.before))}
+                        TextButton({openRows {r.breakdown(false)}}) {Text("До налогов · "+rubles(r.before))}
                         metric("Налоги ИП",r.taxes)
                         val payments=remember(a,range) {a.tax.businessPayments(range)}
                         if(payments.isNotEmpty()) {
@@ -263,7 +294,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                             Text("Платежи показаны по дате списания. Прибыль уменьшают только начисления.")
                         }
                         if(r.adjustments>0) Text("Проверьте начисления · "+r.adjustments)
-                        FilledTonalButton({details=r.breakdown(true)}) {
+                        FilledTonalButton({openRows {r.breakdown(true)}}) {
                             Text("Чистая прибыль · "+rubles(r.net),style=MaterialTheme.typography.titleLarge)
                         }
                         val time=remember(a,r,range) {a.periodWork(range.start,range.endInclusive,r)}
@@ -274,8 +305,8 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                         }
                         if(time.untimed>0) Text("Без длительности · "+time.untimed+". Ставка учитывает только записанные минуты.")
                         if(time.minutes>0) {
-                            TextButton({details=r.breakdown(false)}) {Text("До налогов за час · "+rubles(time.before))}
-                            TextButton({details=r.breakdown(true)}) {Text("После налогов за час · "+rubles(time.net))}
+                            TextButton({openRows {r.breakdown(false)}}) {Text("До налогов за час · "+rubles(time.before))}
+                            TextButton({openRows {r.breakdown(true)}}) {Text("После налогов за час · "+rubles(time.net))}
                             Text("Нажмите ставку, чтобы проверить состав прибыли. Откройте время по датам работ, чтобы сверить "+time.minutes+" мин.")
                             if(time.goal!=null) {
                                 Text("Цель за час · "+rubles(time.goal))
@@ -284,11 +315,11 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                             Text("Прибыль периода разделена на записанное за эти даты время, включая поездки и работу по неоплаченным заказам.")
                         } else Text("Для расчёта за час укажите длительность работы")
                         metric("Другие личные доходы",r.privateIncome)
-                        TextButton({details=r.breakdown(true,true)}) {Text("Личные доходы с прибылью ИП · "+rubles(r.personal))}
+                        TextButton({openRows {r.breakdown(true,true)}}) {Text("Личные доходы с прибылью ИП · "+rubles(r.personal))}
                         val other=a.book.live.filter {it.revision.business && it.revision.kind==1 && it.revision.day in range && it.revision.document !in a.allocated}
                         if(other.isNotEmpty()) metric("Поступления ИП вне сделок · не включены",other.map {Figure(it.revision.day,it.revision.label,a.book.valuation.costs[it.revision.document]?.rub,it.revision.document)})
                     }
-                    TextButton({details=r.timed},enabled=r.timed.isNotEmpty()) {
+                    TextButton({openRows {r.timed}},enabled=r.timed.isNotEmpty()) {
                         Text("За час по признанным сделкам до общих расходов · "+rubles(r.hourly)+" · сделок без времени "+r.noTime)
                     }
                     var selected by rememberSaveable {mutableStateOf(ProfitMetric.DEALS)}
@@ -355,13 +386,13 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                     if(filter.limited) Text("Назначение, метка и категория ограничивают только движения и графики. Остатки показаны по всем операциям выбранных счетов.")
                     for((unit,bucket) in view.balances.groupBy {it.wallet.currency}) {
                         val sum=bucket.fold(java.math.BigDecimal.ZERO) {v,x->v+java.math.BigDecimal.valueOf(x.end.quantity,2)}
-                        TextButton({details=bucket.flatMap {it.explain(range.start)}}) {
+                        TextButton({openRows {bucket.flatMap {it.explain(range.start)}}}) {
                             Text("Всего "+sum.toPlainString().replace('.',',')+" "+unit,style=MaterialTheme.typography.titleMedium)
                         }
                         for(x in bucket) {
                             val startDay=maxOf(range.start,x.wallet.since)
                             Text(x.name+" · "+dateLabel(startDay)+" до операций · "+display(x.start.quantity)+" "+unit)
-                            TextButton({details=x.explain(range.start)}) {
+                            TextButton({openRows {x.explain(range.start)}}) {
                                 Text("На конец · "+display(x.end.quantity)+" "+unit+
                                     if(unit=="RUB") "" else " · "+rubles(x.end.rub))
                             }
@@ -412,7 +443,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                             Text("Количество на "+last,style=MaterialTheme.typography.titleMedium)
                             key(selected,range) {
                                 ReportPage(flow.groups) {bucket->
-                                    TextButton({details=bucket.lines}) {Text(bucket.caption)}
+                                    TextButton({openRows {bucket.lines}}) {Text(bucket.caption)}
                                 }
                             }
                             if(flow.hasLengths) Text("После частичного расхода длина рулона расчётная. В расшифровке указана стоимость всей позиции, включая рулоны без метража.")
@@ -530,7 +561,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                         metric("Результат всех сделок",g.earned)
                         metric("Результат сделок с временем",g.timed)
                         Text("Часов "+g.hours.setScale(2,java.math.RoundingMode.HALF_UP).label()+" · без времени "+g.noTime)
-                        TextButton({details=g.timed},enabled=g.timed.isNotEmpty()) {Text("За час · "+rubles(g.hourly))}
+                        TextButton({openRows {g.timed}},enabled=g.timed.isNotEmpty()) {Text("За час · "+rubles(g.hourly))}
                         val goal=s.shop.goal
                         if(goal!=null && g.hourly!=null) Text("Отклонение от цели · "+rubles(g.hourly-goal))
                         Bars(remember(g.earned) {g.earned.monthlyTotals()},ProfitMetric.DEALS,::selectRows)
@@ -545,7 +576,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                                 model=null
                                 comparison=null
                                 busy=false
-                                refresh()
+                                refresh(automatic=true)
                             } catch(_:Exception) {
                                 error="Связь не изменена. Проверьте сумму, назначение и другие привязки платежа."
                                 busy=false

@@ -1975,4 +1975,56 @@ class JournalScreenTest {
         tap("Сбросить отбор денег")
         show("Всего · Поступления · 20,00 ₽")
     }
+
+    @Test fun reportTimingsCoverPeriodAndDrillWithoutRecordingAnInvalidDate() {
+        fun show(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            show(label)
+            val node=ui.onNodeWithText(label)
+            ui.waitUntil(15000) {ui.onAllNodes(hasText(label) and isEnabled()).fetchSemanticsNodes().size==1}
+            node.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        fun measured(label:String) {
+            val match=hasText(label+" · ",substring=true) and hasText(" мс",substring=true)
+            ui.waitUntil(15000) {ui.onAllNodes(match).fetchSemanticsNodes().size==1}
+        }
+        click("Настройки")
+        tap("Отчёты")
+        show("Выручка · 0,00 ₽")
+        tap("Время отклика")
+        measured("Открытие отчётов")
+        show("Смена периода · Нет замеров")
+        tap("Назад")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("32.01.2024")
+        tap("Рассчитать")
+        show("Не удалось рассчитать отчёт. Проверьте даты и исходные данные.")
+        tap("Время отклика")
+        show("Смена периода · Нет замеров")
+        tap("Назад")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("01.01.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("31.01.2024")
+        tap("Рассчитать")
+        show("Выручка · 0,00 ₽")
+        tap("Время отклика")
+        measured("Смена периода")
+        tap("Назад")
+        tap("Рассчитать")
+        tap("Время отклика")
+        measured("Пересчёт")
+        tap("Назад")
+        tap("Выручка · 0,00 ₽")
+        show("Расшифровка · 0,00 ₽")
+        tap("Время отклика")
+        measured("Переход к расшифровке")
+        measured("Открытие отчётов")
+        tap("Сбросить замеры")
+        show("Переход к расшифровке · Нет замеров")
+        show("Открытие отчётов · Нет замеров")
+        tap("Назад")
+        show("Расшифровка · 0,00 ₽")
+        tap("Назад")
+        show("31.01.2024")
+    }
 }

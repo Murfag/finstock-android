@@ -187,6 +187,7 @@ private fun Home(app: PilotApplication, initialDeal:String, owner: CoroutineScop
     var adding by remember { mutableStateOf(false) }
     var targetDeal by remember {mutableStateOf(initialDeal)}
     var restored by remember {mutableStateOf(resume)}
+    var reportOpenedAt by remember {mutableStateOf<Long?>(null)}
     var module by remember { mutableStateOf(if(restored!=null) "Отчёты" else if(initialDeal.isEmpty()) "" else "Продажи") }
     // Use the return route once. A later visit to general file exchange must
     // never inherit the filters or write mode from this session.
@@ -214,7 +215,11 @@ private fun Home(app: PilotApplication, initialDeal:String, owner: CoroutineScop
             Button({ error=""; retry++ }) { Text("Повторить") }
         }
         ledger==null -> Sheet { Text("Загружаем журнал…") }
-        module=="Отчёты" -> ReportScreen(app.db,restored,exportReport) { restored=null;module="" }
+        module=="Отчёты" -> ReportScreen(app.db,restored,exportReport,reportOpenedAt) {
+            restored=null
+            reportOpenedAt=null
+            module=""
+        }
         module=="Налоги" -> TaxScreen(app.db) { module="" }
         module=="Продажи" -> SalesScreen(app.db,targetDeal) { targetDeal="";module="" }
         module=="Закупки" -> TradeScreen(app.db) { module="" }
@@ -244,6 +249,11 @@ private fun Home(app: PilotApplication, initialDeal:String, owner: CoroutineScop
             TextButton({legacy(false)},enabled=!running) { Text("Пример M00") }
             OutlinedButton(exchange,enabled=!running) {Text("Загрузить полную копию или Excel")}
         }
-        else -> BookScreen(dao, app.writer, ledger, { adding=true }, changePin, backup, lock) { if(it=="Обмен файлами") exchange() else module=it }
+        else -> BookScreen(dao, app.writer, ledger, { adding=true }, changePin, backup, lock) {
+            if(it=="Обмен файлами") exchange() else {
+                if(it=="Отчёты") reportOpenedAt=System.nanoTime()
+                module=it
+            }
+        }
     }
 }

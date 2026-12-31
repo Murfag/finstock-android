@@ -204,4 +204,31 @@ class AsyncStateTest {
         tap("Свернуть размеры")
         ui.onNodeWithText("№ 3 ·",substring=true).assertDoesNotExist()
     }
+
+    @Test fun reportClockIgnoresLateFramesAndKeepsOnlyBoundedDurations() {
+        var now=0L
+        val timing=ReportTiming {now}
+        val old=timing.start(ReportStep.OPEN)
+        now=500_000L
+        val first=timing.start(ReportStep.PERIOD)
+        timing.finish(old)
+        check(timing[ReportStep.OPEN]==null && timing.pending===first)
+        now=1_200_000L
+        timing.finish(first)
+        check(latencyLabel(timing[ReportStep.PERIOD]!!.last)=="менее 1 мс")
+        val next=timing.start(ReportStep.PERIOD)
+        now=7_200_000L
+        timing.finish(next)
+        timing.finish(next)
+        check(timing[ReportStep.PERIOD]==ReportSample(6_000_000L,700_000L,6_000_000L,2))
+        check(latencyLabel(timing[ReportStep.PERIOD]!!.last)=="6 мс")
+        val abandoned=timing.start(ReportStep.LIST)
+        timing.cancel()
+        timing.finish(abandoned)
+        check(timing[ReportStep.LIST]==null)
+        val beforeReset=timing.start(ReportStep.RECALCULATE)
+        timing.clear()
+        timing.finish(beforeReset)
+        check(ReportStep.entries.all {timing[it]==null})
+    }
 }
