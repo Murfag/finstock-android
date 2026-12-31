@@ -946,16 +946,17 @@ class JournalScreenTest {
         }
         click("Настройки")
         tapBatch("Банковские продукты")
-        revealBatch("Закрыть вклад")
-        ui.onNodeWithText("Закрыть вклад").performScrollTo().assertIsDisplayed()
-            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        tapBatch("Закрыть вклад")
         revealBatch("Подтверждено процентов к дате возврата · 5,00 RUB")
         revealBatch("Перевод на счёт «Получатель» · 10005,00 RUB")
         tapBatch("Закрыть")
-        ui.waitUntil(15000) {
-            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
-                db.journal().ledger().payment("card","CLOSE")?.received==1000500L
-            }
+        // Let Compose process the Room invalidation before querying the DAO.
+        // The archived deposit disappears and the next wallet becomes active.
+        revealBatch("Счёт · Наличные")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val ledger=db.journal().ledger()
+            check(ledger.payment("card","CLOSE")?.received==1000500L)
+            check(ledger.balances["out"]==1000500L && ledger.balances["card"]==0L)
         }
     }
 
