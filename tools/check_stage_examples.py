@@ -183,18 +183,32 @@ def verify_materials(paths):
     for index, path in enumerate(paths):
         book = openpyxl.load_workbook(path)
         try:
-            totals = list(book["Сверка сырья без выпуска"].rows)[1:]
+            def material_rows(name):
+                header, *rows = book[name].rows
+                require(tuple(c.value for c in header) == ("Дата", "Статья", "Сумма, ₽", "Документ"), name)
+                require(not any(c.data_type == "f" for row in rows for c in row), "Unexpected material formula")
+                return rows
+
+            totals = material_rows("Сверка сырья без выпуска")
             require(len(totals) == len(expected[index]), "Wrong number of material totals")
             last = ("2026-03-31", "2026-04-30")[index]
             for pos, row in enumerate(totals):
                 require(row[0].value == last and row[1].value == labels[pos], "Wrong date or stage metric")
                 require(row[2].data_type == "n" and row[2].value == expected[index][pos], "Wrong carry or loss")
-            details = list(book["Строки сверки сырья"].rows)[1:]
+                # An aggregate has no document. Calc may discard the empty string cell.
+                require(row[3].value in (None, ""), "Unexpected document on a material total")
+            print(path.name, "aggregate document types", sorted({type(row[3].value).__name__ for row in totals}))
+            details = material_rows("Строки сверки сырья")
             require(len(details) == (2, 4)[index], "Unexpected material detail count")
-            for row in details:
+            for pos, row in enumerate(details):
                 require(row[2].data_type == "n" and row[3].value == "zero", "Wrong cost type or stage")
-                if " · движение " in row[1].value:
-                    moves.add(row[1].value.split(" · движение ")[-1])
+                require(row[1].data_type == "s", "Material label must be text")
+                prefix, marker, movement = row[1].value.rpartition(" · движение ")
+                if pos < 2:
+                    require(marker and prefix and movement.strip(), "Missing issue on a material line")
+                    moves.add(movement)
+                else:
+                    require(not marker, "Unexpected issue on a stage charge")
             require([r[2].value for r in details] == ([50, 50], [50, 50, 7, -57])[index], "Breakdown differs")
             require([r[0].value for r in details] == (["2026-03-31"] * 2,
                     ["2026-03-31"] + ["2026-04-04"] * 3)[index], "Wrong recognition date")
@@ -203,7 +217,9 @@ def verify_materials(paths):
                 require(not any("Причина из будущего" in str(c.value) for ws in book for row in ws for c in row),
                         "Future reason in March")
             require(("Сырьё до закрытия этапа" in book.sheetnames) == (index == 0), "Wrong open stock")
-            verified.append(tuple(tuple(c.value for c in row) for row in totals + details))
+            # Compare all nonempty summary fields and all four detail fields verbatim.
+            verified.append(tuple(tuple(c.value for c in row[:3]) for row in totals) +
+                            tuple(tuple(c.value for c in row) for row in details))
         finally:
             book.close()
     require(len(moves) == 1 and all(moves), "Original movement reference lost")
@@ -227,7 +243,12 @@ def main(folder):
         subprocess.run(["soffice", "-env:UserInstallation=" + (root / "profile").as_uri(),
                         "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
                         "--outdir", result, *books, cutoff, cards, *materials], timeout=120, check=True)
-        require(verify_materials([result / p.name for p in materials]) == carried, "Calc changed a material reference")
+        converted = verify_materials([result / p.name for p in materials])
+        for i, (before, after) in enumerate(zip(carried, converted)):
+            for j, (left, right) in enumerate(zip(before, after)):
+                for col, (x, y) in enumerate(zip(left, right)):
+                    require(x == y, f"Calc changed {materials[i].name} row {j} column {col}: {x!r} -> {y!r}")
+        require(converted == carried, "Calc changed material table dimensions")
         print("PASS Android XLSX and Calc materials: March 50 pending, April -57 profit, one issue")
         require(verify_cards(result / cards.name) == statements, "Calc changed card statements")
         print("PASS Android XLSX and Calc cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
