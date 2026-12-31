@@ -43,7 +43,7 @@ internal fun Stock.positions(day:String,inventory:List<Figure>):List<StockPositi
 
 internal data class StockBucket(val caption:String,val lines:List<Figure>)
 
-internal class StockSummary(positions:List<StockPosition>,turnover:StockTurnover,site:String) {
+internal class StockSummary(positions:List<StockPosition>,turnover:StockTurnover,private val site:String) {
     private fun selected(line:Figure)=site.isEmpty() || requireNotNull(line.lot).second==site
     private val items=positions.filter {selected(it.figure)}
     val hasLengths=items.any {it.measured!=null || it.estimated!=null || it.missingLength>0}

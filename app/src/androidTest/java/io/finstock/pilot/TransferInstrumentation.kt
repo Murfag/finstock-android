@@ -76,6 +76,11 @@ class TransferInstrumentation : Instrumentation() {
                     }
                     return@runBlocking
                 }
+                if(route=="financeTransfer") {
+                    verifyFinanceTransfer(ctx)
+                    result.putString("financeTransfer","verified")
+                    return@runBlocking
+                }
                 if(route=="finance413") {
                     verifyFinanceExample(ctx)
                     result.putString("finance413","verified")
