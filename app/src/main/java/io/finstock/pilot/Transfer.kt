@@ -288,9 +288,11 @@ private suspend fun PilotDb.verifyState() {
             java.util.Currency.getInstance(w.currency).defaultFractionDigits==2 && LocalDate.parse(w.since).toString()==w.since
         }.getOrDefault(false),"Wallet · проверьте название, тип, валюту и дату")
     }
+    val sources=sourceDao().rows()
+    val originals=sources.originalPayments(wallets)
     sql.query("""SELECT r.rowid, r.kind, r.version, m.amount, m.wallet, n.amount, n.wallet, fee.amount, fee.wallet,
         EXISTS(SELECT 1 FROM Movement x WHERE x.action=r.action AND x.leg NOT IN (0,1,2)),
-        r.day, r.document, r.voided
+        r.day, r.document, r.voided, r.source
         FROM Revision r
         LEFT JOIN Movement m ON m.action=r.action AND m.leg=0
         LEFT JOIN Movement n ON n.action=r.action AND n.leg=1
@@ -320,6 +322,12 @@ private suspend fun PilotDb.verifyState() {
                 checkImport(day>=b.since,at+" · day · перевод до открытия счёта получателя")
                 checkImport(a.id!=b.id && c.getLong(5)>0 && (a.currency!=b.currency || -amount==c.getLong(5)),at+" · не сходятся суммы перевода")
             }
+            if(version==1L && (c.getString(13)=="FinancePM" || doc in originals)) {
+                val expected=originals.remove(doc)
+                    ?: throw ImportIssue(at+" · SourceRow · нет исходной записи FinancePM")
+                checkImport(c.getString(13)=="FinancePM",at+" · SourceRow · изменён источник")
+                expected.check(day,kind,amount,c.getString(4),if(c.isNull(6)) null else c.getString(6),if(c.isNull(5)) null else c.getLong(5),!c.isNull(7))
+            }
             checkImport(c.isNull(7) || (kind==2 && c.getLong(7)<0 && c.getString(8)==c.getString(4)),at+" · комиссия")
         }
         for((doc,list) in versions) {
@@ -338,7 +346,9 @@ private suspend fun PilotDb.verifyState() {
     for(item in book.categories) checkImport(
         runCatching {category.validate(item)}.isSuccess,
         "Category · проверьте название, вид и родительскую категорию · "+item.id.take(16))
+    if(originals.isNotEmpty()) throw ImportIssue("SourceRow · строка источника "+originals.values.first().line+" · нет операции FinancePM")
     verifyImportedStock(s,sql)
+    sources.verifyNotebookReceipts(s)
     verifyImportedPurchases(s,sql)
     checkProduction(s)
     s.checkSales()

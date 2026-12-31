@@ -140,7 +140,10 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         val massChoices=mutableSetOf<Int>()
         if(options.manualRub.isNotEmpty() && (!finance || seen.isNotEmpty()))
             throw ImportIssue("Рублёвую стоимость можно дополнить при первом переносе FinancePM")
-        val archive=if(seen.isNotEmpty()) seen else sandbox.withTransaction {
+        val archive=if(seen.isNotEmpty()) {
+            verifyReplaySource(text,finance,seen)
+            seen
+        } else sandbox.withTransaction {
             if(old.any {it.source.startsWith(prefix)}) throw ImportIssue("Срез уже перенесён. Для другой версии восстановите копию до переноса")
             val rows=if(finance) sandbox.financePM(text,key,options,valuations,statements) else sandbox.notes(text,key,options,massChoices)
             require(rows.isNotEmpty())

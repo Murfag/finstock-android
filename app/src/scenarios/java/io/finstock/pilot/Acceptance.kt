@@ -557,6 +557,15 @@ private suspend fun verifyFinanceCutoff(context:Context) {
         check(late.first().new?.closing?.pmMoney()=="1639,91" && late.last().new?.closing?.pmMoney()=="97,70")
         check(late.first().delta?.signum()==0 && "Операция ID b" in late.first().details.single())
         check(db.migrate(context,source,true,options).trial.same)
+        val missing=before.copy(sheets=before.sheets.map {table->
+            if(table.name=="SourceRow") table.copy(rows=table.rows.drop(1)) else table
+        })
+        val rejected=runCatching {db.inspect(missing)}.exceptionOrNull()
+        check(rejected is ImportIssue && "SourceRow" in rejected.detail)
+        val note="ПНД белая\n14см45мк 280р/кг 4кг(200м);4кг(200м)"
+        val trial=db.migrate(context,note,false,options.copy(place="Тест"))
+        val proof=db.checkMigration(context,trial,note,false,options.copy(place="Тест"))
+        check(proof.archived==2 && trial.counts.getValue(2).amounts==listOf("4","4"))
         check(db.exportAll().sheets==before.sheets)
     } finally {db.close()}
 }

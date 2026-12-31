@@ -1068,4 +1068,78 @@ internal val financeLoanSample="""{"version":2,
                 {"id":1,"arrearId":"out","transactionId":"a"},
                 {"id":2,"arrearId":"out","transactionId":"b"},
                 {"id":3,"arrearId":"in","transactionId":"c"},
-                {"id":4,"arrearId":"in","transactionId":"d"}]}"""
+                {"id":4,"arrearId":"in","transactionId":"d"}]}""
+    @Test fun replayChecksUnpostedValuesAndOriginalFinanceRevisions()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val initial=db.migrate(context,sample,true,opts)
+            db.replace(initial.trial)
+            val dao=db.journal()
+            val a=dao.ledger().live.single {it.revision.document=="pm-t-a"}
+            check(dao.commit(a.edit().copy(amount="129",note="Уточнение")))
+            val b=dao.ledger().live.single {it.revision.document=="pm-t-b"}
+            check(dao.commit(b.edit(),true))
+            val original=db.exportAll()
+            check(db.migrate(context,sample,true,opts).trial.same)
+            check(db.inspect(Exchange.read(Exchange.write(original))).same)
+            suspend fun reject(table:String,column:String,old:String,value:String) {
+                val altered=original.copy(sheets=original.sheets.map {t->
+                    if(t.name!=table) t else t.copy(rows=t.rows.map {row->
+                        val i=t.columns.indexOf(column)
+                        if(row[i]!=old) row else row.toMutableList().apply {set(i,value)}
+                    })
+                })
+                check(altered!=original)
+                val issue=runCatching {db.inspect(altered)}.exceptionOrNull()
+                check(issue is ImportIssue && "SourceRow" in issue.detail)
+                check(db.exportAll().sheets==original.sheets)
+            }
+            reject("Movement","amount","-12550","-12549")
+            reject("Movement","amount","10000","10001")
+            reject("Wallet","opening","1000000","1000001")
+            val archive=initial.archive
+            val gap=archive.filterNot {it.line==3}
+            check(runCatching {verifyReplaySource(sample,true,gap)}.exceptionOrNull() is ImportIssue)
+            val edited=archive.map {if(it.line==11) it.copy(raw=it.raw.replace("10.0","10.1")) else it}
+            check(edited!=archive)
+            check(runCatching {verifyReplaySource(sample,true,edited)}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll().sheets==original.sheets)
+        } finally {db.close()}
+    }
+
+    @Test fun restoreChecksEveryNotebookRollAndReplayKeepsCorrections()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПНД / ПВД\n\n14см45мк 280р/кг 4кг(200м);4кг(200м)\n18см60мк 300р/кг 3кг"
+            val trial=db.migrate(context,raw,false,opts.copy(edits=mapOf(1 to "ПНД"),ignored=setOf(4)))
+            db.replace(trial.trial)
+            val items=db.stockDao().items()
+            check(items.size==2)
+            db.completeOpeningCost(items.first().id,40000L,"Восстановлена стоимость")
+            val before=db.exportAll()
+            check(db.migrate(context,raw,false,opts).trial.same)
+            check(db.inspect(Exchange.read(Exchange.write(before))).same)
+            val source=trial.archive
+            check(runCatching {verifyReplaySource(raw,false,source.dropLast(1))}.exceptionOrNull() is ImportIssue)
+            check(runCatching {verifyReplaySource(raw.replace("ПНД","ПВД"),false,source)}.exceptionOrNull() is ImportIssue)
+            val lost=items.last().id
+            suspend fun reject(transform:(TableData)->TableData) {
+                val changed=before.copy(sheets=before.sheets.map(transform))
+                check(changed!=before)
+                val issue=runCatching {db.inspect(changed)}.exceptionOrNull()
+                check(issue is ImportIssue && "SourceRow" in issue.detail) {issue.toString()}
+                check(db.exportAll().sheets==before.sheets)
+            }
+            reject {t->when(t.name) {
+                "StockItem" -> t.copy(rows=t.rows.filterNot {it[t.columns.indexOf("id")]==lost})
+                "StockMove" -> t.copy(rows=t.rows.filterNot {it[t.columns.indexOf("item")]==lost})
+                else -> t
+            }}
+            reject {t->if(t.name!="SourceRow") t else t.copy(rows=t.rows.filterNot {it[t.columns.indexOf("line")]=="3"})}
+            reject {t->if(t.name!="StockItem") t else t.copy(rows=t.rows.map {row->
+                row.toMutableList().apply {set(t.columns.indexOf("measured"),"201")}
+            })}
+        } finally {db.close()}
+    }
+}

@@ -123,6 +123,10 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         Text("Ячеек данных · "+migration.cells+" из "+MAX_CELLS+" · доступно "+(MAX_CELLS-migration.cells))
         if(migration.cells>=MAX_CELLS*9/10)
             Text("Для новых операций осталось мало места в книге. Перед переносом сохраните исходные файлы.",color=MaterialTheme.colorScheme.error)
+        if(migration.trial.same) {
+            Text("Сверено с исходным файлом · "+migration.archive.size+" строк архива")
+            Text("Повтор не изменил журнал. Исправления, исключения и последующие операции сохранены.")
+        }
         if(migration.cutoff.isNotEmpty()) Text("Дата среза · "+dateLabel(migration.cutoff))
         if(migration.statements.isNotEmpty()) WalletCheck(form,migration.statements)
         val split=migration.totals.indexOf("После переноса")
