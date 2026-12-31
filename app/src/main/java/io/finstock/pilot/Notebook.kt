@@ -202,6 +202,65 @@ internal fun filmLabel(name:String):FilmLabel {
     return FilmLabel(fields)
 }
 
+
+private const val SPLIT_WEIGHT="Пробел внутри веса"
+private const val BAD_WEIGHT="Уточните материал, веса и длины"
+private val spacedKg=Regex("""(?:^|[;:])\s*(\d+)[\s\u00A0\u202F]+(\d+)\s*кг(?=\s*(?:[;:]|[.*]?$))""",RegexOption.IGNORE_CASE)
+private val splitDigits=Regex("""\d[\s\u00A0\u202F]+\d""")
+private val filmMaterial=Regex("""(?iu)(?<!\p{L})(?:ПВД|ПНД)(?!\p{L})""")
+
+private data class ReadRolls(val values:List<RollInput> = emptyList(),val issue:String=BAD_WEIGHT)
+private fun readRolls(rest:String):ReadRolls {
+    val found=reel.findAll(rest).toList()
+    // A semicolon or colon starts another roll. Commas between two
+    // explicitly labelled weights, such as "2кг,3кг", are still valid.
+    val ambiguous=found.indices.any {k->
+        val start=if(k==0) 0 else found[k-1].range.last+1
+        val gap=rest.substring(start,found[k].range.first).trim()
+        val separator=gap.indexOfLast {it==';' || it==':'}
+        val lead=gap.substring(separator+1).trim()
+        (lead.contains('.') || lead.contains(',')) &&
+            !(k>0 && gap=="," && found[k-1].value.contains("кг",true) &&
+                found[k].value.contains("кг",true))
+    }
+    if(ambiguous) return ReadRolls(issue="Уточните вес рулона. Для доли килограмма укажите ноль перед запятой, например 0,5 кг")
+    val remains=reel.replace(rest,"").trim(' ','.',';',':','*',',')
+    val ok=runCatching {found.isNotEmpty() && remains.isEmpty() &&
+        found.zipWithNext().all { (a,b)->rest.substring(a.range.last+1,b.range.first).any {it in ";:"} || a.value.trim().endsWith(")") || a.value.trim().endsWith("кг",true) && b.value.contains("кг",true) } && !splitDigits.containsMatchIn(rest) &&
+        rest.contains("кг",true) &&
+        found.all {r->runCatching {number(r.groupValues[1],4).signum()>0 && (r.groupValues[2].isBlank() || number(r.groupValues[2]).signum()>0)}.getOrDefault(false)}
+    }.getOrDefault(false)
+    if(!ok) return ReadRolls()
+    return ReadRolls(found.map {RollInput(it.groupValues[1],it.groupValues[2])},"")
+}
+
+private fun afterPrice(line:String,price:MatchResult)=line.substring(price.range.last+1).trim().removePrefix("- ").trim()
+
+// Offer both readings only when the *entire* list becomes valid in each case.
+// A length next to a split weight could belong to either roll. Leave it for manual review.
+private fun weightOptions(line:String,price:MatchResult):List<UsageChoice> {
+    val rest=afterPrice(line,price)
+    val match=spacedKg.findAll(rest).singleOrNull() ?: return emptyList()
+    val (a,b)=match.destructured
+    val range=match.groups[1]!!.range.first..match.groups[2]!!.range.last
+    val prefix=line.trimEnd().dropLast(rest.length)
+    return listOf("Один рулон · $a,$b кг" to "$a,$b","Два рулона · $a кг и $b кг" to "$a кг; $b").map { (title,replacement)->
+        val corrected=rest.replaceRange(range,replacement)
+        val rolls=readRolls(corrected).values
+        if(rolls.isEmpty() || prefix.length+corrected.length>4096) return emptyList()
+        val total=rolls.fold(java.math.BigDecimal.ZERO) {sum,r->sum+number(r.kg)}
+        UsageChoice(title+" · по строке "+total.label()+" кг",prefix+corrected)
+    }
+}
+
+internal fun rollWeightChoices(row:SourceRow,value:String):List<UsageChoice> {
+    if(row.type!=REVIEW || row.day.isNotBlank() || !row.note.startsWith(SPLIT_WEIGHT)) return emptyList()
+    val line=cleanNote(value)
+    val size=dimensions.find(line) ?: return emptyList()
+    val price=asking.find(line,size.range.last+1) ?: return emptyList()
+    return weightOptions(line,price)
+}
+
 fun notebook(raw:String,year:Int?):List<NoteRow> {
     require(raw.length<=500000 && year?.let {it in 1900..2200}!=false)
     val result=mutableListOf<NoteRow>()
@@ -288,13 +347,13 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         }
         if(spec==null) {
             val label=heading.containsMatchIn(t) && t.none(Char::isDigit)
-            if(label) group=t
+            if(heading.containsMatchIn(t)) group=if(label) t else ""
             result.add(NoteRow(pos,source,if(label) GUIDE else REVIEW,issue=if(label) "Группа" else "Не определены характеристики"))
             continue
         }
         val prefix=t.take(spec.range.first)
-        if(prefix.endsWith('.') || prefix.endsWith(',')) {
-            result.add(NoteRow(pos,source,REVIEW,issue="Проверьте ширину и укажите целую часть перед разделителем"))
+        if(prefix.any(Char::isDigit) || prefix.trimEnd().lastOrNull()?.let {it in ".,-−+"}==true) {
+            result.add(NoteRow(pos,source,REVIEW,issue="Проверьте ширину и числа перед ней. Например, укажите 0,5 см или 12,5 см"))
             continue
         }
         val name=prefix.trim().ifBlank {group}
@@ -309,33 +368,17 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         }
         val price=asking.find(t,spec.range.last+1)
         if(price==null || t.substring(spec.range.last+1,price.range.first).trim(' ','-').isNotEmpty()) {result.add(NoteRow(pos,source,REVIEW,issue="Нет цены или состава"));continue}
-        val rest=t.substring(price.range.last+1).trim().removePrefix("- ").trim()
-        val found=reel.findAll(rest).toList()
-        // A semicolon or colon starts another roll. Commas between two
-        // explicitly labelled weights, such as "2кг,3кг", are still valid.
-        val ambiguous=found.indices.any {k->
-            val start=if(k==0) 0 else found[k-1].range.last+1
-            val gap=rest.substring(start,found[k].range.first).trim()
-            val separator=gap.indexOfLast {it==';' || it==':'}
-            val lead=gap.substring(separator+1).trim()
-            (lead.contains('.') || lead.contains(',')) &&
-                !(k>0 && gap=="," && found[k-1].value.contains("кг",true) &&
-                    found[k].value.contains("кг",true))
-        }
-        if(ambiguous) {
-            result.add(NoteRow(pos,source,REVIEW,product=name,
-                issue="Уточните вес рулона. Для доли килограмма укажите ноль перед запятой, например 0,5 кг"))
-            continue
-        }
-        val remains=reel.replace(rest,"").trim(' ','.',';',':','*',',')
-        val ok=runCatching {number(price.groupValues[1],2).signum()>0 && number(spec.groupValues[1]).signum()>0 && number(spec.groupValues[2]).signum()>0 && found.isNotEmpty() && remains.isEmpty() &&
-            found.zipWithNext().all { (a,b)->rest.substring(a.range.last+1,b.range.first).any {it in ";:"} || a.value.trim().endsWith(")") || a.value.trim().endsWith("кг",true) && b.value.contains("кг",true) } && !Regex("""\d\s+\d""").containsMatchIn(rest) &&
-            (name.contains("ПНД",true) || name.contains("ПВД",true)) && rest.contains("кг",true) &&
-            found.all {r->runCatching {number(r.groupValues[1],4).signum()>0 && (r.groupValues[2].isBlank() || number(r.groupValues[2]).signum()>0)}.getOrDefault(false)}
+        val valid=runCatching {
+            number(price.groupValues[1],2).signum()>0 && materialSize(spec.value)!=null &&
+                filmMaterial.containsMatchIn(name)
         }.getOrDefault(false)
-        val values=if(ok) found.map {RollInput(it.groupValues[1],it.groupValues[2])} else emptyList()
-        result.add(NoteRow(pos,source,if(ok) PRESENT else REVIEW,product=name,width=spec.groupValues[1],gauge=spec.groupValues[2],
-            price=price.groupValues[1],rolls=values,issue=if(ok) "" else "Уточните материал, веса и длины"))
+        val rest=afterPrice(t,price)
+        val rolls=if(valid) readRolls(rest) else ReadRolls()
+        val issue=if(valid && rolls.values.isEmpty() && splitDigits.containsMatchIn(rest) &&
+            weightOptions(t,price).isNotEmpty()) SPLIT_WEIGHT+" · проверьте исходную запись" else rolls.issue
+        result.add(NoteRow(pos,source,if(rolls.values.isNotEmpty()) PRESENT else REVIEW,
+            product=name,width=spec.groupValues[1],gauge=spec.groupValues[2],price=price.groupValues[1],
+            rolls=rolls.values,issue=issue))
     }
     require(result.isNotEmpty())
     return result

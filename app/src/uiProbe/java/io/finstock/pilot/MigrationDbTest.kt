@@ -1333,6 +1333,36 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+    @Test fun spacedWeightIsAnExplicitReversibleChoiceWithIndependentRolls()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПНД Белая\n[X] 13см45мк 280р/кг 4кг(190м);12 5кг;4кг(185м)"
+            val before=db.exportAll()
+            val preview=db.migrate(context,raw,false,opts)
+            val row=preview.archive.single {it.line==2}
+            check(preview.counts.isEmpty() && row.type==REVIEW)
+            val choices=rollWeightChoices(row,row.raw)
+            check(choices.size==2 && rollWeightChoices(row.copy(day=opts.day),row.raw).isEmpty())
+            val one=db.migrate(context,raw,false,opts.copy(edits=mapOf(2 to choices.first().corrected)))
+            check(one.counts.getValue(2).summary()=="3 рул. · 20,5 кг")
+            check(db.migrate(context,raw,false,opts).counts.isEmpty())
+            val two=db.migrate(context,raw,false,opts.copy(edits=mapOf(2 to choices.last().corrected)))
+            check(two.counts.getValue(2).summary()=="4 рул. · 25 кг")
+            check(two.counts.getValue(2).difference("4;12;4;5")==null)
+            val corrected=two.archive.single {it.line==2}
+            check(corrected.type==PRESENT && corrected.raw==row.raw && choices.last().corrected in corrected.note)
+            check(db.exportAll()==before)
+            db.replace(two.trial)
+            val items=db.stockDao().items()
+            check(items.size==4 && items.all {it.cost==null})
+            check(items.filter {it.initial=="4"}.map {it.measured}.toSet()==setOf("185","190"))
+            check(db.journal().ledger().live.isEmpty())
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+            check(db.migrate(context,raw,false,opts).trial.same)
+        } finally {db.close()}
+    }
+
 }
 
 // Shared with the report UI test. Includes a repayment on the following day.

@@ -230,16 +230,21 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
                     recheck()
                 }) {Text(if(confirmed) "Вернуть расход на сверку" else "Подтвердить только расход")}
             }
-            val variants=remainderChoices(row,form.edits[row.line] ?: row.raw)
+            val value=form.edits[row.line] ?: row.raw
+            val weights=remember(row,value) {rollWeightChoices(row,value)}
+            val variants=weights.ifEmpty {remainderChoices(row,value)}
             if(variants.isNotEmpty()) {
-                Text("Что означает первый вес? В архив попадёт только расход. Остаток не добавится на склад.")
+                Text(if(weights.isNotEmpty()) "Как прочитать вес с пробелом? Выбор пересчитает предварительные остатки. Если оба варианта неверны, исправьте строку вручную."
+                    else "Что означает первый вес? В архив попадёт только расход. Остаток не добавится на склад.")
                 for(option in variants) OutlinedButton({
+                    form.approved=false
                     form.edits=form.edits+(row.line to option.corrected)
                     form.ignored=form.ignored-row.line
                     recheck()
                 }) {Text(option.caption)}
             }
             if(row.line in form.edits) TextButton({
+                form.approved=false
                 form.massLines=form.massLines-row.line
                 form.edits=form.edits-row.line
                 recheck()
@@ -257,7 +262,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             var expanded by remember {mutableStateOf(false)}
             TextButton({expanded=!expanded}) {Text("Исправить или исключить")}
             if(expanded) {
-                var value by remember {mutableStateOf(form.edits[row.line] ?: row.raw)}
+                var value by remember(row) {mutableStateOf(form.edits[row.line] ?: row.raw)}
                 OutlinedTextField(value,{if(it.length<=4096 && it.none {ch->ch=='\n' || ch=='\r'}) value=it},singleLine=true,label={Text("Новая строка")})
                 Button({form.massLines=form.massLines-row.line;form.edits=form.edits+(row.line to value);form.ignored=form.ignored-row.line;recheck()},enabled=value.isNotBlank()) {Text("Пересчитать")}
                 TextButton({form.massLines=form.massLines-row.line;form.ignored=if(row.line in form.ignored) form.ignored-row.line else form.ignored+row.line;recheck()}) {

@@ -115,4 +115,40 @@ class NotebookTest {
             check(row.type==ARCHIVE && "0,5 кг" in row.issue && "24 шт" in row.issue)
         }
     }
+
+    @Test fun offerTwoReadingsForOneSpacedWeightOnly() {
+        val header="ПВД белая\n"
+        val prefix="[X] 17см 60мк 240р/кг "
+        fun options(line:String):List<UsageChoice> {
+            val row=notebook(header+line,null).last()
+            check(row.type==REVIEW && row.rolls.isEmpty())
+            return rollWeightChoices(SourceRow("note-test",2,row.day,row.type,line,row.issue),line)
+        }
+        for(space in listOf(" ","  ","\u00a0","\u202f")) {
+            val raw=prefix+"3,2кг(120м)3.2кг(115м);12"+space+"5кг:3,2кг;"
+            val choices=options(raw)
+            check(choices.size==2 && "22,1 кг" in choices.first().caption && "26,6 кг" in choices.last().caption)
+            val rows=choices.map {notebook(header+it.corrected,null).last()}
+            check(rows.all {it.type==PRESENT && it.price=="240"})
+            check(rows[0].rolls.map {it.kg}==listOf("3,2","3.2","12,5","3,2"))
+            check(rows[1].rolls.map {it.kg}==listOf("3,2","3.2","12","5","3,2"))
+            check(rows.all {it.rolls.take(2).map {r->r.metres}==listOf("120","115")})
+        }
+        for(rest in listOf("12 5кг(80м)","12 5кг; 4 5кг","12 5кг; .5кг","12 5кг; -1кг",
+            "0 5кг","12 0кг","12 12345кг","12 5кг остаток","2 4 5кг","12 5кг; ещё на складе"))
+            check(options(prefix+rest).isEmpty()) {rest}
+        check(options("Рукав 17см 60мк 240р/кг 12 5кг").isEmpty())
+        check(options("ПНД и ПВД 17см 60мк 240р/кг 12 5кг").isEmpty())
+    }
+
+    @Test fun brokenWidthsAndMaterialsNeverMoveStockUnderAnotherHeading() {
+        val rest="см60мк 240р/кг 5кг"
+        for(prefix in listOf("ПНД 1 7","ПВД 1.2.7","ПВД . 7","ПВД -7","ПНД −7","ПВД 5кг 7","неПНД 7")) {
+            val row=notebook(prefix+rest,null).single()
+            check(row.type==REVIEW && row.rolls.isEmpty()) {prefix}
+        }
+        val rows=notebook("ПВД\n17$rest\nПНД 2\n17$rest\nПНД\n17,5$rest",null)
+        check(rows[1].type==PRESENT && rows[3].type==REVIEW)
+        check(rows.last().product=="ПНД" && rows.last().width=="17,5" && rows.last().type==PRESENT)
+    }
 }
