@@ -171,3 +171,5 @@
 [Проверка в базе](../../app/src/uiProbe/java/io/finstock/pilot/LedgerTest.kt) · [Проверка экрана](../../app/src/uiProbe/java/io/finstock/pilot/JournalScreenTest.kt)
 
 [Результаты проверки в 0.15.149](../M15/Review-0.15.149.md) · [Контрольные тесты](../M15/Verification-0.15.149.md)
+
+[Проверка расчёта к двум срокам в 0.15.152](../M15/Review-0.15.152.md) · [Пройденные тесты](../M15/Verification-0.15.152.md)
