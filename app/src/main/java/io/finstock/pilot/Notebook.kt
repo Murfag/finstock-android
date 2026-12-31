@@ -57,6 +57,9 @@ internal data class PastRun(val kg:java.math.BigDecimal,val sizes:List<PastSize>
 private fun pastRun(value:String):PastRun {
     val body=dimensions.replaceFirst(value,"").trim()
     val m=mass.findAll(body).single()
+    // A separator before the first weight can be an omitted leading zero.
+    // Never turn ".5 kg" into five kilograms by discarding the dot.
+    require(body.take(m.range.first).none {it=='.' || it==','})
     val kg=number(m.groupValues[1],4)
     val products=made.findAll(body).toList()
     require(kg.signum()>0 && products.isNotEmpty() && m.range.first<products.first().range.first)
@@ -289,7 +292,12 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
             result.add(NoteRow(pos,source,if(label) GUIDE else REVIEW,issue=if(label) "Группа" else "Не определены характеристики"))
             continue
         }
-        val name=t.take(spec.range.first).trim().ifBlank {group}
+        val prefix=t.take(spec.range.first)
+        if(prefix.endsWith('.') || prefix.endsWith(',')) {
+            result.add(NoteRow(pos,source,REVIEW,issue="Проверьте ширину и укажите целую часть перед разделителем"))
+            continue
+        }
+        val name=prefix.trim().ifBlank {group}
         if(name.contains("ПНД",true) && name.contains("ПВД",true)) {
             result.add(NoteRow(pos,source,REVIEW,issue="Два материала в одной позиции. Уточните ПНД или ПВД"))
             continue
@@ -303,6 +311,22 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         if(price==null || t.substring(spec.range.last+1,price.range.first).trim(' ','-').isNotEmpty()) {result.add(NoteRow(pos,source,REVIEW,issue="Нет цены или состава"));continue}
         val rest=t.substring(price.range.last+1).trim().removePrefix("- ").trim()
         val found=reel.findAll(rest).toList()
+        // A semicolon or colon starts another roll. Commas between two
+        // explicitly labelled weights, such as "2кг,3кг", are still valid.
+        val ambiguous=found.indices.any {k->
+            val start=if(k==0) 0 else found[k-1].range.last+1
+            val gap=rest.substring(start,found[k].range.first).trim()
+            val separator=gap.indexOfLast {it==';' || it==':'}
+            val lead=gap.substring(separator+1).trim()
+            (lead.contains('.') || lead.contains(',')) &&
+                !(k>0 && gap=="," && found[k-1].value.contains("кг",true) &&
+                    found[k].value.contains("кг",true))
+        }
+        if(ambiguous) {
+            result.add(NoteRow(pos,source,REVIEW,product=name,
+                issue="Уточните вес рулона. Для доли килограмма укажите ноль перед запятой, например 0,5 кг"))
+            continue
+        }
         val remains=reel.replace(rest,"").trim(' ','.',';',':','*',',')
         val ok=runCatching {number(price.groupValues[1],2).signum()>0 && number(spec.groupValues[1]).signum()>0 && number(spec.groupValues[2]).signum()>0 && found.isNotEmpty() && remains.isEmpty() &&
             found.zipWithNext().all { (a,b)->rest.substring(a.range.last+1,b.range.first).any {it in ";:"} || a.value.trim().endsWith(")") || a.value.trim().endsWith("кг",true) && b.value.contains("кг",true) } && !Regex("""\d\s+\d""").containsMatchIn(rest) &&

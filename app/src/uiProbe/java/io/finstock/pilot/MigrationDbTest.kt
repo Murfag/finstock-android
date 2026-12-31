@@ -1246,6 +1246,30 @@ class MigrationDbTest {
             check(target.migrate(context,sample,true,selected).trial.same)
         } finally {target.close();db.close()}
     }
+    @Test fun fractionalReelsRequireCorrectionAndSurviveReplayWithoutRoundingUp()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПВД белая\n17см 60мк 240р/кг 0,5кг; .5кг\n18.06\n17см 60мк .5кг(24шт.30см)"
+            val before=db.exportAll()
+            val preview=db.migrate(context,raw,false,opts)
+            check(preview.counts.isEmpty())
+            check(preview.archive.filter {it.type==REVIEW}.map {it.line}==listOf(2,4))
+            check(db.exportAll()==before)
+            val corrected=opts.copy(edits=mapOf(
+                2 to "17см 60мк 240р/кг 0,5кг; 0.5кг",
+                4 to "17см 60мк 0,5кг(24шт.30см)"))
+            val accepted=db.migrate(context,raw,false,corrected)
+            check(accepted.counts.keys==setOf(2))
+            check(historyTotals(accepted.archive).single().contains("0,5 кг · 24 шт"))
+            db.replace(accepted.trial)
+            val items=db.stockDao().items()
+            check(items.size==2 && items.all {number(it.initial).compareTo(number("0,5"))==0})
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+            check(db.migrate(context,raw,false,opts).trial.same)
+        } finally {db.close()}
+    }
+
 }
 
 // Shared with the report UI test. Includes a repayment on the following day.
