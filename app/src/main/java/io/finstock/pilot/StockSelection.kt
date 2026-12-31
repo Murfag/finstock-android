@@ -81,10 +81,10 @@ internal fun Stock.clientQuote(product:Variant,rows:List<OnHand>,price:PersonalP
 internal fun StockOffer(db:PilotDb,book:Stock,product:Variant,rows:List<OnHand>,day:String) {
     val clipboard=LocalClipboardManager.current
     var client by remember {mutableStateOf("")}
-    val clients by produceState<List<Party>?>(null,db) {
-        try {value=db.tradeDao().parties().filter {it.customer}}
+    val clients by rememberLoad<List<Party>>(db) {
+        try {db.tradeDao().parties().filter {it.customer}}
         catch(e:CancellationException) {throw e}
-        catch(_:Exception) {value=emptyList()}
+        catch(_:Exception) {emptyList()}
     }
     val choices=clients.orEmpty()
     if(choices.isNotEmpty()) Choice("Цена для клиента",client,listOf("")+choices.map {it.id},{id->
