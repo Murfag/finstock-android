@@ -107,10 +107,19 @@ class JournalScreenTest {
             for(i in 1..20) check(dao.commit(Draft(kind=0,wallet="card",label="Поездка "+i,amount="1",day="2024-03-02")))
         }
         awaitText("123456798992,34 ₽")
-        ui.onNodeWithTag("book-journal").performScrollToNode(hasText("Давнее поступление"))
+        // A lazy list can compose the last entry before the entire amount is visible.
+        // Give StandardTestDispatcher a frame between bounded scroll requests.
+        val list=ui.onNodeWithTag("book-journal")
+        for(step in 0 until 12) {
+            list.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) {
+                it(0f,2000f)
+            }
+            ui.mainClock.advanceTimeBy(240)
+            if(ui.onNodeWithText("123456789012,34 ₽").isDisplayed()) break
+        }
         ui.onNodeWithText("Давнее поступление").assertIsDisplayed()
         ui.onNodeWithText("123456789012,34 ₽").assertIsDisplayed()
-        ui.onNodeWithText("Давнее поступление").performClick()
+        ui.onNodeWithText("Давнее поступление").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         awaitText("История операции")
         click("К журналу")
         awaitText("Давнее поступление")
