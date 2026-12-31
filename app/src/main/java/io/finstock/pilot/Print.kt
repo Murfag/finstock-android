@@ -272,12 +272,26 @@ private fun Paint.nextLine(text:String,from:Int,width:Float):Int {
     if(from>=text.length) return text.length
     var end=from+breakText(text,from,text.length,true,width,null).coerceAtLeast(1)
     if(end>=text.length) return text.length
-    if(text[end].isLowSurrogate()) end--
+    if(text[end].isLowSurrogate() && text[end-1].isHighSurrogate()) {
+        if(end==from+1) return end+1
+        end--
+    }
     // If the next character is a space the last word already fits. Looking
     // for an earlier space would wrap that whole word unnecessarily.
     if(text[end]==' ') return end
     val space=text.lastIndexOf(' ',end-1)
     return if(space>from+(end-from)/2) space+1 else end
+}
+
+private const val LAST_BASELINE=804f
+private const val LEADING=15f
+private const val SECTION_HEIGHT=22f
+
+// Keep a date, amount and description together. A description taller than
+// an entire page must still be allowed to flow across pages.
+internal fun movePrintedRow(y:Float,first:Float,lines:Int):Boolean {
+    val height=(lines-1)*LEADING
+    return y>LAST_BASELINE || (y+height>LAST_BASELINE && first+height<=LAST_BASELINE)
 }
 
 fun printReport(s:Snapshot):ByteArray {
@@ -293,6 +307,7 @@ fun printReport(s:Snapshot):ByteArray {
     var index=0
     var page:PdfDocument.Page?=null
     var y=0f
+    var firstBaseline=0f
     fun finish() {
         val p=page ?: return
         page=null
@@ -323,6 +338,7 @@ fun printReport(s:Snapshot):ByteArray {
         canvas.drawText(description,112f,y+4,header)
         canvas.drawText(units,565f-header.measureText(units),y+4,header)
         y+=25f
+        firstBaseline=y+SECTION_HEIGHT
     }
     fun title(table:TableData,continued:Boolean=false) {
         if(page==null || y>778f) start()
@@ -334,7 +350,7 @@ fun printReport(s:Snapshot):ByteArray {
         }
         canvas.drawRect(25f,y-14f,570f,y+6f,band)
         canvas.drawText(table.name+suffix,112f,y,section)
-        y+=22f
+        y+=SECTION_HEIGHT
     }
     try {
         for(table in s.sheets) {
@@ -344,27 +360,36 @@ fun printReport(s:Snapshot):ByteArray {
             }
             // The context row is already printed on every page.
             val rows=if(table.name=="Итоги") table.rows.drop(1) else table.rows
-            title(table)
-            for(line in rows) {
+            if(rows.isEmpty()) title(table)
+            for((i,line) in rows.withIndex()) {
                 val label=if(table.name==CARD_SHEET) {
                     val deadline=if(line[1]=="Зачислено") "" else " · срок "+(line[6] ?: "не указан")
                     (line[4]+" · "+line[3]+" · "+line[5]+" · "+line[1]+deadline).replace('\n',' ')
                 } else listOf(line[1],line[3],line.getOrNull(4)).filterNot {it.isNullOrBlank()}.joinToString("  ").replace('\n',' ')
                 var pos=0
+                val parts=mutableListOf<IntRange>()
                 do {
-                    if(y>804f) {start();title(table,true)}
+                    val end=body.nextLine(label,pos,317f)
+                    parts.add(pos until end)
+                    pos=end
+                    while(pos<label.length && label[pos]==' ') pos++
+                } while(pos<label.length)
+                if(page==null) start()
+                val rowY=if(i==0) y+SECTION_HEIGHT else y
+                val move=movePrintedRow(rowY,firstBaseline,parts.size)
+                if(move) start()
+                if(i==0 || move) title(table,i!=0)
+                for((part,span) in parts.withIndex()) {
+                    if(y>LAST_BASELINE) {start();title(table,true)}
                     val canvas=requireNotNull(page).canvas
-                    if(pos==0) {
+                    if(part==0) {
                         canvas.drawText(line[0].orEmpty(),30f,y,quiet)
                         val value=line[2] ?: if(units=="Сумма, ₽") "" else "Нет данных"
                         canvas.drawText(value,565f-body.measureText(value),y,body)
                     }
-                    val end=body.nextLine(label,pos,317f)
-                    canvas.drawText(label,pos,end,112f,y,body)
-                    pos=end
-                    while(pos<label.length && label[pos]==' ') pos++
-                    y+=15f
-                } while(pos<label.length)
+                    canvas.drawText(label,span.first,span.last+1,112f,y,body)
+                    y+=LEADING
+                }
                 // Keep 15 pt between baselines within one description, 17 pt
                 // between rows and a further 5 pt before the next section.
                 y+=2f

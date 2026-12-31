@@ -13,6 +13,17 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class ReportDbTest {
+    @Test fun keepPrintedAmountAndWrappedDescriptionOnTheSamePage() {
+        check(!movePrintedRow(804f,115f,1))
+        check(!movePrintedRow(789f,115f,2))
+        check(movePrintedRow(790f,115f,2))
+        check(movePrintedRow(776f,115f,3))
+        check(movePrintedRow(804f,115f,46))
+        check(!movePrintedRow(804f,115f,47))
+        check(!movePrintedRow(790f,128f,47))
+        check(movePrintedRow(805f,115f,100))
+    }
+
     @Test fun chartKeepsIncompleteGroupsDistinctFromZeroAndKeepsSourceRows() {
         val rows=listOf("Склад" to listOf(100L,null),"Вне" to listOf(-500L),"Аренда" to listOf(0L),
             "Поставка" to listOf(100L,123L),"Работы" to listOf(223L)).map {(name,values)->

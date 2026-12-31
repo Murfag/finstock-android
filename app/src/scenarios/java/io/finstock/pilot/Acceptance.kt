@@ -434,6 +434,23 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
             listOf(report.day,"Расход 5,73 кг · ".repeat(310)+"КОНЕЦ","125.50","Пример")))
     val file=java.io.File.createTempFile("statement-",".pdf",context.cacheDir)
     try {
+        if(layout && android.os.Build.VERSION.SDK_INT>=35) {
+            // With a single header line, row 41 would start at 795 pt. Its
+            // second line cannot fit, but the whole row fits on page two.
+            val rows=listOf(listOf(report.day,"Период","",""))+
+                List(40) {listOf(report.day,"Строка","1.00","")}+
+                listOf(listOf(report.day,"Начало "+"длинная строка ".repeat(8)+"Конец","765.43",""))
+            val table=TableData("Итоги",extra.columns,rows)
+            file.writeBytes(printReport(Snapshot(listOf(table),report.day)))
+            val input=android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+            android.graphics.pdf.PdfRenderer(input).use {pdf->
+                check(pdf.pageCount==2)
+                for(i in 0..1) pdf.openPage(i).use {page->
+                    val text=page.textContents.joinToString("") {it.text}.filterNot {it.isWhitespace()}
+                    for(token in listOf("Начало","Конец","765.43")) check((token in text)==(i==1))
+                }
+            }
+        }
         // Keep the stress rows with the monetary tables. Work logs use their own
         // units and start on a new page. Each synthetic journal fits on one page.
         val journal=report.sheets.filter {it.name=="Журнал работ"}
