@@ -209,6 +209,40 @@ abstract class Journal {
         insertContract(row)
     }
 
+    @Query(POSTED + """WHERE r.version=1 AND r.kind=2 AND b.wallet=:wallet
+        AND r.source IN ('Вручную','FinancePM')
+        AND NOT EXISTS (SELECT 1 FROM TaxPayment WHERE document=r.document)
+        AND NOT EXISTS (SELECT 1 FROM TradeLink WHERE document=r.document)
+        AND (EXISTS (SELECT 1 FROM Settlement WHERE document=r.document)
+            OR (NOT EXISTS (SELECT 1 FROM Dependency WHERE parent=r.document OR child=r.document)
+                AND NOT EXISTS (SELECT 1 FROM Contribution WHERE document=r.document)))""")
+    protected abstract suspend fun cardOrigins(wallet:String):List<Posted>
+
+    @Query("DELETE FROM Settlement WHERE wallet=:wallet AND period=:period AND document=:document")
+    protected abstract suspend fun deleteCardLink(wallet:String,period:String,document:String):Int
+
+    @Transaction
+    open suspend fun cardTransfers(terms:Contract):List<CardTransfer> =
+        ledger().cardTransfers(terms,cardOrigins(terms.wallet))
+
+    // Never create, edit or cancel a money movement while matching a statement.
+    @Transaction
+    open suspend fun matchCardTransfer(choice:CardTransfer,reason:String="") {
+        val terms=choice.terms
+        val book=ledger()
+        val fresh=book.cardTransfers(terms,cardOrigins(terms.wallet))
+            .single {it.entry.revision.document==choice.entry.revision.document}
+        check(fresh==choice)
+        val existing=fresh.linked
+        if(existing==null) {
+            check(book.wallets.any {it.id==terms.wallet && !it.archived})
+            check(book.wallets.any {it.id==terms.other && !it.archived})
+            writeSettlement(fresh.settlement(reason))
+        } else {
+            check(deleteCardLink(existing.wallet,existing.period,existing.document)==1)
+        }
+    }
+
     @Transaction
     open suspend fun settle(wallet:String,version:Int,period:String,day:String,amount:Long,interest:Long,reason:String) {
         val book=ledger()

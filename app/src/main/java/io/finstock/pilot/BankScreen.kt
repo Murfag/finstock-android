@@ -99,6 +99,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
     val statements=remember(book.contracts,wallet) {book.cardStatements(wallet)}
     var selectedEnd by remember {mutableStateOf("")}
     var calendar by remember {mutableStateOf(false)}
+    var matching by remember(wallet) {mutableStateOf<Contract?>(null)}
     val statementIndex=statements.indexOfFirst {it.end==selectedEnd}.coerceAtLeast(0)
     val contract=statements.getOrNull(statementIndex) ?: history.firstOrNull()
     val balance=book.balances.getValue(wallet)
@@ -111,7 +112,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
         if(busy) return
         busy=true
         scope.launch {
-            try { action(); edit=false; pay=null;error="" }
+            try { action(); edit=false; pay=null;matching=null;error="" }
             catch (_:Exception) {error="Проверьте условия и даты, сумму или повтор платежа. Для расхождения укажите пояснение."}
             finally {busy=false}
         }
@@ -119,7 +120,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
     fun back() {
         if(busy) return
         error=""
-        when { calendar->calendar=false; pay!=null -> pay=null; edit->edit=false; versions->versions=false;else->close() }
+        when { matching!=null->matching=null; calendar->calendar=false; pay!=null -> pay=null; edit->edit=false; versions->versions=false;else->close() }
     }
     BackHandler {back()}
     Sheet {
@@ -127,7 +128,15 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
         Text("Банковские продукты",style=MaterialTheme.typography.headlineSmall)
         if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
         val payment=pay
-        if(calendar) {
+        val matchTerms=matching
+        if(matchTerms!=null) {
+            if(contract!=matchTerms) Text("Выписка изменилась. Вернитесь и выберите её заново.")
+            else key(book,matchTerms) {
+                MatchCardScreen(book,dao,account,matchTerms,busy) {choice,reason->
+                    run {dao.matchCardTransfer(choice,reason)}
+                }
+            }
+        } else if(calendar) {
             StatementCalendar(book) {row->
                 wallet=row.wallet
                 selectedEnd=row.end
@@ -283,6 +292,9 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                             Text(dateLabel(post.revision.day)+" · "+source.name+" · "+display(requireNotNull(post.received))+
                                 if(post.fee==0L) "" else " · комиссия и проценты "+display(post.fee))
                             for(hint in c.timing(c.end,post.revision.day)) Text(hint)
+                        }
+                        OutlinedButton({matching=c;error=""},enabled=!busy) {
+                            Text("Переводы из журнала")
                         }
                         val pending=c.minimumDue?.let {(it-progress.paid()).coerceAtLeast(0L)} ?: 0L
                         Button({pay=PayForm(progress.next,pending,statement=c)},enabled=connected!=null && !busy) {

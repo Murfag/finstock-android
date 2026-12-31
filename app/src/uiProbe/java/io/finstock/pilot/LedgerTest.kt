@@ -744,4 +744,80 @@ class LedgerTest {
             check(feb.cardProgress(undone).paid()==50000L && undone.balances["bank"]==80000L)
         }
     }
+
+    @Test fun linkExistingTransferToOneStatementAndUndoWithoutMovingMoney()=runBlocking {
+        val jan=Contract("card",1,CREDIT,"bank","2024-01-01","2024-01-31",
+            minimumDue=50000,due="2024-02-05",graceAmount=80000,graceDate="2024-02-20")
+        val feb=jan.copy(version=2,start="2024-02-01",end="2024-02-29",due="2024-03-05",graceDate="2024-03-20")
+        val payment=Draft(kind=2,wallet="bank",target="card",day="2024-02-06",amount="300",fee="2,50")
+        open("already-paid").use {db->
+            val dao=db.journal()
+            dao.setup(Profile(),Wallet("card","Карта","RUB",-100000,"2023-12-01",type=CREDIT),
+                Wallet("bank","Счёт","RUB",100000,"2023-12-01"))
+            dao.saveContract(jan)
+            dao.saveContract(feb)
+            dao.commit(payment)
+            dao.commit(Draft(kind=2,wallet="bank",target="card",day="2023-12-31",amount="5"))
+            dao.commit(Draft(kind=2,wallet="card",target="bank",day="2024-02-02",amount="15"))
+            val before=dao.ledger()
+            val choice=dao.cardTransfers(jan).single()
+            val competing=dao.cardTransfers(feb).single()
+            check(choice.needsReason && choice.amount==30000L && choice.paidAfter==30000L)
+            check(runCatching {dao.matchCardTransfer(choice)}.isFailure && dao.ledger()==before)
+            dao.matchCardTransfer(choice,"Часть суммы")
+            check(dao.ledger().copy(settlements=emptyList())==before)
+            check(dao.ledger().balances==before.balances && dao.cardTransfers(feb).isEmpty())
+            for(stale in listOf(choice,competing)) check(runCatching {dao.matchCardTransfer(stale,"Дубль")}.isFailure)
+            val late=jan.cardProgress(dao.ledger())
+            check(late.left(jan.minimumDue,jan.due)==50000L && late.left(jan.graceAmount,jan.graceDate)==50000L)
+            val remove=dao.cardTransfers(jan).single()
+            val paid=remove.entry
+            dao.commit(paid.edit().copy(day="2024-02-04",amount="320",received="320",note="По выписке"))
+            check(runCatching {dao.matchCardTransfer(remove)}.isFailure)
+            val updated=dao.ledger()
+            check(jan.cardProgress(updated).left(jan.minimumDue,jan.due)==18000L)
+            check(updated.balances.getValue("bank")==68750L && updated.balances.getValue("card")==-69000L)
+            check(updated.payment("card",jan.end)?.fee==250L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+        open("already-paid").use {db->
+            val dao=db.journal()
+            val before=dao.ledger()
+            val undo=dao.cardTransfers(jan).single()
+            check(undo.linked!=null && undo.paidAfter==0L)
+            dao.matchCardTransfer(undo)
+            check(dao.ledger()==before.copy(settlements=emptyList()))
+            check(runCatching {dao.matchCardTransfer(undo)}.isFailure)
+            dao.matchCardTransfer(dao.cardTransfers(feb).single(),"Уточнили месяц")
+            check(jan.cardProgress(dao.ledger()).paid()==0L && feb.cardProgress(dao.ledger()).paid()==32000L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+            dao.commit(dao.history(payment.document).first().edit(),true)
+            check(feb.cardProgress(dao.ledger()).paid()==0L && dao.cardTransfers(feb).isEmpty())
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun cardMatchRejectsChangedTermsAndNeverDetachesStatementCreatedPayments()=runBlocking {
+        open("credit-terms").use {db->
+            val dao=db.journal()
+            val jan=Contract("card",1,CREDIT,"second","2024-01-01","2024-01-31",minimumDue=10000)
+            dao.setup(Profile(),Wallet("card","Первая","RUB",-50000,jan.start,type=CREDIT),
+                Wallet("second","Вторая","RUB",0,jan.start,type=CREDIT))
+            dao.saveContract(jan)
+            dao.commit(Draft(kind=2,wallet="second",target="card",day=jan.end,amount="100"))
+            val original=dao.cardTransfers(jan).single()
+            val revised=jan.copy(version=2,comment="Исправлено")
+            dao.saveContract(revised)
+            check(runCatching {dao.matchCardTransfer(original)}.isFailure)
+            val stale=dao.cardTransfers(revised).single()
+            dao.settle("card",2,jan.end,jan.end,10000,0,"")
+            check(runCatching {dao.matchCardTransfer(stale)}.isFailure)
+            val candidate=dao.cardTransfers(revised).single()
+            check(candidate.linked==null && candidate.entry==original.entry)
+            dao.matchCardTransfer(candidate,"Доплата")
+            dao.matchCardTransfer(dao.cardTransfers(revised).single())
+            check(dao.ledger().settlements.single().period==jan.end)
+            check(dao.ledger().balances==mapOf("card" to -30000L,"second" to -20000L))
+        }
+    }
 }

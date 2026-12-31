@@ -2027,4 +2027,40 @@ class JournalScreenTest {
         tap("Назад")
         show("31.01.2024")
     }
+
+    @Test fun creditCardReusesJournalPaymentWithoutRepostingTheFee() {
+        val db=(ui.activity.application as PilotApplication).db
+        val jan=Contract("card",1,CREDIT,"source","2024-01-01","2024-01-31",minimumDue=32500,
+            due="2024-02-05",graceAmount=70000,graceDate="2024-02-20")
+        val before=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("source","Счёт А","RUB",100000,jan.start))
+            dao.saveContract(jan)
+            dao.commit(Draft(kind=2,wallet="source",target="card",amount="325",fee="2",day="2024-02-06"))
+            dao.ledger()
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Банковские продукты")
+        tap("Переводы из журнала")
+        find("Комиссия отдельно · 2,00 RUB")
+        tap("Выбрать перевод")
+        find("Зачислено по выписке · 0,00 → 325,00 RUB")
+        tap("Привязать перевод")
+        find("Зачислено по выписке · 325,00 RUB")
+        find("Разница до обязательной суммы на дату платежа · 325,00")
+        tap("Переводы из журнала")
+        tap("Снять привязку")
+        tap("Снять без отмены перевода")
+        find("Зачислено по выписке · 0,00 RUB")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.journal().ledger()==before)
+        }
+    }
 }
