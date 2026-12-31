@@ -500,7 +500,7 @@ def read_files(stage):
                     if Path(f).suffix.lower()=='.data':
                         sources.append(data)
                     else:
-                        print('Excluded auxiliary JSON from XLS comparison',counts,flush=True)
+                        print('Excluded auxiliary JSON from XLS comparison',flush=True)
                 counts={k:len(data[k]) for k in ('accounts','transactions','transfers') if k in data}
                 print('Snapshot', stage, counts,flush=True)
                 if stage in ('debt','exchange'):
