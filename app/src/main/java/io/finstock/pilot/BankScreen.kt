@@ -97,7 +97,8 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
     val other=wallets.filter { it.currency==account.currency && it.id!=wallet }
     val history=book.contracts.filter { it.wallet==wallet }
     val statements=remember(book.contracts,wallet) {book.cardStatements(wallet)}
-    var selectedEnd by remember(wallet) {mutableStateOf("")}
+    var selectedEnd by remember {mutableStateOf("")}
+    var calendar by remember {mutableStateOf(false)}
     val statementIndex=statements.indexOfFirst {it.end==selectedEnd}.coerceAtLeast(0)
     val contract=statements.getOrNull(statementIndex) ?: history.firstOrNull()
     val balance=book.balances.getValue(wallet)
@@ -118,7 +119,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
     fun back() {
         if(busy) return
         error=""
-        when { pay!=null -> pay=null; edit->edit=false; versions->versions=false;else->close() }
+        when { calendar->calendar=false; pay!=null -> pay=null; edit->edit=false; versions->versions=false;else->close() }
     }
     BackHandler {back()}
     Sheet {
@@ -126,7 +127,13 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
         Text("Банковские продукты",style=MaterialTheme.typography.headlineSmall)
         if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
         val payment=pay
-        if(payment!=null && contract!=null) {
+        if(calendar) {
+            StatementCalendar(book) {row->
+                wallet=row.wallet
+                selectedEnd=row.end
+                calendar=false
+            }
+        } else if(payment!=null && contract!=null) {
             if(payment.statement!=null && payment.statement!=contract) {
                 Text("Условия выписки изменились. Вернитесь и проверьте платёж заново.")
                 return@Sheet
@@ -165,7 +172,13 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                 HorizontalDivider()
             }
         } else {
-            Choice("Счёт",account,wallets,{it.name}) {wallet=it.id}
+            Choice("Счёт",account,wallets,{it.name}) {
+                if(wallet!=it.id) selectedEnd=""
+                wallet=it.id
+            }
+            if(book.contracts.any {c->c.type==CREDIT && wallets.any {it.id==c.wallet}}) {
+                OutlinedButton({calendar=true},enabled=!busy) {Text("Сроки по всем картам")}
+            }
             Text(display(balance)+" "+account.currency,style=MaterialTheme.typography.titleLarge)
             if(other.isEmpty()) Text("Добавьте второй кошелёк в той же валюте для зачислений или погашения.")
             else Button({edit=true}) {Text(when {
@@ -252,6 +265,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                         if(connected!=null) Text("Откуда погашать · "+connected.name)
                         else Text("Для погашения выберите действующий счёт в условиях выписки.")
                         Text("Зачислено по выписке · "+display(progress.paid())+" "+account.currency)
+                        Text("Вся выписка, включая платежи с будущей датой. Для среза на день откройте «Сроки по всем картам».")
                         progress.left(c.minimumDue,c.due)?.let {
                             Text("Разница до обязательной суммы на дату платежа · "+display(it))
                         }

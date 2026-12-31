@@ -101,6 +101,7 @@ suspend fun acceptance(context:Context,device:Boolean) {
         check(report.table("Итоги").rows.single {it[1]?.startsWith("После налогов за час")==true}[2]=="750.00")
         check(report.table("Состав чистой прибыли").rows.map {it[2]}==listOf("4000.00","-800.00","-200.00"))
         if(device) {
+            verifyCardDates(context)
             verifyPrintedReport(context,report)
             val audit=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
             try {
@@ -361,4 +362,24 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
             file.copyTo(java.io.File(context.cacheDir,name),overwrite=true)
         }
     } finally {file.delete()}
+}
+
+private suspend fun verifyCardDates(context:Context) {
+    val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+    try {
+        val dao=db.journal()
+        val c=Contract("c",1,CREDIT,"source","2024-01-01","2024-01-31",minimumDue=35000,
+            due="2024-02-01",graceAmount=90000,graceDate="2024-02-20")
+        dao.setup(Profile(),Wallet("c","Карта","RUB",-90000,c.start,type=CREDIT),
+            Wallet("source","Счёт","RUB",120000,c.start))
+        dao.saveContract(c)
+        dao.settle(c.wallet,1,c.end,c.due,10000,150,"Часть")
+        dao.settle(c.wallet,1,c.end+"/2",c.graceDate,80000,0,"Остаток выписки")
+        val ledger=dao.ledger()
+        val then=ledger.cardCalendar(c.due).single()
+        check(then.credited==10000L && then.mandatory.gap==25000L && then.grace.gap==null)
+        val now=ledger.cardCalendar(c.graceDate).single()
+        check(now.mandatory.remaining==0L && now.mandatory.gap==25000L && now.grace.gap==0L)
+        check(!now.needsReview && ledger.balances["source"]==29850L)
+    } finally {db.close()}
 }

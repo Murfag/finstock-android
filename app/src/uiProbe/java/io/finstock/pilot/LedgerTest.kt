@@ -622,6 +622,50 @@ class LedgerTest {
         }
     }
 
+    @Test fun cardCalendarSeparatesLateMoneyAndUnknownTermsAcrossWallets()=runBlocking {
+        val jan=Contract("a",1,CREDIT,"bank","2024-01-01","2024-01-31",
+            minimumDue=30000,due="2024-02-04",graceAmount=70000,graceDate="2024-02-12")
+        val b=jan.copy(wallet="b",due="",minimumDue=50000,graceAmount=null,graceDate="")
+        val next=jan.copy(version=2,start="2024-03-01",end="2024-03-31",
+            due="2024-04-05",graceDate="2024-04-15")
+        open("card-cutoff").use {db->
+            val dao=db.journal()
+            dao.setup(Profile(),Wallet("a","Первая","RUB",-100000,jan.start,type=CREDIT),
+                Wallet("bank","Счёт","RUB",500000,jan.start))
+            dao.addWallet(Wallet("b","Вторая","RUB",-100000,jan.start,type=CREDIT))
+            dao.saveContract(jan)
+            dao.saveContract(b)
+            dao.settle("a",1,jan.end,jan.due,10000,250,"Часть")
+            dao.settle("b",1,b.end,jan.due,50000,0,"")
+            dao.saveContract(next)
+            val revised=jan.copy(version=3,minimumDue=40000)
+            dao.saveContract(revised)
+            dao.settle("a",3,jan.end+"/2","2024-02-06",30000,350,"")
+            dao.settle("a",3,jan.end+"/3",jan.graceDate,35000,0,"С запасом")
+            check(dao.commit(Draft(kind=2,wallet="bank",target="a",amount="1",day=jan.due)))
+            val book=dao.ledger()
+            check(book.cardCalendar("2023-12-31").isEmpty())
+            val before=book.cardCalendar("2024-02-03").first()
+            check(before.terms==revised && before.credited==0L && before.mandatory.gap==null)
+            val rows=book.cardCalendar(jan.due)
+            check(rows.size==2 && rows.first().mandatory==StatementTarget(40000,jan.due,30000,30000))
+            val other=rows.last()
+            check(other.terms==b && other.credited==50000L && other.needsReview)
+            check(other.mandatory.remaining==0L && other.mandatory.gap==null)
+            check(other.grace.remaining==null && other.grace.gap==null)
+            val late=book.cardCalendar("2024-02-06").first()
+            check(late.credited==40000L && late.firstOpenDate==jan.graceDate)
+            check(late.mandatory.remaining==0L && late.mandatory.gap==30000L)
+            check(late.grace.remaining==30000L && late.grace.gap==null)
+            val paid=book.cardCalendar(jan.graceDate).last()
+            check(!paid.needsReview && paid.credited==75000L && paid.grace.gap==0L)
+            check(book.cardCalendar(next.start).size==3 && book==dao.ledger())
+            dao.commit(requireNotNull(book.payment("a",jan.end+"/3")).edit(),true)
+            val after=dao.ledger().cardCalendar(jan.graceDate).first()
+            check(after.grace.gap==30000L && after.credited==40000L)
+        }
+    }
+
     @Test fun lateCardPaymentsUseTheSelectedStatementAndItsLatestRevision()=runBlocking {
         val name="statement-history"
         val since="2024-01-01"

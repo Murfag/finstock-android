@@ -817,6 +817,44 @@ class JournalScreenTest {
         }
     }
 
+    @Test fun calendarHidesFutureMoneyAndOpensTheChosenCardAndPeriod() {
+        val db=(ui.activity.application as PilotApplication).db
+        val jan=Contract("extra",1,CREDIT,"card","2024-01-01","2024-01-31",minimumDue=32500,
+            due="2024-02-05",graceAmount=70000,graceDate="2024-02-20")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("extra","Вторая карта","RUB",-100000,jan.start,type=CREDIT))
+            dao.saveContract(jan)
+            dao.settle("extra",1,jan.end,"2024-02-06",32500,100,"")
+            dao.saveContract(jan.copy(version=2,start="2024-02-01",end="2024-02-29",
+                minimumDue=50000,due="2024-03-05",graceDate="2024-03-20"))
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Банковские продукты")
+        tap("Сроки по всем картам")
+        find("Показать сроки")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("05.02.2024")
+        tap("Показать сроки")
+        find("Осталось на выбранную дату · 325,00 RUB")
+        find("На 05.02.2024 не хватало 325,00 RUB")
+        ui.onNodeWithText("Зачислено на 05.02.2024 · 325,00 RUB").assertDoesNotExist()
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("06.02.2024")
+        tap("Показать сроки")
+        find("Зачислено на 06.02.2024 · 325,00 RUB")
+        find("Осталось на выбранную дату · 0,00 RUB")
+        find("На 05.02.2024 не хватало 325,00 RUB")
+        tap("Вся выписка · Вторая карта · 31.01.2024")
+        find("Выписка 2 из 2 · сначала новые")
+        find("Зачислено по выписке · 325,00 RUB")
+    }
+
     @Test fun switchingCardStatementsKeepsPaymentWithTheChosenMonth() {
         val db=(ui.activity.application as PilotApplication).db
         val first=Contract("card",1,CREDIT,"source","2024-01-01","2024-01-31",minimumDue=32500,
