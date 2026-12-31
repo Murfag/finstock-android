@@ -222,6 +222,37 @@ class WorkshopDbTest {
         }
     }
 
+    @Test fun materialPeriodFollowsExactIssueAndClosesAmountsWithoutCountingTheNextUse()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            splitLossExample(db)
+            val raw=db.stockDao().items().single().id
+            val work=Workshop(db)
+            val batch=Production("new","p",1,"1","s","s")
+            work.start(batch)
+            work.finish(batch,Completion("second","new",1,"2026-04-09",300,"Поздний брак",totalLoss=true),
+                listOf(Usage("second",raw,"1")),emptyList(),"2026-03-31")
+            val a=db.analytics()
+            for(method in methods) {
+                val march=a.materialPeriod("2026-03-01","2026-03-31",method)
+                check(march.closing.sumKnown()==10000L && march.issued.size==2 && march.impact.isEmpty())
+                val traced=march.closing.associate {it.document to a.issueTrace(it,method,"2026-03-31")}
+                check(traced.getValue("zero").history.size==2)
+                check(traced.getValue("second").history.size==3)
+                check(traced.values.all {it.selected==5000L && it.physical==5000L && it.history.last()==it.move})
+                val mid=a.materialPeriod("2026-04-01","2026-04-08",method)
+                check(mid.sections().map {it.second.sumKnown()}==listOf(10000L,0L,5000L,5000L,700L,-5700L))
+                check(mid.closing.single().document=="second" && mid.confirmed.single().document=="zero")
+                check(mid.impact.sumKnown()==a.report("2026-04-01","2026-04-08",method).net)
+                val all=a.materialPeriod("2026-03-31","2026-04-09",method)
+                check(all.sections().map {it.second.sumKnown()}==listOf(0L,10000L,10000L,0L,1000L,-11000L))
+                check(!a.materialPeriod("2026-04-10","2026-05-31",method).visible)
+                val printed=statementRows(a,"2026-04-01","2026-04-08",method)
+                check(printed.table("Строки сверки сырья").rows.none {line->line.any {it?.contains("Поздний брак")==true}})
+            }
+            check(db.journal().ledger().live.isEmpty())
+        }
+    }
+
     @Test fun confirmedTotalLossIsExpensedOnce()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val day="2026-04-04"
@@ -250,6 +281,8 @@ class WorkshopDbTest {
                 val period=stats.report(day,day,method)
                 val lost=stats.stageAudit(stats.sales.shop.stages.single(),method,day)
                 check(lost.total==5700L && lost.extra==700L && lost.produced==null)
+                val sameDay=stats.materialPeriod(day,day,method)
+                check(sameDay.sections().map {it.second.sumKnown()}==listOf(0L,5000L,5000L,0L,700L,-5700L))
                 val export=statementRows(stats,day,day,method)
                 check(export.table("Этапы производства").rows.single()[2]=="57.00")
                 check(export.table("Выпуск").rows.isEmpty())

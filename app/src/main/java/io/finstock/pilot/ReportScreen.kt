@@ -108,6 +108,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     val customerRows=remember(model,mode,applied) {ReportLoad<CustomerClosing>()}
     val carrierRows=remember(model,mode,applied) {ReportLoad<CarrierClosing>()}
     val supplierRows=remember(model,mode,applied) {ReportLoad<SupplierClosing>()}
+    val materialRows=remember(model,mode,applied) {ReportLoad<MaterialPeriod>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
     val rows=details
     holder.SaveableStateProvider(when {doc!=null->"entry";rows!=null->"list";else->"report-"+mode}) {
@@ -127,7 +128,8 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     Text(current.title,style=MaterialTheme.typography.titleLarge)
                     Text(dateLabel(current.day)+" · "+if(current.valuation==null) rubles(current.value) else "Изменение · "+rubles(current.value))
                     current.valuation?.let {Text(it.label(applied[2]))}
-                    if(current.settlement.isNotBlank()) LoanDetails(a,current)
+                    if(current.materialMove.isNotEmpty()) MaterialMovementDetails(a,current,applied[2],parseDate(applied[1]))
+                    else if(current.settlement.isNotBlank()) LoanDetails(a,current)
                     else if(current.lot!=null) LotDetails(a,current,applied[2])
                     else if(current.purchaseRole.isNotBlank()) PurchaseDetails(a,current)
                     else when(current.origin) {
@@ -291,13 +293,18 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     val missing=times.count {it.minutes==null}
                     if(missing>0) Text("Итог неполный. Без длительности · "+missing)
                     WorkChart(times)
-                    val pending by rememberLoad<List<Figure>>(a,method,range.endInclusive) {
-                        withContext(Dispatchers.Default) {a.pendingMaterials(method,range.endInclusive)}
+                    val materials by materialRows.read(range,method) {
+                        withContext(Dispatchers.Default) {a.materialPeriod(range.start,range.endInclusive,method)}
                     }
-                    pending?.takeIf {it.isNotEmpty()}?.let {rows->
-                        Text("Сырьё до закрытия этапа · "+rubles(rows.sumKnown()),style=MaterialTheme.typography.titleMedium)
-                        Text("Уже списано со склада на "+dateLabel(range.endInclusive)+". В расходах по прибыли пока не учтено.")
-                        ReportPage(rows) {row->Text(dateLabel(row.day)+" · "+row.title+" · "+rubles(row.value))}
+                    materials?.takeIf {it.visible}?.let {period->
+                        Text("Сверка сырья без выпуска",style=MaterialTheme.typography.titleMedium)
+                        Text("По всем партиям без выпуска. К начальному остатку прибавьте списания и вычтите закрытое сырьё. Прямые затраты в остаток не входят.")
+                        for((title,lines) in period.sections()) {
+                            if(lines.isEmpty()) Text(title+" · "+rubles(0L))
+                            else metric(title,lines)
+                        }
+                        if(period.impact.isNotEmpty())
+                            Text("Потери уже учтены в общих расходах в день подтверждения. Повторно вычитать их не нужно.")
                     }
                     var expanded by rememberSaveable(applied) {mutableStateOf("")}
                     val targets=remember(s) {s.shop.plans.groupBy {it.batch to it.stage}}

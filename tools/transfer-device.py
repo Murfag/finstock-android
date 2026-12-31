@@ -534,7 +534,7 @@ def main():
         (area / "qa-layout.pdf").write_bytes(report)
         examples = area / "stage-reports"
         examples.mkdir(mode=0o700)
-        for stem in ("stage-0", "stage-1", "stage-2", "balances", "cards"):
+        for stem in ("stage-0", "stage-1", "stage-2", "balances", "cards", "materials-march", "materials-april"):
             for suffix, signature in (("pdf", b"%PDF-"), ("xlsx", b"PK")):
                 name = f"{stem}.{suffix}"
                 data = adb("exec-out", "run-as", package, "cat", "cache/" + name, binary=True)

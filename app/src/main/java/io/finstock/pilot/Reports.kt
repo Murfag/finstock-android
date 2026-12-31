@@ -85,7 +85,8 @@ enum class ReportOrigin { MONEY, SALE, CURRENT_SALE, TAX, LOSS }
 
 data class Figure(val day:String,val title:String,val value:Long?,val document:String="",val lot:Pair<String,String>?=null,
     val purchaseRole:String="",val settlement:String="",val origin:ReportOrigin=ReportOrigin.MONEY,
-    val hours:BigDecimal?=null,val taxBill:String="",val valuation:ValuationPair?=null,val purchaseThrough:String="")
+    val hours:BigDecimal?=null,val taxBill:String="",val valuation:ValuationPair?=null,val purchaseThrough:String="",
+    val materialMove:String="")
 fun List<Figure>.sumKnown():Long?=fold<Figure,Long?>(0L) {a,r->plusKnown(a,r.value)}
 data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val common:List<Figure>,
     val taxes:List<Figure>,val privateIncome:List<Figure>,val revenue:List<Figure>,val hours:BigDecimal,
@@ -232,11 +233,7 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         // Only a confirmed zero-output stage is a separate expense. Ordinary
         // scrap is already in the cost carried forward by the usable outputs.
         if(client.isBlank()) for(c in sales.shop.stages.filter {it.totalLoss && it.day in range}) {
-            val inputs=events[c.id].orEmpty().filter {it.reason==USE}
-            val amount=if(inputs.isEmpty()) null else inputs.fold<StockMove,Long?>(c.direct) {total,m->
-                plusKnown(total,e.movements[m.id])
-            }
-            common.add(Figure(c.day,"Полная потеря · "+c.batch.take(6)+" · этап "+c.stage,amount,c.id,origin=ReportOrigin.LOSS))
+            common.add(confirmedLoss(c,e))
         }
         val bills=tax.latest.filter {client.isBlank() && it.business && it.end in range}
         val obligations=bills.map {Figure(it.end,it.name,it.total,it.id,origin=ReportOrigin.TAX)}

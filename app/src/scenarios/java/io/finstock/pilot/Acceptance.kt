@@ -116,8 +116,10 @@ suspend fun acceptance(context:Context,device:Boolean) {
                 val a=loss.analytics()
                 val gap=statementRows(a,"2026-03-01","2026-03-31",methods.first())
                 val settled=statementRows(a,"2026-04-01","2026-04-30",methods.first())
-                verifyPrintedReport(context,gap,lossText=listOf("Сырьёдозакрытияэтапа","50.00"))
-                verifyPrintedReport(context,settled,lossText=listOf("Этапыпроизводства","потеря","57.00"))
+                verifyPrintedReport(context,gap,lossText=listOf("Сырьёдозакрытияэтапа","50.00","Сверкасырьябезвыпуска"),
+                    lossName="materials-march")
+                verifyPrintedReport(context,settled,lossText=listOf("Этапыпроизводства","потеря","57.00","Влияниепотерьнаприбыль","-57.00"),
+                    lossName="materials-april")
                 check(loss.inspect(Exchange.read(Exchange.write(loss.exportAll()))).same)
             }
             val stages=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
@@ -211,6 +213,9 @@ internal suspend fun splitLossExample(db:PilotDb) {
     check(snapshot().on(issue).single().quantity.label()=="1")
     val unknown=db.analytics()
     check(unknown.pendingMaterials(methods.first(),issue).single().value==null)
+    val noPrice=unknown.materialPeriod(issue,confirmed,methods.first())
+    check(noPrice.issued.sumKnown()==null && noPrice.confirmed.sumKnown()==null)
+    check(noPrice.direct.sumKnown()==700L && noPrice.impact.sumKnown()==null && noPrice.closing.isEmpty())
     check(unknown.report(confirmed,confirmed,methods.first()).net==null)
     db.completeOpeningCost(raw,10000,"Сверено")
     val stats=db.analytics()
@@ -222,6 +227,14 @@ internal suspend fun splitLossExample(db:PilotDb) {
         val row=info.table("Сырьё до закрытия этапа").rows.single()
         check(row[0]==issue && row[2]=="50.00" && !row[1].orEmpty().contains(c.note))
         check(info.sheets.none {it.name=="Этапы производства"})
+        check(info.table("Сверка сырья без выпуска").rows.map {it[2]}==listOf("0.00","50.00","0.00","50.00"))
+        val source=stats.materialPeriod(day,issue,method).closing.single()
+        val trace=stats.issueTrace(source,method,issue)
+        check(trace.history.size==2 && trace.move.day==issue && trace.selected==5000L)
+        check(trace.move.before=="2" && trace.move.after=="1" && trace.move.reference==c.id)
+        val after=statementRows(stats,"2026-04-01",confirmed,method)
+        check(after.table("Сверка сырья без выпуска").rows.map {it[2]}==
+            listOf("50.00","0.00","50.00","0.00","7.00","-57.00"))
         check(stats.pendingMaterials(method,"2026-04-03").single().value==5000L)
         check(stats.pendingMaterials(method,confirmed).isEmpty())
         val april=stats.report("2026-04-01",confirmed,method)
@@ -291,7 +304,7 @@ internal suspend fun closingExample(db:PilotDb):Snapshot {
 
 // Only this generated test report may leave the hosted CI sandbox for visual review.
 private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,balances:Boolean=false,
-                                lossText:List<String> = emptyList(),cards:Boolean=false) {
+                                lossText:List<String> = emptyList(),cards:Boolean=false,lossName:String="") {
     val layout=stage==null && !balances && !cards && lossText.isEmpty()
     val extra=TableData("Проверка переноса",report.table("Итоги").columns,
         listOf(listOf(report.day,"Проверка суммы","-92233720368547758.08","Пример"),
@@ -358,6 +371,11 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                 for(value in expected)
                     check(compact.contains(value)) {"PDF missing "+value}
             }
+        }
+        if(android.os.Build.VERSION.SDK_INT==34 && lossName.isNotEmpty()) {
+            require(lossName in listOf("materials-march","materials-april"))
+            file.copyTo(java.io.File(context.cacheDir,lossName+".pdf"),overwrite=true)
+            java.io.File(context.cacheDir,lossName+".xlsx").writeBytes(Exchange.write(report,true))
         }
         if(android.os.Build.VERSION.SDK_INT==34 && lossText.isEmpty()) {
             val name=if(cards) "cards.pdf" else if(balances) "balances.pdf" else if(stage==null) "qa-layout.pdf" else "stage-"+stage+".pdf"

@@ -694,6 +694,51 @@ class JournalScreenTest {
         awaitText("Расход 2 · остаток 0 шт")
     }
 
+    @Test fun openMaterialDrillDownHidesTheLaterLossAndReturnsToTheSamePeriod() {
+        prepareBatch()
+        val db=(ui.activity.application as PilotApplication).db
+        val source=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val batch=db.workshopDao().batches().single()
+            val raw=db.stockDao().items().single().id
+            val loss=Completion("gap",batch.id,1,"2026-04-04",700,"Апрельский брак",totalLoss=true)
+            Workshop(db).finish(batch,loss,listOf(Usage(loss.id,raw,"2")),emptyList(),"2026-03-31")
+            db.analytics().materialPeriod("2026-03-01","2026-03-31",methods.first()).closing.single()
+        }
+        fun period(first:String,last:String) {
+            listOf(first,last).forEachIndexed {index,value->
+                ui.onAllNodes(hasSetTextAction())[index]
+                    .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
+                        check(enter(androidx.compose.ui.text.AnnotatedString(value)))
+                    }
+                ui.mainClock.advanceTimeBy(100)
+            }
+            tapBatch("Рассчитать")
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Производство")
+        period("01.03.2026","31.03.2026")
+        tapBatch("Сырьё до закрытия этапа · 10,00 ₽")
+        tapBatch("31.03.2026 · "+source.title+" · 10,00 ₽")
+        revealBatch("Списание 31.03.2026 · 2 → 0 шт")
+        revealBatch("На конец периода этап не закрыт. На прибыль это списание пока не влияет.")
+        ui.onNodeWithText("Апрельский брак").assertDoesNotExist()
+        ui.onNodeWithText("04.04.2026",substring=true).assertDoesNotExist()
+        tapBatch("Назад")
+        revealBatch("Расшифровка · 10,00 ₽")
+        tapBatch("Назад")
+        revealBatch("Списано сырья за период · 10,00 ₽")
+        period("01.04.2026","04.04.2026")
+        revealBatch("Влияние потерь на прибыль · "+rubles(-1700L))
+        tapBatch("Сырьё на начало периода · 10,00 ₽")
+        tapBatch("31.03.2026 · "+source.title.substringBefore(" · без влияния")+" · 10,00 ₽")
+        revealBatch("Апрельский брак")
+        revealBatch("Материалы и прямые затраты · 17,00 ₽")
+        repeat(3) {tapBatch("Назад")}
+        revealBatch("Настройки")
+    }
+
     @Test fun lossFormChecksEarlierIssueDateBeforePosting() {
         val db=(ui.activity.application as PilotApplication).db
         reachCompletionForm()

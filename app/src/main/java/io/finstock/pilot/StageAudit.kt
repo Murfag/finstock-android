@@ -17,21 +17,8 @@ internal data class StageAudit(
 internal fun lossDates(issued:String,confirmed:String)=
     "Расход сырья · "+dateLabel(issued)+" · подтверждение потери · "+dateLabel(confirmed)
 
-// Show the historical gap without disclosing a future reason, result or direct charge.
-internal fun Analytics.pendingMaterials(method:String,end:String):List<Figure> {
-    val values=closing(method,end).movements
-    return sales.shop.stages.asSequence().filter {it.totalLoss && it.day>end}.flatMap {c->
-        events[c.id].orEmpty().asSequence().filter {it.reason==USE && it.day<=end}.map {m->
-            val item=sales.items.getValue(m.item)
-            val variant=sales.trade.item(item.variant)
-            val unit=sales.stock.catalog.typeOf(variant).unit
-            val qty=(number(m.before)-number(m.after)).label()
-            val title="Партия "+c.batch+" · этап "+c.stage+" · "+variant.name+" · "+qty+" "+unit+
-                " · "+places.getValue(item.place).name+" · "+item.id+" · без влияния на прибыль"
-            Figure(m.day,title,values[m.id],c.id)
-        }
-    }.sortedByDescending {it.day}.toList()
-}
+internal fun Analytics.pendingMaterials(method:String,end:String)=
+    materialPeriod("0001-01-01",end,method).closing
 
 // The ledger already contains the original receipt and issue charges. Reuse
 // the report's replay for FIFO and average, including intermediate products.

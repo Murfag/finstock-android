@@ -130,8 +130,17 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             table("Расчёты по займам",cash.filter {it.wallet.isLoanSettlement}.map {it.signed()})
         }
         val values=a.closing(method,last).movements
-        val pending=a.pendingMaterials(method,last)
-        if(pending.isNotEmpty()) table("Сырьё до закрытия этапа",pending)
+        val materials=a.materialPeriod(first,last,method)
+        if(materials.visible) {
+            val parts=materials.sections()
+            table("Сверка сырья без выпуска",parts.map {(name,rows)->Figure(last,name,rows.sumKnown())})
+            if(materials.closing.isNotEmpty()) table("Сырьё до закрытия этапа",materials.closing)
+            val sources=parts.flatMap {(name,rows)->rows.map {row->
+                val move=if(row.materialMove.isBlank()) "" else " · движение "+row.materialMove
+                row.copy(title=name+" · "+row.title+move)
+            }}
+            table("Строки сверки сырья",sources)
+        }
         val stages=a.sales.shop.stages.filter {it.day in first..last}
         val made=mutableMapOf<String,StageLine>()
         if(stages.isNotEmpty()) {

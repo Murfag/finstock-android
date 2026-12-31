@@ -174,6 +174,42 @@ def verify_cards(path):
         book.close()
 
 
+def verify_materials(paths):
+    labels = ("Сырьё на начало периода", "Списано сырья за период", "Закрыто по стоимости сырья",
+              "Сырьё до закрытия этапа", "Прямые затраты по потерям", "Влияние потерь на прибыль")
+    expected = ((0, 50, 0, 50), (50, 0, 50, 0, 7, -57))
+    verified = []
+    moves = set()
+    for index, path in enumerate(paths):
+        book = openpyxl.load_workbook(path)
+        try:
+            totals = list(book["Сверка сырья без выпуска"].rows)[1:]
+            require(len(totals) == len(expected[index]), "Wrong number of material totals")
+            last = ("2026-03-31", "2026-04-30")[index]
+            for pos, row in enumerate(totals):
+                require(row[0].value == last and row[1].value == labels[pos], "Wrong date or stage metric")
+                require(row[2].data_type == "n" and row[2].value == expected[index][pos], "Wrong carry or loss")
+            details = list(book["Строки сверки сырья"].rows)[1:]
+            require(len(details) == (2, 4)[index], "Unexpected material detail count")
+            for row in details:
+                require(row[2].data_type == "n" and row[3].value == "zero", "Wrong cost type or stage")
+                if " · движение " in row[1].value:
+                    moves.add(row[1].value.split(" · движение ")[-1])
+            require([r[2].value for r in details] == ([50, 50], [50, 50, 7, -57])[index], "Breakdown differs")
+            require([r[0].value for r in details] == (["2026-03-31"] * 2,
+                    ["2026-03-31"] + ["2026-04-04"] * 3)[index], "Wrong recognition date")
+            if not index:
+                require("Этапы производства" not in book.sheetnames, "Future stage in March")
+                require(not any("Причина из будущего" in str(c.value) for ws in book for row in ws for c in row),
+                        "Future reason in March")
+            require(("Сырьё до закрытия этапа" in book.sheetnames) == (index == 0), "Wrong open stock")
+            verified.append(tuple(tuple(c.value for c in row) for row in totals + details))
+        finally:
+            book.close()
+    require(len(moves) == 1 and all(moves), "Original movement reference lost")
+    return verified
+
+
 def main(folder):
     books = [folder / f"stage-{i}.xlsx" for i in range(3)]
     prices = [Decimal(60), Decimal(40), Decimal(20)]
@@ -182,13 +218,17 @@ def main(folder):
     verified = verify_balances(cutoff)
     cards = folder / "cards.xlsx"
     statements = verify_cards(cards)
+    materials = [folder / f"materials-{month}.xlsx" for month in ("march", "april")]
+    carried = verify_materials(materials)
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         result = root / "calc"
         result.mkdir()
         subprocess.run(["soffice", "-env:UserInstallation=" + (root / "profile").as_uri(),
                         "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
-                        "--outdir", result, *books, cutoff, cards], timeout=120, check=True)
+                        "--outdir", result, *books, cutoff, cards, *materials], timeout=120, check=True)
+        require(verify_materials([result / p.name for p in materials]) == carried, "Calc changed a material reference")
+        print("PASS Android XLSX and Calc materials: March 50 pending, April -57 profit, one issue")
         require(verify_cards(result / cards.name) == statements, "Calc changed card statements")
         print("PASS Android XLSX and Calc cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
         require(verify_balances(result / cutoff.name) == verified, "Calc changed balances or document links")
