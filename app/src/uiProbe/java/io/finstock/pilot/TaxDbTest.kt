@@ -354,4 +354,61 @@ class TaxDbTest {
             check(runCatching {db.taxDao().compareEvidence(state.copy(history=listOf(h2)),h2)}.isFailure)
         }
     }
+
+    @Test fun retainedOverrideRechecksSourceVersionAndLaterPaymentBeforeWrite()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val tax=TaxBook(db)
+            val day="2025-04-01"
+            val input=Draft(kind=1,wallet="card",day=day,amount="900",business=true,label="Оплата")
+            check(j.commit(input))
+            val old=TaxBill("d",1,true,regimes[0],"Сверка",day,day,day,"Пример",12000L,
+                adjustment=11500L,reason="Расчёт",source="Учебный документ")
+            val line=TaxBasis(old.id,1,input.document,1,90000L,true,"Исходная сумма")
+            tax.record(old,listOf(line))
+            val next=old.copy(version=2,reason="Уточнение")
+            check(db.taxes().retainedAdjustment(next,listOf(line.copy(version=2)),null)==null)
+            check(j.commit(j.history(input.document).first().edit().copy(amount="950")))
+            val selected=listOf(line.copy(version=2,revision=2,amount=95000L,reason="По документу"))
+            val first=db.taxes()
+            val review=checkNotNull(first.retainedAdjustment(next,selected,null))
+            check(review.paid==0L && review.previous==old)
+            check(runCatching {tax.record(next,selected)}.exceptionOrNull() is AdjustmentChanged)
+            check(runCatching {tax.recordReviewed(next,emptyList(),null,review)}.exceptionOrNull() is AdjustmentChanged)
+            check(runCatching {tax.recordReviewed(next.copy(amount=13000L),selected,null,review)}.exceptionOrNull() is AdjustmentChanged)
+            check(db.taxes().history==listOf(old))
+            tax.pay(SettlementInput("",day,11700L,"card"),mapOf(old.id to 11700L))
+            val updated=db.taxes()
+            check(runCatching {tax.recordReviewed(next,selected,null,review)}.exceptionOrNull() is AdjustmentChanged)
+            check(db.taxes()==updated)
+            val fresh=checkNotNull(updated.retainedAdjustment(next,selected,null))
+            check(fresh.paid==11700L && next.total-fresh.paid==-200L && next.amount-fresh.paid==300L)
+            tax.recordReviewed(next.copy(confirmed=true),selected,null,fresh)
+            val final=db.taxes()
+            check(final.due(final.latest.single())==-200L && final.history.last()==old)
+            check(final.payments==updated.payments && final.book.balances==updated.book.balances)
+            val comparison=db.taxDao().compareEvidence(final,final.latest.single())
+            check(comparison.differenceDelta==5000L.toBigInteger() && comparison.amountDelta==0L.toBigInteger())
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun removeOverrideOrEnterAnotherAmountWithoutReusingPreviousDecision()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val tax=TaxBook(db)
+            val old=TaxBill("x",1,true,regimes[1],"Сумма","2025-01-01","2025-12-31","2025-12-31",
+                "Услуги",6000L,adjustment=0L,reason="Первичное уточнение",source="Пример")
+            tax.record(old,emptyList())
+            val next=old.copy(version=2,amount=6600L,reason="Новая сумма")
+            val review=checkNotNull(db.taxes().retainedAdjustment(next,emptyList(),null))
+            check(review.next.total==0L)
+            check(runCatching {tax.record(next,emptyList())}.exceptionOrNull() is AdjustmentChanged)
+            check(runCatching {tax.recordReviewed(next.copy(adjustment=null),emptyList(),null,review)}.isFailure)
+            tax.record(next.copy(adjustment=5500L),emptyList())
+            tax.record(next.copy(version=3,amount=7000L,adjustment=null,reason="Снятие"),emptyList())
+            check(db.taxes().history.map {it.total}==listOf(7000L,5500L,0L))
+        }
+    }
 }

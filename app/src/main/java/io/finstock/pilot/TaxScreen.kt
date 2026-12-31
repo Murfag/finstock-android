@@ -7,7 +7,8 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 @Composable
-private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxScope?)->Unit) {
+private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
+                      save:(TaxBill,List<TaxBasis>,TaxScope?,AdjustmentReview?)->Unit) {
     val now=LocalDate.now()
     val key=remember {old?.id ?: uid()}
     var regime by remember {mutableStateOf(old?.regime ?: regimes.first())}
@@ -144,7 +145,9 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxS
             }
         }
     }
+    val lines=remember(chosen,version) {chosen.values.map {it.copy(version=version)}}
     if(old!=null) {
+        if(lines.isNotEmpty() || state.sources(old).isNotEmpty()) EvidencePreview(dao,state,old,current,lines)
         if(old.adjustment!=null) Text("Прежняя ручная корректировка · "+rubles(old.adjustment)+". Проверьте сумму после изменения источников.")
         if(adjustment.isNotBlank()) TextButton({adjustment=""}) {Text("Снять корректировку и взять исходное начисление")}
         Text(runCatching {
@@ -154,17 +157,32 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxS
     }
     val pending=chosen.values.count {it.reason.isBlank()}
     if(pending>0) Text("Не указано основание · "+pending)
-    val ready=current!=null && current.unresolved.isEmpty() && pending==0 && (!needsDecision || detach)
-    var confirmed by remember(chosen,selected,detach,regime,direction,business,name,from,to,due,source,amount,adjustment,reason,calculation) {mutableStateOf(false)}
+    val resolved=current!=null && current.unresolved.isEmpty() && pending==0 && (!needsDecision || detach)
+    val proposed=runCatching {
+        TaxBill(key,version,business,regime,name.ifBlank {regime},parseDate(from),parseDate(to),parseDate(due),
+            direction,calculation?.second?.total ?: amount.also {require(it.isNotBlank())}.let(::moneyOrZero),
+            adjustment.takeIf {it.isNotBlank()}?.let(::moneyOrZero),reason,source,rule=calculation?.first?.version ?: MANUAL_RULE)
+    }.getOrNull()
+    val review=remember(state,proposed,lines,selected,resolved) {
+        if(!resolved || proposed==null) null else state.retainedAdjustment(proposed,lines,selected)
+    }
+    var keep by remember(review,adjustment,amount,from,to,due,detach) {mutableStateOf(false)}
+    if(review!=null) {
+        Text("Исходные данные изменились. Прежняя корректировка заменит новую исходную сумму.",
+            color=MaterialTheme.colorScheme.error)
+        Text("Без корректировки · "+rubles(review.next.amount)+" · "+taxBalanceLabel(review.next.amount-review.paid))
+        Text("С корректировкой · "+rubles(review.next.total)+" · "+taxBalanceLabel(review.next.total-review.paid))
+        if(reason.isBlank()) Text("Сначала укажите причину изменения.")
+        OutlinedButton({keep=!keep},enabled=!busy && reason.isNotBlank()) {
+            Text(if(keep) "Отменить выбор корректировки" else "Оставить прежнюю корректировку")
+        }
+    }
+    var confirmed by remember(chosen,selected,detach,regime,direction,business,name,from,to,due,source,amount,adjustment,reason,calculation,keep) {mutableStateOf(false)}
     ToggleLabel("Сумма сверена с документом",confirmed) {confirmed=it}
     Button({
-        try {
-            save(TaxBill(key,version,business,regime,name.ifBlank {regime},parseDate(from),parseDate(to),parseDate(due),
-                direction,calculation?.second?.total ?: amount.also {require(it.isNotBlank())}.let(::moneyOrZero),
-                adjustment.takeIf {it.isNotBlank()}?.let(::moneyOrZero),reason,source,rule=calculation?.first?.version ?: MANUAL_RULE,confirmed=confirmed),
-                chosen.values.map {it.copy(version=version)},selected)
-        } catch (_:Exception) {error=true}
-    },enabled=ready) {Text("Записать начисление")}
+        if(proposed==null) error=true
+        else save(proposed.copy(confirmed=confirmed),lines,selected,review)
+    },enabled=!busy && resolved && (review==null || keep)) {Text("Записать начисление")}
     if(error) Text("Проверьте даты и суммы")
 }
 
@@ -235,6 +253,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
         busy=true
         scope.launch {
             try {action();data=db.taxes();selected=id;page=if(id.isEmpty()) "list" else "detail";error=""}
+            catch(_:AdjustmentChanged){error="Данные сверки изменились. Заново откройте раздел налогов и проверьте корректировку."}
             catch(_:Exception){error="Проверьте период, источник, причины и сумму. Платёж не должен быть уже связан."}
             finally {busy=false}
         }
@@ -254,7 +273,9 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
             val h=s.latest.find {it.id==selected}
             when(page) {
                 "compare"->TaxComparisonView(db,s,requireNotNull(comparing))
-                "edit"->TaxEditor(s,h) {row,basis,x->write(row.id) {book.record(row,basis,x)}}
+                "edit"->TaxEditor(db.taxDao(),s,h,busy) {row,basis,x,accepted->
+                    write(row.id) {book.recordReviewed(row,basis,x,accepted)}
+                }
                 "scope"->ScopeEditor(s,editing) {x->write("") {book.saveScope(x)}}
                 "pay"->TaxPay(s,requireNotNull(h)) {input,parts->write(h.id) {book.pay(input,parts)}}
                 "detail"->if(h!=null) {

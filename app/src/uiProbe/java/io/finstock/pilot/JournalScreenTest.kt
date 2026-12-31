@@ -2164,4 +2164,41 @@ class JournalScreenTest {
             check(IssueDraftFile(dir).load()==null)
         }
     }
+
+    @Test fun taxCorrectionShowsOriginalSelectionAndRequiresRenewedOverrideChoice() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-01"
+        val bill=TaxBill("confirm",1,true,regimes[0],"Проверка выбора",day,day,"2024-03-31",
+            "Торговля",1000L,adjustment=850L,source="Справка",reason="Уточнение")
+        val cash=Draft(kind=1,wallet="card",day=day,business=true,amount="1200",label="Заказ")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val j=db.journal()
+            check(j.commit(cash))
+            TaxBook(db).record(bill,listOf(TaxBasis(bill.id,1,cash.document,1,110000L,true,"Выписка")))
+        }
+        click("Настройки")
+        tapBatch("Налоги")
+        tapBatch("31.03.2024 · ИП · Проверка выбора · Осталось 8,50 ₽")
+        tapBatch("Уточнить начисление")
+        revealBatch("Операции к версии 1 · добавлено 0 · убрано 0 · изменено 0")
+        fun field(label:String)=ui.onNode(hasText(label) and hasSetTextAction())
+        field("Причина изменения").performTextReplacement("Учебная сверка")
+        field("Исходное начисление, ₽").performTextReplacement("12")
+        revealBatch("Без корректировки · 12,00 ₽ · Осталось 12,00 ₽")
+        revealBatch("С корректировкой · 8,50 ₽ · Осталось 8,50 ₽")
+        ui.onNodeWithText("Записать начисление").assertIsNotEnabled()
+        tapBatch("Оставить прежнюю корректировку")
+        ui.onNodeWithText("Записать начисление").assertIsEnabled()
+        field("Исходное начисление, ₽").performTextReplacement("13")
+        revealBatch("Оставить прежнюю корректировку")
+        ui.onNodeWithText("Записать начисление").assertIsNotEnabled()
+        tapBatch("Снять корректировку и взять исходное начисление")
+        tapBatch("Записать начисление")
+        revealBatch("Начислено 13,00 ₽ · оплачено 0,00 ₽")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val s=db.taxes()
+            check(s.history.size==2 && s.history.last()==bill && s.latest.single().adjustment==null)
+            check(s.sources(s.latest.single()).single().amount==110000L)
+        }
+    }
 }
