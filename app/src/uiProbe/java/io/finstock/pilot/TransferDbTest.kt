@@ -590,4 +590,22 @@ class TransferDbTest {
             check(db.exportAll()==snapshot)
         }
     }
+
+    @Test fun warehouseQuantitiesRemainNumericUnlessExcelWouldRoundThem() {
+        val q=TableData("Остаток по единицам",listOf("Дата","Статья","Количество","Единица"),
+            listOf("6.500","0.001","1234567890123456").map {listOf("2026-03-31","Тест",it,"кг")})
+        val snap=Snapshot(listOf(q))
+        val bytes=Exchange.write(snap,true)
+        check(Exchange.checkReport(bytes,snap).contains("строк 3"))
+        java.util.zip.ZipInputStream(bytes.inputStream()).use {zip->
+            while(true) {
+                val entry=requireNotNull(zip.nextEntry)
+                if(entry.name!="xl/worksheets/sheet2.xml") continue
+                val xml=zip.readBytes().decodeToString()
+                check("""t="n"><v>6.500</v>""" in xml && """t="n"><v>0.001</v>""" in xml)
+                check(">1234567890123456</t>" in xml)
+                break
+            }
+        }
+    }
 }

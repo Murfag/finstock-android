@@ -1812,4 +1812,56 @@ class JournalScreenTest {
         shown("Позиции без стоимости · 1")
         ui.onNodeWithText("Метраж по замеру · 80 м").assertDoesNotExist()
     }
+
+    @Test fun openingWarehouseExportKeepsScopeAndRequiresNewConsentOnReturn() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val cat=db.catalogDao()
+            cat.seed()
+            cat.createVariant(Variant("one","film",1,"Рулон","200","кг"),
+                mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("store","Стеллаж"))
+            dao.receive("open","one","store",day,"",START_STOCK,listOf(Intake("5",15000)))
+        }
+        fun show(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            show(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Склад")
+        tap("Оценка · По экземпляру")
+        tap("FIFO")
+        tap("Рассчитать")
+        tap("Место хранения · Все склады")
+        tap("Стеллаж")
+        tap("Сортировка · Как в отчёте")
+        tap("По сумме")
+        tap("Склад в Excel и PDF")
+        show("Отчёт по складу")
+        show("Место хранения · Стеллаж")
+        show("Сортировка остатков · По сумме")
+        ui.onNodeWithText("Выгрузить полную книгу").assertDoesNotExist()
+        ui.onNodeWithText("Отчёт Excel").assertIsNotEnabled()
+        ui.onNodeWithText("Отчёт PDF").assertIsNotEnabled()
+        ui.onNodeWithText("Сверить отчёт Excel с журналом").assertIsEnabled()
+        ui.onNode(isToggleable()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        ui.onNodeWithText("Отчёт Excel").assertIsEnabled()
+        ui.onNodeWithText("Отчёт PDF").assertIsEnabled()
+        tap("Назад")
+        show("Раздел · Склад")
+        show("Место хранения · Стеллаж")
+        show("Оценка · FIFO")
+        show("Сортировка · По сумме")
+        show("Остаток · 5 кг")
+        tap("Склад в Excel и PDF")
+        show("Отчёт по складу")
+        ui.onNodeWithText("Отчёт Excel").assertIsNotEnabled()
+    }
 }

@@ -61,18 +61,18 @@ private fun Bars(rows:List<Figure>,select:(List<Figure>)->Unit) {
 }
 
 @Composable
-fun ReportScreen(db:PilotDb,close:()->Unit) {
+internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((StockExport)->Unit)?=null,close:()->Unit) {
     val scope=journalScope()
     val focus=LocalFocusManager.current
     var model by remember {mutableStateOf<Analytics?>(null)}
-    var first by remember {mutableStateOf(dateLabel(LocalDate.now().withDayOfYear(1).toString()))}
-    var last by remember {mutableStateOf(todayLabel())}
-    var method by remember {mutableStateOf(methods.first())}
-    var client by remember {mutableStateOf("")}
+    var first by remember {mutableStateOf(dateLabel(resume?.first ?: LocalDate.now().withDayOfYear(1).toString()))}
+    var last by remember {mutableStateOf(resume?.last?.let(::dateLabel) ?: todayLabel())}
+    var method by remember {mutableStateOf(resume?.method ?: methods.first())}
+    var client by remember {mutableStateOf(resume?.returnClient.orEmpty())}
     var compareBy by remember {mutableStateOf("Деятельность")}
     var clientsBy by remember {mutableStateOf("Клиент")}
     var group by remember {mutableStateOf("Категория")}
-    var mode by remember {mutableStateOf("Бизнес")}
+    var mode by remember {mutableStateOf(if(resume==null) "Бизнес" else "Склад")}
     var details by remember {mutableStateOf<List<Figure>?>(null)}
     var statement by remember {mutableStateOf<StatementReview?>(null)}
     var creditEntry by remember {mutableStateOf<Posted?>(null)}
@@ -115,7 +115,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     val customerRows=remember(model,mode,applied) {ReportLoad<CustomerClosing>()}
     val carrierRows=remember(model,mode,applied) {ReportLoad<CarrierClosing>()}
     val supplierRows=remember(model,mode,applied) {ReportLoad<SupplierClosing>()}
-    var site by remember {mutableStateOf("")}
+    var site by remember {mutableStateOf(resume?.site.orEmpty())}
     val stockRows=remember(model,mode,applied,site) {ReportLoad<StockSummary>()}
     val materialRows=remember(model,mode,applied) {ReportLoad<MaterialPeriod>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
@@ -361,10 +361,14 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                                 a.stockTurnover(range.start,range.endInclusive,method),selected)
                         }
                     }
-                    val order=chartOrder()
+                    val order=chartOrder(resume?.order ?: "Как в отчёте")
                     val flow=movement
                     if(flow==null) LinearProgressIndicator() else {
                         metric("Стоимость на "+last,flow.balances)
+                        if(exportStock!=null) OutlinedButton({
+                            exportStock(StockExport(range.start,range.endInclusive,method,selected,
+                                if(selected.isEmpty()) "" else a.places.getValue(selected).name,order,client))
+                        },enabled=!busy) {Text("Склад в Excel и PDF")}
                         if(selected.isNotEmpty() && method!=methods.first()) {
                             val changes=remember(compare,selected) {
                                 compare.stockChanges().filter {it.lot?.second==selected}

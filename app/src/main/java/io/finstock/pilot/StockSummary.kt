@@ -41,7 +41,9 @@ internal fun Stock.positions(day:String,inventory:List<Figure>):List<StockPositi
     }
 }
 
-internal data class StockBucket(val caption:String,val lines:List<Figure>)
+internal data class StockBucket(val label:String,val amount:BigDecimal,val unit:String,val lines:List<Figure>) {
+    val caption get()=label+" · "+amount.label()+if(unit.isEmpty()) "" else " "+unit
+}
 
 internal class StockSummary(positions:List<StockPosition>,turnover:StockTurnover,private val site:String) {
     private fun selected(line:Figure)=site.isEmpty() || requireNotNull(line.lot).second==site
@@ -51,18 +53,18 @@ internal class StockSummary(positions:List<StockPosition>,turnover:StockTurnover
     val incoming=turnover.incoming.filter(::selected)
     val outgoing=turnover.outgoing.filter(::selected)
     val groups=buildList<StockBucket> {
-        fun bucket(caption:String,rows:List<StockPosition>) {
-            if(rows.isNotEmpty()) add(StockBucket(caption,rows.map {it.line()}))
+        fun bucket(label:String,amount:BigDecimal,unit:String,rows:List<StockPosition>) {
+            if(rows.isNotEmpty()) add(StockBucket(label,amount,unit,rows.map {it.line()}))
         }
         for((unit,rows) in items.groupBy {it.unit}.toSortedMap()) {
-            bucket("Остаток · "+rows.sumOf {it.quantity}.label()+" "+unit,rows)
+            bucket("Остаток",rows.sumOf {it.quantity},unit,rows)
         }
         val measured=items.filter {it.measured!=null}
         val estimated=items.filter {it.estimated!=null}
-        bucket("Метраж по замеру · "+measured.sumOf {requireNotNull(it.measured)}.label()+" м",measured)
-        bucket("Расчётный метраж · "+estimated.sumOf {requireNotNull(it.estimated)}.label()+" м",estimated)
-        bucket("Без метража · "+items.sumOf {it.missingLength}+" экз.",items.filter {it.missingLength>0})
+        bucket("Метраж по замеру",measured.sumOf {requireNotNull(it.measured)},"м",measured)
+        bucket("Расчётный метраж",estimated.sumOf {requireNotNull(it.estimated)},"м",estimated)
+        bucket("Без метража",items.sumOf {it.missingLength}.toBigDecimal(),"экз.",items.filter {it.missingLength>0})
         val missing=items.filter {it.figure.value==null}
-        bucket("Позиции без стоимости · "+missing.size,missing)
+        bucket("Позиции без стоимости",missing.size.toBigDecimal(),"",missing)
     }
 }

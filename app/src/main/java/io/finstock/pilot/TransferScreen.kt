@@ -13,7 +13,7 @@ import kotlinx.coroutines.*
 import java.time.LocalDate
 
 @Composable
-fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
+internal fun TransferScreen(app:PilotApplication,visible:Boolean,warehouse:StockExport?=null,close:()->Unit) {
     val context=LocalContext.current
     val resolver=context.contentResolver
     val scope=journalScope()
@@ -90,6 +90,18 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         operation="check-report"
         chosen(uri)
     }
+    suspend fun reportSnapshot():Snapshot {
+        val request=warehouse
+        val start=from
+        val end=to
+        val valuation=method
+        val selected=client
+        return withContext(Dispatchers.Default) {
+            val model=db.analytics()
+            if(request!=null) stockStatement(model,request)
+            else statementRows(model,parseDate(start),parseDate(end),valuation,selected)
+        }
+    }
     fun read(uri:Uri)=requireNotNull(resolver.openInputStream(uri)).use {it.bounded()}
     LaunchedEffect(file,visible) {
         val uri=file
@@ -98,15 +110,8 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         task {
             when(operation) {
                 "check-report"->{
-                    val first=parseDate(from)
-                    val last=parseDate(to)
-                    val selected=client
-                    val valuation=method
-                    withContext(Dispatchers.IO) {
-                        val bytes=read(uri)
-                        val source=statementRows(db.analytics(),first,last,valuation,selected)
-                        Exchange.checkReport(bytes,source)
-                    }
+                    val source=reportSnapshot()
+                    withContext(Dispatchers.IO) {Exchange.checkReport(read(uri),source)}
                 }
                 "transfer-check"->{
                     transferCheck=withContext(Dispatchers.IO) {
@@ -145,9 +150,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                     if(test.same) "Полное совпадение, загрузка не требуется" else "Пробная загрузка прошла. Текущие записи сохранены."
                 }
                 "backup","export","report","pdf"->{
-                    val snap=if(operation=="report" || operation=="pdf") withContext(Dispatchers.Default) {
-                        statementRows(db.analytics(),parseDate(from),parseDate(to),method,client)
-                    } else db.exportAll()
+                    val snap=if(operation=="report" || operation=="pdf") reportSnapshot() else db.exportAll()
                     val count=withContext(Dispatchers.IO) {
                         val bytes=when(operation) {
                             "backup"->FullBackup.seal(snap,key)
@@ -236,9 +239,23 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
             return@Sheet
         }
         TextButton({leave()},enabled=!busy) {Text(if(pending) "Отменить загрузку" else "Назад")}
-        Text("Обмен файлами",style=MaterialTheme.typography.headlineSmall)
+        Text(if(warehouse==null) "Обмен файлами" else "Отчёт по складу",style=MaterialTheme.typography.headlineSmall)
         if(status.isNotBlank()) Text(status)
         if(busy) {LinearProgressIndicator();return@Sheet}
+        if(warehouse!=null) {
+            Text(warehouse.scope,style=MaterialTheme.typography.titleMedium)
+            Text(dateLabel(warehouse.first)+" — "+dateLabel(warehouse.last))
+            Text("Оценка · "+warehouse.method)
+            Text("Сортировка остатков · "+warehouse.order)
+            Text("В файле будут остатки, поступления, выбытия, стоимость и количество. Для изменения отбора вернитесь в отчёт.")
+            ToggleLabel("Файлы Excel и PDF будут доступны без пароля",consent) {consent=it}
+            Button({operation="report";excel.launch("Stock-"+warehouse.last+".xlsx")},enabled=consent) {Text("Отчёт Excel")}
+            Button({operation="pdf";pdf.launch("Stock-"+warehouse.last+".pdf")},enabled=consent) {Text("Отчёт PDF")}
+            HorizontalDivider()
+            Text("Для сверки используйте те же склад, даты, метод и сортировку. Просмотр файла не меняет журнал.")
+            OutlinedButton({reportInput.launch(arrayOf("*/*"))}) {Text("Сверить отчёт Excel с журналом")}
+            return@Sheet
+        }
         val prepared=form.result
         if(prepared!=null && !prepared.trial.same && !form.retry) {
             OutlinedButton({task {
@@ -346,7 +363,7 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
         if(names.isNotEmpty()) Choice("Клиент для отчёта",client,listOf("")+names.keys,
             {if(it.isEmpty()) "Все" else names[it].orEmpty()}) {client=it}
         if(client.isNotEmpty()) Text("Только итоги и сделки выбранного клиента. Общие расходы, остатки и другие кошельки не выгружаются.")
-        else Text("Общий отчёт включает личные и предпринимательские операции, остатки и долги.")
+        else Text("Общий отчёт включает личные и предпринимательские операции, остатки и долги. Для отдельного склада выберите «Отчёты» → «Склад» → «Склад в Excel и PDF».")
         val ready=consent && clients!=null && (client.isEmpty() || client in names)
         Button({operation="report";excel.launch("Report-"+LocalDate.now()+".xlsx")},enabled=ready) {Text("Отчёт Excel")}
         Button({operation="pdf";pdf.launch("Report-"+LocalDate.now()+".pdf")},enabled=ready) {Text("Отчёт PDF")}
