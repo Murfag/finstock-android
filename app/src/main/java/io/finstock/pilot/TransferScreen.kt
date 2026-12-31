@@ -148,6 +148,22 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                     replace=false
                     if(test.same) "Полное совпадение, загрузка не требуется" else "Пробная загрузка прошла. Текущие записи сохранены."
                 }
+                "trial-report"->{
+                    val stage=form.result
+                    if(stage==null || preview!=stage.trial || checkFailed)
+                        throw ImportIssue("Откройте пробную ведомость заново")
+                    val count=withContext(Dispatchers.IO) {
+                        if(db.exportAll().sheets!=stage.trial.original.sheets)
+                            throw ImportIssue("Журнал изменился. Повторите пробу перед выгрузкой.")
+                        val book=form.trialReport()
+                        val bytes=Exchange.write(book,true)
+                        Exchange.checkReport(bytes,book)
+                        requireNotNull(resolver.openOutputStream(uri,"wt")).use {it.write(bytes)}
+                        check(read(uri).contentEquals(bytes))
+                        book.sheets.size
+                    }
+                    "Пробная ведомость сохранена и проверена · листов данных "+count+". Журнал не изменён."
+                }
                 "backup","export","report","pdf"->{
                     val snap=if(operation=="report" || operation=="pdf") reportSnapshot() else db.exportAll()
                     val count=withContext(Dispatchers.IO) {
@@ -274,6 +290,12 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                 checkFailed=false
                 result.summary()
             }},enabled=!form.pendingRub) {Text("Проверить повтор и возврат")}
+            key(prepared) {
+                TrialExport(!checkFailed && !form.pendingRub) {
+                    operation="trial-report"
+                    excel.launch("FinStock-trial-"+prepared.cutoff+".xlsx")
+                }
+            }
             if(checkFailed) Text("Проверка не завершена. Повторите её или закройте сверку и откройте файл заново.",
                 color=MaterialTheme.colorScheme.error)
         }

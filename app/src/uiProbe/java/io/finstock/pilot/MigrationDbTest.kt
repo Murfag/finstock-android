@@ -13,6 +13,64 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class MigrationDbTest {
+    @Test fun trialSpreadsheetSeparatesControlsFromProfileAndBlocksObsoleteChecks()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            val before=db.exportAll()
+            val review=db.migrate(context,financeLoanSample,true,opts)
+            val enabled=review.archive.filter {it.type==LOAN_REVIEW}.map {it.line}.toSet()
+            val trial=db.migrate(context,financeLoanSample,true,opts.copy(loans=enabled))
+            val form=MigrationForm().apply {
+                pm=true
+                raw=financeLoanSample
+                result=trial
+                requireAll(true)
+                compareBalance("11","9701")
+                checkLoan("loan-out","300")
+            }
+            val report=form.trialReport()
+            check(report.table("Счета").rows.single().last()=="Расхождение")
+            val debts=report.table("Займы").rows
+            check(debts.single {it[0]=="loan-out"}.drop(1)==listOf("Вам должны","300,00","300","Совпало"))
+            check(debts.single {it[0]=="loan-in"}.last()=="Без сверки")
+            check(report.table("Изменения").rows.map {it.single()}==trial.changes)
+            check(report.sheets.none {it.name in listOf("Wallet","SourceRow")})
+            val bytes=Exchange.write(report,true)
+            Exchange.checkReport(bytes,report)
+            check(runCatching {Exchange.read(bytes)}.exceptionOrNull() is ImportIssue)
+            form.compareBalance("11","9700")
+            check(runCatching {Exchange.checkReport(bytes,form.trialReport())}.exceptionOrNull() is ImportIssue)
+            form.updateRub(3,"20")
+            check(runCatching {form.trialReport()}.exceptionOrNull() is ImportIssue)
+            form.reopenOptions()
+            check(runCatching {form.trialReport()}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll().sheets==before.sheets)
+        }
+    }
+
+    @Test fun trialSpreadsheetListsEachRollAndDistinguishesWeightOnlyChecks()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val raw="ПНД Белая\n13см45мк 300р/кг 4кг(190м);4кг(185м)"
+            val trial=db.migrate(context,raw,false,opts)
+            val form=MigrationForm().apply {result=trial}
+            val item=trial.counts.getValue(2)
+            form.countLine(2,item,"4;4")
+            val first=form.trialReport()
+            check(first.table("Наличие").rows.single().last()=="Совпало только по весу")
+            val rolls=first.table("Рулоны").rows
+            check(rolls.size==2 && rolls.map {it[2]}==listOf("4","4"))
+            check(rolls.map {it[3]}.toSet()==setOf("185","190"))
+            form.countLine(2,item,"4(185);4(190)")
+            val report=form.trialReport()
+            check(report.table("Наличие").rows.single().last()=="Совпало")
+            Exchange.checkReport(Exchange.write(report,true),report)
+            form.beginTrial()
+            check(runCatching {form.trialReport()}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll().sheets==before.sheets)
+        }
+    }
+
     @Test fun reopeningFinanceTrialDropsApprovalsAndRebuildsGapInNewZone()=runBlocking {
         val original=org.json.JSONObject(financeLoanSample).apply {
             getJSONArray("arrear_transaction_relations").put(

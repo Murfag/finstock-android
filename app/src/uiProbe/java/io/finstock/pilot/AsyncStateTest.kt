@@ -129,6 +129,25 @@ class AsyncStateTest {
         ui.mainClock.advanceTimeBy(100)
     }
 
+    @Test fun plainTrialWorkbookNeedsItsOwnConsentForEachSave() {
+        var writes=0
+        var allowed by mutableStateOf(false)
+        ui.setContent {androidx.compose.foundation.layout.Column {
+            TrialExport(allowed) {writes++}
+        }}
+        val action=ui.onNodeWithText("Ведомость пробы в Excel")
+        action.assertIsNotEnabled()
+        ui.onNode(isToggleable()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        ui.mainClock.advanceTimeBy(100)
+        action.assertIsNotEnabled()
+        ui.runOnIdle {allowed=true}
+        ui.mainClock.advanceTimeBy(100)
+        action.assertIsEnabled().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        ui.mainClock.advanceTimeBy(100)
+        action.assertIsNotEnabled()
+        check(writes==1)
+    }
+
     @Test fun migrationParameterResetNeedsConfirmationAndClearsPendingValuation() {
         val snapshot=Snapshot(emptyList())
         val stage=MigrationTrial(TransferPreview(snapshot,snapshot,emptyList()),emptyList(),emptyList())
