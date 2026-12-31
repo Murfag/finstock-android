@@ -11,9 +11,12 @@ from pathlib import Path
 
 PKG = "com.finperssaver"
 report = []
+input_counts = dict(tap=0, text=0, keyevent=0, swipe=0)
 
 
 def shell(*args):
+    if len(args)>1 and args[0]=='input' and args[1] in input_counts:
+        input_counts[args[1]] += 1
     return subprocess.check_output(["adb", "shell", *map(str, args)], timeout=25).decode().strip()
 
 
@@ -21,7 +24,7 @@ def snapshot(label):
     time.sleep(.55)
     for _ in range(6):
         raw = ''
-        if os.getenv('SCENARIO') in ('settings','reports','search','archive') and label in {'search-tools','search-filter','search-ready','search-text','search-value','archive-wallet','commit-archive','calendar','calendar-day','budget-types','budget-wallet','periods','operation-kinds','budget-monthly',
+        if os.getenv('SCENARIO') in ('settings','reports','search','archive') and label in {'wallet-filter','wallet-options','wallet-pick','wallet-checked','wallet-toggle','search-tools','search-filter','search-ready','search-text','search-value','archive-wallet','commit-archive','calendar','calendar-day','budget-types','budget-wallet','periods','operation-kinds','budget-monthly',
                      'monthly','budget-selected','limit','pilot','budget-save','partial-limit','over-limit','budget-detail'}:
             output = shell('am','instrument','-w','io.finstock.windowprobe/.WindowProbe')
             hit = re.search(r'tree64=([A-Za-z0-9+/=]+)',output)
@@ -818,10 +821,67 @@ def growth(nodes):
         expect_amount(nodes,amount,'expense comparison')
 
 
+def measured_expense(account, amount, route, description=None):
+    # Start on the main screen. Don't mix taps, text input and closing the IME.
+    nodes=restart()
+    if not home(nodes):
+        raise RuntimeError("Unexpected start for "+route)
+    first=len(report)
+    before=input_counts.copy()
+    result=record(nodes,'Расходы',amount,'Другое',account=account,description=description)
+    steps=[v['step'] for v in report[first:]]
+    if not home(result) or not steps or steps[-1]!='save-Расходы':
+        raise RuntimeError("Unconfirmed return to home for "+route)
+    counts={k:v-before[k] for k,v in input_counts.items()}
+    print('ROUTE',route,json.dumps(counts,sort_keys=True),'steps',','.join(steps),flush=True)
+    return result
+
+
+def wallet_filter_trial():
+    journal=action(restart(),'Денежные перемещения','filter-before')
+    expect_amount(journal,r'125[.,]50 ₽','first payment')
+    expect_amount(journal,r'800[.,]00 ₽','second payment')
+    tool=next((x for x in journal if x['tap'] and x['widget']=='Button'
+               and x['point'][1]<270 and x['point'][0]>950),None)
+    if not tool:
+        raise RuntimeError("No filter menu")
+    def observe(items, label):
+        print("FILTER",label,[(x['label'][:60],x['id']) for x in items if x['label'] or x['id']=='btn_check'][:24],flush=True)
+        return items
+    nodes=observe(tap(tool,'wallet-filter'),'menu')
+    by_wallet=find(nodes,'По кошельку|По кошелькам')
+    if not by_wallet:
+        print('FILTER unavailable, no wallet control')
+        return
+    nodes=observe(tap(by_wallet,'wallet-toggle'),'toggle')
+    if not find(nodes,'Pilot'):
+        selector=find(nodes,'Выбрать кошел[её]к|Кошел[её]к|Все кошельки|Выбрать')
+        if selector:
+            nodes=observe(tap(selector,'wallet-options'),'options')
+    account=find(nodes,'Pilot')
+    if not account:
+        print('FILTER unavailable, no wallet choice')
+        return
+    nodes=observe(tap(account,'wallet-pick'),'pick')
+    submit=next((x for x in nodes if x['id']=='btn_check' and x['tap']),None)
+    if submit:
+        nodes=observe(tap(submit,'wallet-checked'),'checked')
+    final=observe(snapshot('wallet-result'),'result')
+    if find(final,r'125[.,]50 ₽') and not find(final,r'800[.,]00 ₽'):
+        print('FILTER verified Pilot only')
+    else:
+        print('FILTER single-wallet result unconfirmed')
+
+
 def search_trial(nodes):
     wallet(nodes)
-    record(restart(),'Расходы','125.50','Другое',description='Metro')
-    record(restart(),'Расходы','800','Другое',description='Taxi')
+    wallet(restart(),'Spare','1000')
+    measured_expense('Pilot','125.50','two-first','Metro')
+    measured_expense('Spare','800','two-second','Taxi')
+    accounts=action(restart(),'Кошельки','filter-wallets')
+    expect_amount(accounts,r'9\s*874[.,]50 ₽','Pilot after two entries')
+    expect_amount(accounts,r'200[.,]00 ₽','Spare after two entries')
+    print('ROUTE balances verified 9874.50 and 200.00',flush=True)
     journal=action(restart(),'Денежные перемещения','search-journal')
     expect_amount(journal,r'125[.,]50 ₽','journal')
     expect_amount(journal,r'800[.,]00 ₽','journal')
@@ -840,7 +900,11 @@ def search_trial(nodes):
     nodes=snapshot('search-value')
     submit=next((x for x in nodes if x['id']=='btn_check' and x['tap']),None)
     if not submit or not find(nodes,'.*Metro.*'):
-        raise RuntimeError('Unconfirmed search term')
+        if not find(nodes,r'.*(недоступ|интернет|повторить|полн[а-я]+ версии).*'):
+            raise RuntimeError('Unconfirmed search term')
+        print('TEXT input unavailable. No subscription or network enabled.',flush=True)
+        wallet_filter_trial()
+        return
     tap(submit,'search-apply')
     nodes=snapshot('search-filtered')
     if find(nodes,r'125[.,]50 ₽') and not find(nodes,r'800[.,]00 ₽'):
@@ -848,11 +912,12 @@ def search_trial(nodes):
     else:
         print('Description-only result unconfirmed, see search-filtered')
     action(restart(),'Кошельки','balance-after-filter')
+    wallet_filter_trial()
 
 
 def archive_trial(nodes):
     wallet(nodes)
-    record(restart(),'Расходы','125.50','Другое')
+    measured_expense('Pilot','125.50','one-first','Metro')
     wallet(restart(),'Spare','50')
     nodes=action(restart(),'Кошельки','original-wallets')
     expect_amount(nodes,r'9\s*874[.,]50 ₽','before rename')
