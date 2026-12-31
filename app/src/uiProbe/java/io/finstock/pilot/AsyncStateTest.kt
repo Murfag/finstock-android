@@ -119,6 +119,16 @@ class AsyncStateTest {
         ui.onNodeWithText("Свернуть счета · совпало 2 из 2").assertExists()
     }
 
+    // This suite checks state, not keyboard focus. Keep IME events off the
+    // simulated clock when a filter removes or replaces the results below it.
+    private fun setField(index:Int,value:String) {
+        ui.onAllNodes(hasSetTextAction())[index]
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
+                check(enter(androidx.compose.ui.text.AnnotatedString(value)))
+            }
+        ui.mainClock.advanceTimeBy(100)
+    }
+
     @Test fun archiveChecksNarrowToSourceRowsAndClearThePreviousSearch() {
         val form=MigrationForm().apply {
             archive=listOf(
@@ -139,7 +149,7 @@ class AsyncStateTest {
         find(form.archive[0].raw)
         ui.onNodeWithText(form.archive[1].raw).assertDoesNotExist()
         ui.onNodeWithText("Блокнот").assertDoesNotExist()
-        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("0.001")
+        setField(0,"0.001")
         tap("Категория не определена · 1")
         find(form.archive[1].raw)
         ui.onNodeWithText(form.archive[0].raw).assertDoesNotExist()
@@ -160,16 +170,16 @@ class AsyncStateTest {
             ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         }
         ui.setContent {androidx.compose.foundation.layout.Column {FinanceDayReview(pairs)}}
-        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("01.01.2024")
+        setField(0,"01.01.2024")
         tap("Сравнить остатки")
         find("Карта · ID 11 · RUB · разница 125,50")
         tap("Отличия движений по ID")
         find("Операция ID a")
-        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("wrong/zone")
+        setField(1,"wrong/zone")
         ui.onNodeWithText("Операция ID a",substring=true).assertDoesNotExist()
         ui.onNodeWithText("Сравнить остатки").assertIsNotEnabled()
-        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("UTC")
-        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("02.01.2024")
+        setField(1,"UTC")
+        setField(0,"02.01.2024")
         tap("Сравнить остатки")
         find("Карта · ID 11 · RUB · разница 0,00 · отличий движений 1")
         tap("Только различия и спорные счета")

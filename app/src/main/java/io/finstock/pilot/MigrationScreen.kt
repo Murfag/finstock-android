@@ -2,6 +2,7 @@ package io.finstock.pilot
 
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.text.selection.SelectionContainer
 
 class MigrationForm {
@@ -106,6 +107,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     var page by remember(rows) {mutableIntStateOf(0)}
     var query by remember(rows) {mutableStateOf("")}
     var fieldCheck by remember(rows) {mutableStateOf<PmCheckGroup?>(null)}
+    val inputFocus=LocalFocusManager.current
     val hasFinance=remember(rows) {rows.any {it.source.startsWith("pm-")}}
     val filtered=remember(rows,filter,query,fieldCheck) {
         val source=fieldCheck?.items?.keys?.toList() ?: rows
@@ -137,6 +139,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     }
     Text(groups.entries.joinToString(" · ") {it.key+" "+it.value})
     if(hasFinance) FinanceChecks(rows,fieldCheck) {issue->
+        inputFocus.clearFocus()
         fieldCheck=issue
         filter="Все"
         query=""

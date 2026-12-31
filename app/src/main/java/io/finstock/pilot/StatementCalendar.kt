@@ -3,6 +3,7 @@ package io.finstock.pilot
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -12,6 +13,7 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun StatementCalendar(book:Ledger,open:(Contract)->Unit) {
+    val focus=LocalFocusManager.current
     var through by rememberSaveable {mutableStateOf(LocalDate.now().toString())}
     var raw by rememberSaveable {mutableStateOf(dateLabel(through))}
     var onlyOpen by rememberSaveable {mutableStateOf(false)}
@@ -19,8 +21,9 @@ internal fun StatementCalendar(book:Ledger,open:(Contract)->Unit) {
     Text("Сроки по всем картам",style=MaterialTheme.typography.titleLarge)
     Field(raw,"На дату · ДД.ММ.ГГГГ") {raw=it}
     Row {
-        Button({through=requireNotNull(date)},enabled=date!=null) {Text("Показать сроки")}
+        Button({focus.clearFocus();through=requireNotNull(date)},enabled=date!=null) {Text("Показать сроки")}
         TextButton({
+            focus.clearFocus()
             through=LocalDate.now().toString()
             raw=dateLabel(through)
         }) {Text("Сегодня")}

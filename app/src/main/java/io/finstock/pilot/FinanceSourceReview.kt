@@ -2,6 +2,7 @@ package io.finstock.pilot
 
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalFocusManager
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +72,7 @@ internal fun FinanceSourceReview(report:PmComparison) {
 internal fun FinanceDayReview(pairs:List<PmAccountPair>) {
     var date by remember {mutableStateOf(dateLabel(LocalDate.now().toString()))}
     var zone by remember {mutableStateOf("Europe/Moscow")}
+    val focus=LocalFocusManager.current
     var applied by remember(pairs) {mutableStateOf<Pair<LocalDate,ZoneId>?>(null)}
     Text("Укажите день включительно и часовой пояс исходного журнала. Проверьте их перед расчётом.")
     Field(date,"Дата среза ДД.ММ.ГГГГ") {date=it;applied=null}
@@ -78,7 +80,7 @@ internal fun FinanceDayReview(pairs:List<PmAccountPair>) {
     val day=runCatching {LocalDate.parse(parseDate(date))}.getOrNull()
     val tz=runCatching {ZoneId.of(zone.trim())}.getOrNull()
     if(day==null || tz==null) Text("Проверьте дату и часовой пояс.",color=MaterialTheme.colorScheme.error)
-    Button({applied=requireNotNull(day) to requireNotNull(tz)},enabled=day!=null && tz!=null) {
+    Button({focus.clearFocus();applied=requireNotNull(day) to requireNotNull(tz)},enabled=day!=null && tz!=null) {
         Text("Сравнить остатки")
     }
     val selection=applied ?: return

@@ -22,11 +22,11 @@ def screen():
     return [n.attrib for n in root.iter("node") if n.get("package") == PACKAGE]
 
 
-def find(description, match, index=0):
+def find(description, match, index=0, ready=None):
     end = time.monotonic() + 55
     while time.monotonic() < end:
         nodes = [n for n in screen() if match(n)]
-        if len(nodes) > index:
+        if len(nodes) > index and (ready is None or ready(nodes[index])):
             return nodes[index]
         time.sleep(0.7)
     window = adb("shell", "dumpsys", "window")
@@ -62,11 +62,17 @@ def credentials(first):
     for index in range(2 if first else 1):
         field = find("secret field", lambda n: n["class"] == "android.widget.EditText", index)
         tap(field)
+        # Wait for the selected editor to take focus on a cold emulator.
+        # Do not inspect, persist or print a field value.
+        find("focused secret field", lambda n: n["class"] == "android.widget.EditText",
+             index, ready=lambda n: n.get("focused") == "true")
         adb("shell", "input", "text", "184203")
         hide_keyboard()
     if first:
         tap(find("saved confirmation", lambda n: n.get("checkable") == "true"))
-    tap(text("Сохранить PIN" if first else "Войти"))
+        find("confirmed backup", lambda n: n.get("checkable") == "true" and n.get("checked") == "true")
+    action = "Сохранить PIN" if first else "Войти"
+    tap(find("enabled PIN action", lambda n: n["text"] == action and n.get("enabled") == "true"))
 
 
 class ColdLauncherAnr(RuntimeError):
