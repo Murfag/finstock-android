@@ -149,6 +149,10 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         }
         val values=a.closing(method,last).movements
         val materials=a.materialPeriod(first,last,method)
+        a.lossTiming(first,r)?.let {example->
+            table("Сравнение дат потерь",example.monthly(last))
+            table("Потери с разными датами",example.moved)
+        }
         if(materials.visible) {
             val parts=materials.sections()
             table("Сверка сырья без выпуска",parts.map {(name,rows)->Figure(last,name,rows.sumKnown())})

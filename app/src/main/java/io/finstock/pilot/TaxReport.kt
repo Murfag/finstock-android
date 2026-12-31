@@ -87,7 +87,7 @@ internal fun TaxReportDetails(taxes:Taxes,row:Figure,through:String,first:String
         HorizontalDivider()
         Text("Сверка за период",style=MaterialTheme.typography.titleMedium)
         Text("На начало · "+rubles(p.opening))
-        Text("Начислено за период · "+rubles(p.charge))
+        Text((if(b.due<b.end) "По сроку обязательства за период · " else "Начислено за период · ")+rubles(p.charge))
         Text("Уплачено за период · "+rubles(p.paid))
         Text("На конец · "+rubles(p.closing))
         Text("Отрицательный остаток означает аванс или переплату.")

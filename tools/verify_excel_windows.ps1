@@ -7,14 +7,22 @@ $Full = (Resolve-Path -LiteralPath $Full).Path
 $destination = Join-Path (Resolve-Path -LiteralPath $OutputDirectory).Path 'monthly-editor.xlsx'
 if (Test-Path -LiteralPath $destination) { throw 'Use a new output directory' }
 $stage = @()
+$examples = @()
 if ($StageDirectory) {
     foreach ($i in 0..2) {
         $name = "stage-$i.xlsx"
         if (Test-Path -LiteralPath (Join-Path $OutputDirectory $name)) { throw 'Output already exists' }
         $stage += (Resolve-Path -LiteralPath (Join-Path $StageDirectory $name)).Path
     }
+    foreach ($name in @('cards.xlsx','balances.xlsx','materials-march.xlsx','materials-april.xlsx')) {
+        $source = Join-Path $StageDirectory $name
+        if (Test-Path -LiteralPath $source) {
+            if (Test-Path -LiteralPath (Join-Path $OutputDirectory $name)) { throw 'Output already exists' }
+            $examples += (Resolve-Path -LiteralPath $source).Path
+        }
+    }
 }
-foreach ($path in (@($Report,$Full) + $stage)) {
+foreach ($path in (@($Report,$Full) + $stage + $examples)) {
     $zip = [IO.Compression.ZipFile]::OpenRead($path)
     try {
         foreach ($entry in $zip.Entries) {
@@ -79,6 +87,14 @@ try {
         Test-NumericColumn $book.Worksheets.Item('В том числе потери сырья') @(@(20,13.33,6.67)[$i])
         $book.SaveAs((Join-Path (Split-Path $destination) "stage-$i.xlsx"),51)
         Write-Output "Verified and saved production sample $i"
+    }
+    foreach ($source in $examples) {
+        $book.Close($false)
+        $book = $null
+        $book = $excel.Workbooks.Open($source,0,$true)
+        $name = Split-Path $source -Leaf
+        $book.SaveAs((Join-Path (Split-Path $destination) $name),51)
+        Write-Output "Saved $name for check_stage_examples.py"
     }
 } finally {
     try { if ($book) { $book.Close($false) } }

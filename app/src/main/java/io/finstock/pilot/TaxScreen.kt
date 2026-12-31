@@ -65,16 +65,21 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxS
             state.preview(draft,chosen.values)
         }.getOrNull()
     }
-    val quote=if(chosen.isEmpty()) null else approvedRules.available(selected,draft,current,now)
+    val decision=approvedRules.decide(selected,draft,current?.takeIf {chosen.isNotEmpty()},now)
+    val quote=decision.quote
     var automatic by remember(quote,selected,chosen,draft) {mutableStateOf(false)}
     val calculation=quote?.takeIf {automatic}
     if(quote==null) {
-        Text("Ручной ввод. Для выбранных условий нет доступного проверенного расчёта. Укажите сумму из документа.")
+        Text("Ручной ввод. Укажите сумму из документа.")
+        var reasons by remember {mutableStateOf(false)}
+        TextButton({reasons=!reasons}) {Text("Почему автоматический расчёт недоступен")}
+        if(reasons) for(block in decision.blocks) Text(block.explanation)
     } else {
         val (rule,trace)=quote
         Text("Расчёт по выбранным операциям · "+rule.version)
         Text(rule.conditions+" · "+rule.exclusions)
         Text(rule.officialSource)
+        Text("Сверка "+rule.reviewId+" · проверено по "+dateLabel(rule.reviewedThrough.toString()))
         Text("База "+rubles(trace.base)+" · ставка "+display(rule.rateBasisPoints.toLong())+"% · округление до рубля")
         Text("Основная сумма "+rubles(trace.standard)+" · минимум "+display(rule.minimumBasisPoints.toLong())+"% от доходов · "+rubles(trace.minimum))
         ToggleLabel("Условия проверены. Применить расчёт "+rubles(trace.total),automatic) {automatic=it}

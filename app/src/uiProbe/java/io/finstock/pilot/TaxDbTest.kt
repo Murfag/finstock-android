@@ -13,6 +13,25 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TaxDbTest {
+    @Test fun earlierDeadlineAppearsInDebtsButDoesNotMoveProfit()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val bill=TaxBill("early",1,true,regimes.first(),"Проверка","2026-01-01","2026-03-31",
+                "2026-02-10","Пример",50000L,source="Условный пример")
+            TaxBook(db).record(bill,emptyList())
+            val a=db.analytics()
+            check(a.tax.positions(bill.start,"2026-02-09").isEmpty())
+            val due=a.tax.positions(bill.start,bill.due).single()
+            check(due.charge==50000L && !due.advance && !due.overdue && due.closing==50000L)
+            check(due.lines(bill.start).first().day==bill.due)
+            val march=a.tax.positions("2026-03-01",bill.end).single()
+            check(march.opening==50000L && march.charge==0L && march.overdue)
+            check(a.tax.closingTaxes(bill.end).single().late.single().value==march.closing)
+            check(a.report(bill.start,bill.due,methods.first()).net==0L)
+            check(a.report("2026-03-01",bill.end,methods.first()).net== -50000L)
+        }
+    }
+
     @Test fun paymentBeforeRecognitionIsAnAdvanceAndLaterPaymentsDoNotLeakBack()=runBlocking {
         val context=RuntimeEnvironment.getApplication()
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->

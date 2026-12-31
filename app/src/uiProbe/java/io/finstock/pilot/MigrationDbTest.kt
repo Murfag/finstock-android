@@ -105,6 +105,19 @@ class MigrationDbTest {
             val loanFlow=transfer.statements.single().flows.getValue(LOAN_IMPORTED)
             check(loanFlow.incoming.pmMoney()=="900,00" && loanFlow.outgoing.pmMoney()=="1200,00")
             check(transfer.statements.single().closing==970000L)
+            check(transfer.loans.associate {it.id to it.signed}==mapOf("loan-out" to 30000L,"loan-in" to 0L))
+            val controls=MigrationForm().apply {result=transfer;approved=true}
+            controls.checkLoan("loan-out","299,99")
+            check(controls.hasDifferences() && !controls.approved && !controls.readyToApply())
+            controls.checkLoan("loan-out","300.00")
+            controls.checkLoan("loan-in","0")
+            controls.approved=true
+            check(controls.readyToApply())
+            controls.result=review
+            check(controls.hasDifferences())
+            controls.reset()
+            check(controls.loanAmounts.isEmpty() && !controls.approved)
+            check(db.journal().wallets().isEmpty())
             db.replace(transfer.trial)
             val source=db.exportAll()
             val crossed=source.copy(sheets=source.sheets.map {table->

@@ -64,12 +64,53 @@ internal class AnnualRule(
     }
 }
 
+internal enum class RuleBlock(val explanation:String) {
+    PROFILE("Выберите профиль и направление."),
+    PERIOD("Проверьте границы периода и срок действия профиля."),
+    BASIS("Выберите операции и проверьте суммы."),
+    UNRESOLVED("Есть операции без подтверждённой суммы."),
+    OVERLAP("Одни и те же суммы выбраны в нескольких обязательствах."),
+    NO_RULE("Для этого профиля и периода нет утверждённой формулы."),
+    EARLY("Период расчёта ещё не завершился."),
+    EXPIRED("Проверка применимости правила устарела."),
+    AMBIGUOUS("Одновременно подходят несколько правил. Требуется сверка версий."),
+    RANGE("Итог не помещается в допустимый диапазон сумм.")
+}
+
+internal data class RuleDecision(val quote:Pair<AnnualRule,RuleTrace>?,val blocks:List<RuleBlock>)
+
 internal class RuleBook(private val entries:List<AnnualRule>) {
     init {require(entries.distinctBy {it.version}.size==entries.size)}
     fun byId(id:String)=entries.singleOrNull {it.version==id}
-    fun available(scope:TaxScope?,bill:TaxBill,totals:BasisSummary?,today:LocalDate):Pair<AnnualRule,RuleTrace>? {
-        if(scope==null || totals==null) return null
-        return entries.mapNotNull {rule->rule.quote(scope,bill,totals,today)?.let {rule to it}}.singleOrNull()
+    fun available(scope:TaxScope?,bill:TaxBill,totals:BasisSummary?,today:LocalDate)=
+        decide(scope,bill,totals,today).quote
+
+    fun decide(scope:TaxScope?,bill:TaxBill,totals:BasisSummary?,today:LocalDate):RuleDecision {
+        val blocks=mutableListOf<RuleBlock>()
+        val end=runCatching {LocalDate.parse(bill.end)}.getOrNull()
+        val start=runCatching {LocalDate.parse(bill.start)}.getOrNull()
+        if(scope==null) blocks.add(RuleBlock.PROFILE)
+        if(start==null || end==null || start>end || scope?.covers(bill)==false) blocks.add(RuleBlock.PERIOD)
+        if(totals==null) blocks.add(RuleBlock.BASIS)
+        else {
+            if(totals.unresolved.isNotEmpty()) blocks.add(RuleBlock.UNRESOLVED)
+            if(totals.overlaps.isNotEmpty()) blocks.add(RuleBlock.OVERLAP)
+        }
+        val matched=entries.filter {scope!=null && it.covers(scope,bill)}
+        val active=matched.filter {today<=it.reviewedThrough}
+        when {
+            entries.isEmpty() -> blocks.add(RuleBlock.NO_RULE)
+            scope==null || RuleBlock.PERIOD in blocks -> Unit
+            matched.isEmpty() -> blocks.add(RuleBlock.NO_RULE)
+            active.isEmpty() -> blocks.add(RuleBlock.EXPIRED)
+            active.size>1 -> blocks.add(RuleBlock.AMBIGUOUS)
+            end!=null && today<end -> blocks.add(RuleBlock.EARLY)
+        }
+        if(blocks.isNotEmpty()) return RuleDecision(null,blocks)
+        val rule=active.single()
+        val trace=rule.quote(requireNotNull(scope),bill,requireNotNull(totals),today)
+            ?: return RuleDecision(null,listOf(RuleBlock.RANGE))
+        return RuleDecision(rule to trace,emptyList())
     }
 }
 

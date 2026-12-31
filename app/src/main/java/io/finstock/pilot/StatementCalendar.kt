@@ -17,6 +17,7 @@ internal fun StatementCalendar(book:Ledger,open:(Contract)->Unit) {
     var through by rememberSaveable {mutableStateOf(LocalDate.now().toString())}
     var raw by rememberSaveable {mutableStateOf(dateLabel(through))}
     var onlyOpen by rememberSaveable {mutableStateOf(false)}
+    var onlyMissed by rememberSaveable {mutableStateOf(false)}
     val date=runCatching {parseDate(raw)}.getOrNull()
     Text("Сроки по всем картам",style=MaterialTheme.typography.titleLarge)
     Field(raw,"На дату · ДД.ММ.ГГГГ") {raw=it}
@@ -33,8 +34,12 @@ internal fun StatementCalendar(book:Ledger,open:(Contract)->Unit) {
     Text("По "+dateLabel(through)+" включительно · действующие карты. Период уже начался. Используются последние исправления выписок.")
     Text("Учтены только привязанные зачисления без комиссий. Суммы для двух сроков не складываются. Условия льготы сверьте с банком.")
     Row {
-        Checkbox(onlyOpen,{onlyOpen=it})
+        Checkbox(onlyOpen,{onlyOpen=it;if(it) onlyMissed=false})
         Text("Только с остатком или без данных",Modifier.padding(top=10.dp))
+    }
+    ToggleLabel("Была недоплата в срок, включая погашенные",onlyMissed) {
+        onlyMissed=it
+        if(it) onlyOpen=false
     }
     key(through) {
         val loaded by rememberLoad<List<StatementReview>>(book,through) {
@@ -43,20 +48,47 @@ internal fun StatementCalendar(book:Ledger,open:(Contract)->Unit) {
         val rows=loaded
         if(rows==null) LinearProgressIndicator()
         else {
-            val visible=if(onlyOpen) rows.filter {it.needsReview} else rows
+            val visible=when {
+                onlyMissed -> rows.filter {it.missedDeadline}
+                onlyOpen -> rows.filter {it.needsReview}
+                else -> rows
+            }
             if(rows.isEmpty()) Text("Нет выписок на эту дату.")
+            else if(visible.isEmpty() && onlyMissed) Text("По известным суммам и наступившим срокам недоплат нет.")
             else if(visible.isEmpty()) Text("Все указанные суммы внесены. Снимите фильтр для проверки сроков.")
-            else key(onlyOpen) {
+            else key(onlyOpen,onlyMissed) {
                 ReportPage(visible) {row->
                     val c=row.terms
                     val title=row.wallet.name+" · "+dateLabel(c.end)
                     HorizontalDivider()
                     Text(title,style=MaterialTheme.typography.titleMedium)
                     StatementAmounts(row,through)
+                    key(row.wallet.id,c.end,c.version,through,row.credited) {BankCheck(row,through)}
                     TextButton({open(c)}) {Text("Вся выписка · "+title)}
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BankCheck(row:StatementReview,through:String) {
+    var show by remember {mutableStateOf(false)}
+    TextButton({show=!show}) {Text(if(show) "Скрыть сверку" else "Сверить зачисления с банком")}
+    if(!show) return
+    Text("Сравните сумму всех зачислений по этой выписке с начала периода до каждой даты включительно. Сверка временная, платежи не создаются.")
+    val totals=remember(row,through) {
+        buildMap {
+            put(through,row.credited)
+            for(target in listOf(row.mandatory,row.grace)) row.creditedAt(target,through)?.let {put(target.due,it)}
+        }.toSortedMap()
+    }
+    for((day,amount) in totals) key(day) {
+        var raw by remember {mutableStateOf("")}
+        val currency=row.wallet.currency
+        Text("По "+dateLabel(day)+" · "+display(amount)+" "+currency)
+        Field(raw,"Зачислено по данным банка, "+currency) {raw=it}
+        if(raw.isNotBlank()) Text(balanceCheck(amount,raw,currency))
     }
 }
 

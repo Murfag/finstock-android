@@ -49,7 +49,15 @@ private fun unwrap(secret:String):String {
 }
 
 fun weekOf(date:LocalDate)=date.minusDays(date.dayOfWeek.value-1L).toString()
-fun validMail(to:String)=to.length in 5..200 && Regex("[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}").matches(to)
+fun validMail(to:String):Boolean {
+    if(to.length !in 5..200 || !Regex("[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}").matches(to)) return false
+    val local=to.substringBefore('@')
+    return !local.startsWith('.') && !local.endsWith('.') && ".." !in to &&
+        to.substringAfter('@').split('.').all {it.length in 1..63 && it.first()!='-' && it.last()!='-'}
+}
+
+internal fun rawMail(mime:String)=("{\"raw\":\""+Base64.getUrlEncoder().withoutPadding()
+    .encodeToString(mime.toByteArray())+"\"}").toByteArray()
 fun emailPayload(to:String,week:String,bytes:ByteArray):ByteArray {
     require(validMail(to) && LocalDate.parse(week).toString()==week && bytes.size in 1..MAX_FILE)
     val encoded=Base64.getMimeEncoder().encodeToString(bytes)
@@ -57,7 +65,7 @@ fun emailPayload(to:String,week:String,bytes:ByteArray):ByteArray {
         "Content-Type: application/octet-stream; name=\"FinStock-$week.fsb\"",
         "Content-Disposition: attachment; filename=\"FinStock-$week.fsb\"",
         "Content-Transfer-Encoding: base64","",encoded,"").joinToString("\r\n")
-    return ("{\"raw\":\""+Base64.getUrlEncoder().withoutPadding().encodeToString(mime.toByteArray())+"\"}").toByteArray()
+    return rawMail(mime)
 }
 
 internal fun mailOutcome(status:Int,id:String?,config:String):String=when {
@@ -164,6 +172,25 @@ class MailPlan(val app:PilotApplication) {
     }
 
     private class InvalidArchive:Exception()
+    // A restart of the schedule must not attach the new key to an old copy.
+    // Even without the old key its recorded digest is still available.
+    internal fun readForExport(file:File):Pair<ByteArray,String> {
+        val week=file.nameWithoutExtension
+        require(file==File(dir,"$week.fsb") && LocalDate.parse(week).toString()==week)
+        val config=prefs.getString("config",null)
+        val same=config!=null && config==prefs.getString("owner_$week",null)
+        if(same) {
+            val code=unwrap(requireNotNull(prefs.getString(SECRET,null)))
+            try { return verifiedFile(file,code) to "Содержимое копии проверено" }
+            catch(_:InvalidArchive) {throw ImportIssue("Копия повреждена. Сохраните полную копию заново.")}
+        }
+        val bytes=file.inputStream().use {it.bounded()}
+        val expected=prefs.getString("digest_$week",null)
+        if(bytes.isEmpty() || (expected!=null && fingerprint(bytes)!=expected))
+            throw ImportIssue("Копия не совпала с оригиналом. Файл не записан.")
+        return bytes to if(expected==null) "Старая копия без контрольной суммы. Проверьте её исходным ключом."
+            else "Контрольная сумма совпала. Для проверки содержимого нужен исходный ключ."
+    }
     private fun verifiedFile(file:File,code:String):ByteArray {
         if(!file.isFile || file.length() !in 1L..MAX_FILE.toLong()) throw InvalidArchive()
         val bytes=file.inputStream().use {it.bounded()}
@@ -247,7 +274,9 @@ class MailPlan(val app:PilotApplication) {
                 val intact=if(same) {
                     val code=unwrap(requireNotNull(prefs.getString(SECRET,null)))
                     try {verifiedFile(file,code);true} catch(_:InvalidArchive) {false}
-                } else file.isFile && file.length() in 1L..MAX_FILE.toLong()
+                } else try {readForExport(file);true}
+                    catch(_:ImportIssue) {false}
+                    catch(_:java.io.FileNotFoundException) {false}
                 if(!intact && config==prefs.getString("config",null)) {
                     val edit=prefs.edit().putString(STATUS,"Копия этой недели отсутствует или повреждена. Сохраните новую полную копию отдельно.")
                     if(prefs.getString(slot,null)=="queue:"+config) edit.putString(slot,"damaged")
@@ -321,10 +350,15 @@ class MailPlan(val app:PilotApplication) {
                     }
                     check(edit.commit())
                     if(status==401) runCatching {session.invalidate()}
-                    if(!current() || !result.startsWith("sent:")) return current() && result=="queue:"+config
+                    // A per-file size rejection or an ambiguous reply must not
+                    // strand unrelated backups. Never resubmit that file.
+                    if(!current()) return false
+                    if(result=="queue:"+config) return true
+                    if(result=="denied") return false
                 } catch(_:ScheduleChanged) {return false}
                   catch(_:java.io.IOException) {
-                    if(!current() || prefs.getString(slot,"")=="uncertain") return false
+                    if(!current()) return false
+                    if(prefs.getString(slot,"")=="uncertain") continue
                     saveStatus("Нет соединения. Ожидается повтор.")
                     return true
                 }

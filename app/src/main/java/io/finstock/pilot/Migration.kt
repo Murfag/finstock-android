@@ -8,7 +8,8 @@ import java.time.LocalDate
 data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,val totals:List<String>,val changes:List<String> = emptyList(),
                           val valuations:List<PmBasis> = emptyList(),val workbookBytes:Int=0,
                           val statements:List<PmStatement> = emptyList(),val cutoff:String="",
-                          val massChoices:Set<Int> = emptySet(),val counts:Map<Int,NotebookCount> = emptyMap()) {
+                          val massChoices:Set<Int> = emptySet(),val counts:Map<Int,NotebookCount> = emptyMap(),
+                          val loans:List<LoanControl> = emptyList()) {
     val cells=trial.next.sheets.sumOf {it.columns.size*it.rows.size}
 }
 data class Cutover(val day:String,val year:Int?,val place:String,val zone:String,val currencies:Map<String,String>,
@@ -174,6 +175,10 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         if(exportAll().sheets!=current.sheets) throw ImportIssue("Данные изменились во время сверки")
         val after=sandbox.controlTotals()
         val counts=if(finance || seen.isNotEmpty()) emptyMap() else sandbox.proposedCounts(key,archive)
-        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes,statements,if(seen.isEmpty()) options.day else "",massChoices,counts)
+        val loans=if(finance && seen.isEmpty() && options.loans.isNotEmpty()) {
+            val ledger=sandbox.journal().ledger()
+            ledger.wallets.filter {it.isLoanSettlement}.map {LoanControl(it.id,it.name,ledger.balances.getValue(it.id))}
+        } else emptyList()
+        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes,statements,if(seen.isEmpty()) options.day else "",massChoices,counts,loans)
     } finally {sandbox.close()}
 }

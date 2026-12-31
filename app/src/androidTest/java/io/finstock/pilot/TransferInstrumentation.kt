@@ -315,6 +315,7 @@ class TransferInstrumentation : Instrumentation() {
                         plan.create()
                         check(plan.label(plan.files().single())=="Только на устройстве")
                         val weekly=plan.files().single().readBytes()
+                        check(plan.readForExport(plan.files().single()).first.contentEquals(weekly))
                         check(FullBackup.open(weekly,scheduleKey).sheets==original.sheets)
                         plan.create()
                         check(plan.files().single().readBytes().contentEquals(weekly))
@@ -322,6 +323,13 @@ class TransferInstrumentation : Instrumentation() {
                         plan.enable(JournalBackup.recoveryCode(),"","")
                         plan.create()
                         check(plan.currentWeekExists && plan.files().single().readBytes().contentEquals(weekly))
+                        val oldFile=plan.files().single()
+                        check(plan.readForExport(oldFile).first.contentEquals(weekly))
+                        oldFile.writeBytes(weekly.copyOf().also {it[it.lastIndex]=(it.last()+1).toByte()})
+                        check(runCatching {plan.readForExport(oldFile)}.exceptionOrNull() is ImportIssue)
+                        plan.create()
+                        check("повреждена" in plan.summary)
+                        oldFile.writeBytes(weekly)
                         check(FullBackup.open(plan.files().single().readBytes(),scheduleKey).sheets==original.sheets)
                     } finally {plan.disable()}
                     check(!plan.active && !plan.deliver() && db.exportAll().sheets==original.sheets)
@@ -443,6 +451,16 @@ private suspend fun offlineQueue(app:PilotApplication) {
         damaged.writeBytes(prior.copyOf(12))
         val schedule=app.getSharedPreferences("schedule",android.content.Context.MODE_PRIVATE)
         check(schedule.edit().putString("copy_$fakeWeek","queue:"+uncertain.config).commit())
+        // These fixtures sort before the current week. Neither a rejected
+        // attachment nor a lost reply may strand a different pending week.
+        val extra=listOf("2099-01-19","2099-01-12").map {date->
+            File(file.parentFile,"$date.fsb").also {other->
+                check(!other.exists())
+                other.writeBytes(prior)
+                check(schedule.edit().putString("copy_$date","queue:"+uncertain.config).commit())
+            }
+        }
+        var rejectedWrites=0
         var requests=0
         val remote=object:MailSession {
             override fun invalidate() {error("Unexpected authentication failure")}
@@ -453,6 +471,14 @@ private suspend fun offlineQueue(app:PilotApplication) {
                 check(mime.startsWith("To: "+destination+"\r\n") && !mime.contains(code))
                 val bytes=java.util.Base64.getMimeDecoder().decode(mime.substringAfter("\r\n\r\n"))
                 check(bytes.contentEquals(prior))
+                if("Subject: FinStock 2099-01-19" in mime) {
+                    check(++rejectedWrites==1)
+                    return 413 to null
+                }
+                if("Subject: FinStock 2099-01-12" in mime) {
+                    check(++rejectedWrites==2)
+                    throw java.io.IOException()
+                }
                 return when(++requests) {
                     1->429 to null
                     2->200 to "receipt"
@@ -463,6 +489,8 @@ private suspend fun offlineQueue(app:PilotApplication) {
         check(plan.deliverUsing {check(it==sender);remote})
         check(plan.label(file)=="В очереди на отправку")
         check(plan.label(damaged).contains("не прошёл проверку"))
+        check("лимит" in plan.label(extra[0]) && "не подтверждена" in plan.label(extra[1]))
+        check(plan.retryTicket(extra[0])==null && plan.retryTicket(extra[1])?.state=="uncertain")
         check(plan.retryTicket(damaged)==null)
         val restart=MailPlan(app)
         check(app is QueueProbeApplication)
@@ -486,6 +514,7 @@ private suspend fun offlineQueue(app:PilotApplication) {
         }
         check(!restart.deliverUsing {error("Already accepted")})
         check(requests==2 && restart.label(file).startsWith("Принято сервером"))
+        check(rejectedWrites==2)
         check(restart.retryTicket(file)==null)
         check(runCatching {restart.retry(uncertain)}.isFailure)
         check(file.delete())

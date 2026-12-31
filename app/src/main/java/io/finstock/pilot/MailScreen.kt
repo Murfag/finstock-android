@@ -24,6 +24,8 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
     var consent by remember {mutableStateOf(false)}
     var online by remember {mutableStateOf(false)}
     var busy by remember {mutableStateOf(false)}
+    var test by remember(visible,online,email,repeat,sender) {mutableStateOf<MailTarget?>(null)}
+    var testResult by remember(visible,online,email,repeat,sender) {mutableStateOf("")}
     fun snapshot()=plan.files().map {it to plan.label(it)}
     var files by remember {mutableStateOf(snapshot())}
     DisposableEffect(plan,visible) {
@@ -72,6 +74,31 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
         }
     }
     if(!visible) return
+    test?.let {target->
+        if(!active && online && target.matches(sender,email,repeat)) AlertDialog(
+            onDismissRequest={test=null},
+            title={Text("Отправить одно тестовое письмо?")},
+            text={Text("От "+target.account+"\nКому "+target.address+
+                "\nТема FinStock test\n\n"+TEST_TEXT+"\n\nРасписание не включится. Автоматических повторов нет.")},
+            confirmButton={TextButton({
+                if(test!=target || busy || plan.active || !target.matches(sender,email,repeat)) return@TextButton
+                test=null
+                busy=true
+                consent=false
+                testResult="Проверяем отправку…"
+                scope.launch {
+                    try {
+                        val result=withContext(Dispatchers.IO) {target.checkMail {app.connectMail(it)}}
+                        if(target.matches(sender,email,repeat)) {
+                            if(result==CheckMail.DENIED) {sender="";status=result.message}
+                            else testResult=result.message
+                        }
+                    } finally {busy=false}
+                }
+            },enabled=!busy) {Text("Отправить одно письмо")}},
+            dismissButton={TextButton({test=null}) {Text("Отмена")}}
+        )
+    }
     confirmation?.let {ticket->
         AlertDialog(
             onDismissRequest={confirmation=null},
@@ -107,6 +134,13 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
                 try {choose.launch(AccountManager.newChooseAccountIntent(null,null,arrayOf("com.google"),null,SEND_SCOPE,null,null))}
                 catch(_:Exception){status="Системный выбор аккаунта недоступен"}
             },enabled=!busy) {Text(if(sender.isBlank()) "Подключить Gmail" else sender)}
+            val ready=validMail(sender) && validMail(email) && email==repeat
+            if(email.isNotBlank() && !validMail(email)) Text("Проверьте адрес получателя")
+            else if(repeat.isNotBlank() && email!=repeat) Text("Адреса не совпадают")
+            OutlinedButton({test=MailTarget(sender,email)},enabled=ready && !busy) {
+                Text("Проверить Gmail без вложений")
+            }
+            if(testResult.isNotBlank()) Text(testResult)
             ToggleLabel(if(plan.currentWeekExists) "Разрешаю отправку со следующей недели на указанный адрес" else "Разрешаю отправку копии за эту и следующие недели на указанный адрес",consent) {consent=it}
         }
         Button({
@@ -115,7 +149,7 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
             consent=false
             sender=""
             task {plan.enable(code,to,account);plan.create()}
-        },enabled=stored && code.isNotBlank() && !busy && (!online || (consent && validMail(email) && email==repeat && sender.isNotBlank()))) {
+        },enabled=stored && code.isNotBlank() && !busy && (!online || (consent && validMail(email) && email==repeat && validMail(sender)))) {
             Text(if(plan.currentWeekExists) "Включить со следующей недели" else if(online) "Включить и отправить копию" else "Включить локальные копии")
         }
     }

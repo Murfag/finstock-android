@@ -72,7 +72,7 @@ def main():
                 any(not re.fullmatch("[a-zA-Z0-9_]+", n) for n in tests)):
             raise ValueError(name)
         source, = (root/"app/src").glob("*/java/io/finstock/pilot/"+name+".*")
-        source_path = source.relative_to(root)
+        source_path = source.relative_to(root).as_posix()
         url = f"https://github.com/Murfag/finstock-android/blob/{ref}/{source_path}"
         groups.append(f"| [{name}]({url}) | {len(tests)} | "+", ".join(f"`{t}`" for t in tests)+" |")
         body=source.read_text(encoding="utf-8")

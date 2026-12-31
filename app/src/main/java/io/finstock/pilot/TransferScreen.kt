@@ -126,10 +126,10 @@ fun TransferScreen(app:PilotApplication,visible:Boolean,close:()->Unit) {
                     rehearse()
                 }
                 "weekly"->withContext(Dispatchers.IO) {
-                    val bytes=requireNotNull(copy).inputStream().use {it.bounded()}
+                    val (bytes,verification)=MailPlan(app).readForExport(requireNotNull(copy))
                     requireNotNull(resolver.openOutputStream(uri,"wt")).use {it.write(bytes)}
                     check(read(uri).contentEquals(bytes))
-                    "Копия сохранена"
+                    "Копия сохранена и прочитана обратно · "+bytes.size+" байт. "+verification
                 }
                 "open","restore"->{
                     form.reset()

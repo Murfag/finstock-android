@@ -393,6 +393,16 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         }
                         if(period.impact.isNotEmpty())
                             Text("Потери уже учтены в общих расходах в день подтверждения. Повторно вычитать их не нужно.")
+                        if(client.isBlank()) remember(a,range,r) {a.lossTiming(range.start,r)}?.let {example->
+                            Text("Если учитывать потерю в день списания",style=MaterialTheme.typography.titleMedium)
+                            Text("Только для сравнения. Переносится весь расход подтверждённого этапа, включая прямые затраты. Списание до начала периода исключается из варианта. Журнал и прибыль не меняются.")
+                            metric("Этапы с разными датами",example.moved)
+                            metric("Чистая прибыль по подтверждению",example.confirmed)
+                            metric("Для сравнения по списанию",example.issued)
+                            ReportPage(remember(example) {example.monthly(range.endInclusive)}) {line->
+                                Text(line.day.take(7)+" · "+line.title+" · "+rubles(line.value))
+                            }
+                        }
                     }
                     var expanded by rememberSaveable(applied) {mutableStateOf("")}
                     val targets=remember(s) {s.shop.plans.groupBy {it.batch to it.stage}}
