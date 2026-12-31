@@ -13,6 +13,16 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class SalesDbTest {
+    @Test fun contactsWarnAcrossDomesticPrefixesWithoutMergingParties() {
+        val old=Party("one","Склад","+7 (900) 000-00-01",address="ул. Примерная")
+        val new=Party("two","Клиент","8 900 000 00 01",supplier=false,customer=true)
+        check(old.matches(new.phone) && new.matches(old.phone) && old.matches("примерная"))
+        val similar=new.possibleDuplicates(listOf(old,new,old.copy(id="3",phone="+8 900 000 00 01")))
+        check(similar==listOf(old) && old.phone.startsWith("+7"))
+        check(new.copy(phone="").possibleDuplicates(listOf(old)).isEmpty())
+        check(new.copy(name="склад ",phone="").possibleDuplicates(listOf(old))==listOf(old))
+    }
+
     @Test fun wholeRollPriceNeedsEqualWeightsAndExactRate() {
         val one=PickedUnit("i1","v","s","5")
         val two=one.copy(id="i2",amount="5.00")

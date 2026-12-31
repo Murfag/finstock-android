@@ -33,8 +33,7 @@ fun PartyEditor(start:Party,contacts:List<Party> = emptyList(),save:(Party)->Uni
     Field(p.note,"Примечание") {p=p.copy(note=it)}
     ToggleLabel("Поставщик или перевозчик",p.supplier) {p=p.copy(supplier=it)}
     ToggleLabel("Покупатель",p.customer) {p=p.copy(customer=it)}
-    val similar=contacts.filter {it.id!=p.id && (it.name.equals(p.name.trim(),true) ||
-        (p.phone.filter(Char::isDigit).length>=5 && p.phone.filter(Char::isDigit)==it.phone.filter(Char::isDigit)))}
+    val similar=remember(contacts,p.id,p.name,p.phone) {p.possibleDuplicates(contacts)}
     if(similar.isNotEmpty()) Text("Возможный дубль · "+similar.joinToString {it.name},color=MaterialTheme.colorScheme.error)
     Button({save(p)},enabled=p.name.isNotBlank() && (p.supplier || p.customer)) {Text("Сохранить контакт")}
 }

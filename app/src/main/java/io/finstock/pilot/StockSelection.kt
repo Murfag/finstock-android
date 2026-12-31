@@ -103,15 +103,15 @@ internal fun StockOffer(db:PilotDb,book:Stock,product:Variant,rows:List<OnHand>,
         }
         if(!ready) {
             Text(if(failed) "Не удалось проверить цену клиента." else "Проверяем цену…")
-            return@key
-        }
-        if(client.isNotBlank()) Text(price?.let {"Цена сделки от "+dateLabel(it.day)}
-            ?: "Нет цены в сделках на выбранную дату. Используется цена каталога.")
-        val quote=runCatching {book.clientQuote(product,rows,price)}.getOrNull()
-        if(quote==null) Text("Не удалось рассчитать предложение. Проверьте количество и цену.")
-        else {
-            Text(quote.first)
-            TextButton({clipboard.setText(AnnotatedString(quote.first))}) {Text("Скопировать наличие")}
+        } else {
+            if(client.isNotBlank()) Text(price?.let {"Цена сделки от "+dateLabel(it.day)}
+                ?: "Нет цены в сделках на выбранную дату. Используется цена каталога.")
+            val quote=runCatching {book.clientQuote(product,rows,price)}.getOrNull()
+            if(quote==null) Text("Не удалось рассчитать предложение. Проверьте количество и цену.")
+            else {
+                Text(quote.first)
+                TextButton({clipboard.setText(AnnotatedString(quote.first))}) {Text("Скопировать наличие")}
+            }
         }
     }
 }

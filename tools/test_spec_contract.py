@@ -95,3 +95,26 @@ class SpecificationTest(unittest.TestCase):
         self.assertCountEqual([row["code"] for row in cases], [key for key, _ in texts])
         for row in cases:
             self.assertTrue(all(row.get(k) for k in ("test", "fixture", "expected")), row["code"])
+
+    def test_task_evidence_including_completed_work(self):
+        with (docs / "M15/TaskChecks.tsv").open(encoding="utf-8") as f:
+            tasks = list(csv.DictReader(f, delimiter="\t"))
+        self.assertEqual([r["task"] for r in tasks], [key for key, _ in rows(1)])
+        sections = {s[:2] for s in spec if re.match(r"^\d\d\s{2,}", s)}
+        methods = []
+        for name in ("test", "uiProbe", "probeTest"):
+            for path in (docs.parent / "app/src" / name).rglob("*Test.*"):
+                if path.suffix in (".kt", ".java"):
+                    methods.extend(re.findall(r"\b(?:fun|void)\s+(\w+)\s*\(", path.read_text(encoding="utf-8")))
+        documentary = {"M00.00", "M00.01", "M00.02", "M01.00", "M01.01", "M15.00", "M15.04"}
+        for row in tasks:
+            with self.subTest(task=row["task"]):
+                self.assertIn(row["section"], sections)
+                self.assertTrue(row["review"].strip())
+                for source in row["sources"].split(","):
+                    path = (docs.parent / source).resolve()
+                    self.assertTrue(path.is_relative_to(docs.parent) and path.is_file(), source)
+                if row["task"] in documentary:
+                    self.assertEqual(row["test"], "-")
+                else:
+                    self.assertEqual(methods.count(row["test"]), 1, row["test"])

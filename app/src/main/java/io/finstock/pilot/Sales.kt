@@ -139,10 +139,25 @@ abstract class SalesDao {
 }
 suspend fun PilotDb.salesState()=withTransaction {SalesState(tradingState(),salesDao().state(),workshopDao().data())}
 
+// Only for lookup and warnings. Never rewrite a contact or merge two records.
+private fun String.contactNumber():String {
+    val digits=filter(Char::isDigit)
+    return if(digits.length==11 && digits.startsWith("8") && !trimStart().startsWith("+"))
+        "7"+digits.drop(1) else digits
+}
+
+internal fun Party.possibleDuplicates(contacts:List<Party>):List<Party> {
+    val number=phone.contactNumber()
+    return contacts.filter {other->other.id!=id && (
+        (name.isNotBlank() && name.trim().equals(other.name.trim(),true)) ||
+        (number.length>=5 && number==other.phone.contactNumber()))}
+}
+
 fun Party.matches(search:String):Boolean {
     val digits=search.filter(Char::isDigit)
-    return listOf(name,organization,channel,city,phone,source,note).any {it.contains(search.trim(),true)} ||
-        (digits.length>=3 && phone.filter(Char::isDigit).contains(digits))
+    return listOf(name,organization,channel,city,address,phone,source,note).any {it.contains(search.trim(),true)} ||
+        (digits.length>=3 && (phone.filter(Char::isDigit).contains(digits) ||
+            (digits.length==11 && search.contactNumber()==phone.contactNumber())))
 }
 
 class Sales(private val db:PilotDb) {
