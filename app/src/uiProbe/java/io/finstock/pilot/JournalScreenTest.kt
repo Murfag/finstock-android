@@ -1041,6 +1041,55 @@ class JournalScreenTest {
         }
     }
 
+    @Test fun cardDebtReportOpensOnlyCreditsThroughClosingAndRetainsDate() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("cc",1,CREDIT,"card","2024-01-01","2024-01-31",minimumDue=35000,
+            due="2024-02-01",graceAmount=90000,graceDate="2024-02-20")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("cc","Резерв","RUB",-90000,c.start,type=CREDIT))
+            dao.saveContract(c)
+            dao.settle(c.wallet,1,c.end,c.due,10000,150,"Часть")
+            dao.settle(c.wallet,1,c.end+"/2",c.graceDate,80000,0,"Остаток")
+            db.tradeDao().saveParty(Party("buyer","Заказчик",supplier=false,customer=true))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Долги")
+        revealBatch("Покупатель на дату · Все")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("02.02.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("05.02.2024")
+        tapBatch("Рассчитать")
+        revealBatch("Кредитные карты на 05.02.2024")
+        revealBatch("Остаток обязательного платежа · 250,00 RUB")
+        revealBatch("До суммы для льготы · 800,00 RUB")
+        tapBatch("Резерв · выписка 31.01.2024")
+        revealBatch("Зачислено на 05.02.2024 · 100,00 RUB")
+        ui.onNodeWithText("20.02.2024 · +800,00 RUB").assertDoesNotExist()
+        tapBatch("01.02.2024 · +100,00 RUB")
+        revealBatch("Зачисление от 01.02.2024")
+        revealBatch("Комиссия · 1,50 RUB")
+        tapBatch("Назад")
+        revealBatch("На 01.02.2024 не хватало 250,00 RUB")
+        tapBatch("Назад")
+        revealBatch("Кредитные карты на 05.02.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("20.02.2024")
+        tapBatch("Рассчитать")
+        revealBatch("Кредитные карты на 20.02.2024")
+        revealBatch("До суммы для льготы · 0,00 RUB")
+        tapBatch("Резерв · выписка 31.01.2024")
+        revealBatch("Зачислено на 20.02.2024 · 900,00 RUB")
+        revealBatch("На 01.02.2024 не хватало 250,00 RUB")
+        revealBatch("К 20.02.2024 сумма внесена")
+        tapBatch("Назад")
+        tapBatch("Покупатель на дату · Все")
+        tapBatch("Заказчик")
+        tapBatch("Рассчитать")
+        revealBatch("Покупатели на 20.02.2024")
+        ui.onNodeWithText("Кредитные карты на 20.02.2024").assertDoesNotExist()
+    }
+
     @Test fun importedLoanReportUsesTheSelectedClosingDayOnScreenAndInExcel() {
         val app=ui.activity.application as PilotApplication
         val db=app.db

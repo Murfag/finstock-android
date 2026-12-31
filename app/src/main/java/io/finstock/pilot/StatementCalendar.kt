@@ -52,15 +52,21 @@ internal fun StatementCalendar(book:Ledger,open:(Contract)->Unit) {
                     val title=row.wallet.name+" · "+dateLabel(c.end)
                     HorizontalDivider()
                     Text(title,style=MaterialTheme.typography.titleMedium)
-                    Text("Период "+dateLabel(c.start)+" – "+dateLabel(c.end))
-                    Text("Зачислено на "+dateLabel(through)+" · "+display(row.credited)+" "+row.wallet.currency)
-                    Deadline("Обязательный платёж",row.mandatory,row.wallet.currency)
-                    Deadline("Для льготы",row.grace,row.wallet.currency)
+                    StatementAmounts(row,through)
                     TextButton({open(c)}) {Text("Вся выписка · "+title)}
                 }
             }
         }
     }
+}
+
+@Composable
+internal fun StatementAmounts(row:StatementReview,through:String) {
+    val c=row.terms
+    Text("Период "+dateLabel(c.start)+" – "+dateLabel(c.end))
+    Text("Зачислено на "+dateLabel(through)+" · "+display(row.credited)+" "+row.wallet.currency)
+    Deadline("Обязательный платёж",row.mandatory,row.wallet.currency)
+    Deadline("Для льготы",row.grace,row.wallet.currency)
 }
 
 @Composable

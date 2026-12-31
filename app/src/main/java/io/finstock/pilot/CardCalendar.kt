@@ -12,7 +12,7 @@ internal data class StatementTarget(
 
 internal data class StatementReview(
     val wallet:Wallet, val terms:Contract, val credited:Long,
-    val mandatory:StatementTarget, val grace:StatementTarget
+    val mandatory:StatementTarget, val grace:StatementTarget, val payments:List<Posted>
 ) {
     val needsReview get()=mandatory.needsReview || grace.needsReview
     val firstOpenDate get()=listOf(mandatory,grace)
@@ -46,7 +46,7 @@ internal fun Ledger.cardCalendar(through:String):List<StatementReview> {
             else (amount-rows.creditedThrough(date)).coerceAtLeast(0L)
         )
         StatementReview(accounts.getValue(c.wallet),c,paid,target(c.minimumDue,c.due),
-            target(c.graceAmount,c.graceDate))
+            target(c.graceAmount,c.graceDate),rows)
     }.sortedWith(compareBy<StatementReview> {!it.needsReview}
         .thenBy {it.firstOpenDate==null}.thenBy {it.firstOpenDate}
         .thenBy {it.wallet.name}.thenByDescending {it.terms.end}.thenBy {it.wallet.id})

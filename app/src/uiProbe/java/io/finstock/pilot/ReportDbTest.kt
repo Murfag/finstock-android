@@ -693,6 +693,10 @@ class ReportDbTest {
             val a=db.analytics()
             fun report(day:String,party:String="")=statementRows(a,day,day,methods.first(),party)
             val table="Кредитные карты на дату"
+            check(a.book.cardCalendar(c.due).single().payments.isEmpty())
+            val paid=a.book.cardCalendar(c.graceDate).single()
+            check(paid.payments.single().fee==175L && paid.credited==50000L)
+            check(paid.payments.single()==a.book.payment(c.wallet,c.end))
             val before=report(c.due).table(table)
             check(before.rows.map {it[2]}==listOf("0.00","500.00","500.00","500.00","700.00","700.00"))
             val after=report(c.graceDate).table(table)

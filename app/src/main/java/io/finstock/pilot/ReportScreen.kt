@@ -74,6 +74,8 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     var group by remember {mutableStateOf("Категория")}
     var mode by remember {mutableStateOf("Бизнес")}
     var details by remember {mutableStateOf<List<Figure>?>(null)}
+    var statement by remember {mutableStateOf<StatementReview?>(null)}
+    var creditEntry by remember {mutableStateOf<Posted?>(null)}
     var doc by remember {mutableStateOf<Figure?>(null)}
     var error by remember {mutableStateOf("")}
     var comparison by remember {mutableStateOf<CostComparison?>(null)}
@@ -96,12 +98,15 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     DisposableEffect(Unit) {refresh();onDispose {}}
     val holder=rememberSaveableStateHolder()
     fun back() {
-        if(doc!=null) {holder.removeState("entry");doc=null}
+        if(creditEntry!=null) {holder.removeState("payment");creditEntry=null}
+        else if(statement!=null) {holder.removeState("statement");statement=null}
+        else if(doc!=null) {holder.removeState("entry");doc=null}
         else if(details!=null) {holder.removeState("list");details=null} else close()
     }
     BackHandler {back()}
     // Keep completed sections when showing a document. Rebuild them on
     // filter, section or snapshot changes, not on the back gesture.
+    val cardRows=remember(model,mode,applied) {ReportLoad<List<StatementReview>>()}
     val accountRows=remember(model,mode,applied) {ReportLoad<List<WalletPeriod>>()}
     val cashRows=remember(model,mode,applied) {ReportLoad<CashGroups>()}
     val clientRows=remember(model,mode,applied) {ReportLoad<List<ClientFigures>>()}
@@ -112,7 +117,13 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     val materialRows=remember(model,mode,applied) {ReportLoad<MaterialPeriod>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
     val rows=details
-    holder.SaveableStateProvider(when {doc!=null->"entry";rows!=null->"list";else->"report-"+mode}) {
+    holder.SaveableStateProvider(when {
+        creditEntry!=null->"payment"
+        statement!=null->"statement"
+        doc!=null->"entry"
+        rows!=null->"list"
+        else->"report-"+mode
+    }) {
         Sheet {
             TextButton({back()}) {Text("Назад")}
             if(error.isNotBlank()) Text(error)
@@ -120,6 +131,25 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
             if(busy) LinearProgressIndicator()
             if(a==null) {if(!busy) Button({refresh()}) {Text("Повторить")};return@Sheet}
             val s=a.sales
+            val card=statement
+            if(card!=null) {
+                val payment=creditEntry
+                Text(card.wallet.name+" · "+dateLabel(card.terms.end),style=MaterialTheme.typography.titleLarge)
+                if(payment==null) {
+                    StatementAmounts(card,parseDate(applied[1]))
+                    Text("Зачисления по "+applied[1]+" включительно, без комиссии")
+                    if(card.payments.isEmpty()) Text("На эту дату зачислений нет.")
+                    else ReportPage(card.payments) {p->
+                        TextButton({creditEntry=p}) {
+                            Text(dateLabel(p.revision.day)+" · +"+display(requireNotNull(p.received))+" "+card.wallet.currency)
+                        }
+                    }
+                } else {
+                    Text("Зачисление от "+dateLabel(payment.revision.day))
+                    CashDocumentDetails(a.book,payment)
+                }
+                return@Sheet
+            }
             if(rows!=null) {
                 val current=doc
                 if(current==null) {
@@ -412,6 +442,30 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     }
                 }
                 "Долги"-> {
+                    if(client.isBlank() && a.book.contracts.any {it.type==CREDIT}) {
+                        val cutoff=range.endInclusive
+                        val statements by cardRows.read(cutoff) {
+                            withContext(Dispatchers.Default) {a.book.cardCalendar(cutoff)}
+                        }
+                        val periods=statements
+                        if(periods==null) LinearProgressIndicator()
+                        else if(periods.isNotEmpty()) {
+                            Text("Кредитные карты на "+last,style=MaterialTheme.typography.titleMedium)
+                            Text("Выписки с начала каждого периода по выбранный день. Остатки обязательного платежа и суммы для льготы не складываются.")
+                            key(cutoff) {
+                                ReportPage(periods) {row->
+                                    TextButton({statement=row}) {
+                                        Text(row.wallet.name+" · выписка "+dateLabel(row.terms.end))
+                                    }
+                                    val currency=row.wallet.currency
+                                    fun remainder(target:StatementTarget)=target.remaining?.let {display(it)+" "+currency} ?: "нет данных"
+                                    Text("Остаток обязательного платежа · "+remainder(row.mandatory))
+                                    Text("До суммы для льготы · "+remainder(row.grace))
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
                     if(a.book.wallets.any {it.isLoanSettlement}) {
                         Text("Займы из FinancePM на "+last,style=MaterialTheme.typography.titleMedium)
                         // The visible field is DD.MM.YYYY. Ledger boundaries and source
