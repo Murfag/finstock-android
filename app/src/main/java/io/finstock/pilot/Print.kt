@@ -284,7 +284,7 @@ private fun Paint.nextLine(text:String,from:Int,width:Float):Int {
 }
 
 private const val LAST_BASELINE=804f
-private const val LEADING=15f
+private const val LEADING=14f
 private const val SECTION_HEIGHT=22f
 
 // Keep a date, amount and description together. A description taller than
@@ -390,11 +390,10 @@ fun printReport(s:Snapshot):ByteArray {
                     canvas.drawText(label,span.first,span.last+1,112f,y,body)
                     y+=LEADING
                 }
-                // Keep 15 pt between baselines within one description, 17 pt
-                // between rows and a further 5 pt before the next section.
-                y+=2f
+                // Keep 17 pt between payments and 14 pt within a description.
+                y+=17f-LEADING
             }
-            y+=5f
+            y+=3f
         }
         finish()
         pdf.writeTo(out)

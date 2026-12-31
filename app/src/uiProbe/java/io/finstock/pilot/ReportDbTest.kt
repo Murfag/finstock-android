@@ -15,12 +15,12 @@ import org.robolectric.annotation.SQLiteMode
 class ReportDbTest {
     @Test fun keepPrintedAmountAndWrappedDescriptionOnTheSamePage() {
         check(!movePrintedRow(804f,115f,1))
-        check(!movePrintedRow(789f,115f,2))
-        check(movePrintedRow(790f,115f,2))
-        check(movePrintedRow(776f,115f,3))
-        check(movePrintedRow(804f,115f,46))
-        check(!movePrintedRow(804f,115f,47))
-        check(!movePrintedRow(790f,128f,47))
+        check(!movePrintedRow(790f,115f,2))
+        check(movePrintedRow(791f,115f,2))
+        check(movePrintedRow(777f,115f,3))
+        check(movePrintedRow(804f,115f,50))
+        check(!movePrintedRow(804f,115f,51))
+        check(!movePrintedRow(791f,128f,50))
         check(movePrintedRow(805f,115f,100))
     }
 
