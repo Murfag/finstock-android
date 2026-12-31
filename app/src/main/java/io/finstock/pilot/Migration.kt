@@ -71,12 +71,9 @@ private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massCho
         val id=cards.getOrPut(name+" · "+number(r.price).label()) {
             val variant=Variant(uid(),"film",1,name,r.price,"кг")
             val values=mutableMapOf("material" to if(name.contains("ПНД",true)) "ПНД" else "ПВД","width" to r.width,"gauge" to r.gauge)
-            if(name.contains("первич",true)) values["grade"]="Первичное"
-            if(name.contains("вторич",true)) values["grade"]="Вторичное"
-            if(name.contains("прозрач",true) && !name.contains("непрозрач",true)) values["clarity"]="Прозрачная"
-            if(name.contains("бел",true)) values["colour"]="Белая"
-            if(name.contains("зел",true)) values["colour"]="Зелёная"
-            listOf("Полурукав","Рукав","Полотно").firstOrNull {name.contains(it,true)}?.let {values["shape"]=it}
+            val label=filmLabel(r.product)
+            require(label.issue.isEmpty())
+            values.putAll(label.fields)
             catalog.createVariant(variant,values,true)
             variant.id
         }
@@ -151,7 +148,10 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         val massChoices=mutableSetOf<Int>()
         if(options.manualRub.isNotEmpty() && (!finance || seen.isNotEmpty()))
             throw ImportIssue("Рублёвую стоимость можно дополнить при первом переносе FinancePM")
-        val archive=if(seen.isNotEmpty()) seen else sandbox.withTransaction {
+        val archive=if(seen.isNotEmpty()) {
+            verifyReplaySource(text,finance,seen)
+            seen
+        } else sandbox.withTransaction {
             if(old.any {it.source.startsWith(prefix)}) throw ImportIssue("Срез уже перенесён. Для другой версии восстановите копию до переноса")
             val rows=if(finance) sandbox.financePM(text,key,options,valuations,statements) else sandbox.notes(text,key,options,massChoices)
             require(rows.isNotEmpty())

@@ -97,12 +97,38 @@ suspend fun acceptance(context:Context,device:Boolean) {
         j.commit(Draft(kind=2,wallet="business",target="personal",amount="1500",business=true,day=first))
         verify(db)
         val report=statementRows(db.analytics(),first,last,methods.first())
+        val exportedReport=Exchange.write(report,true)
+        check(Exchange.checkReport(exportedReport,report).contains("строк "+report.size()))
+        check(runCatching {Exchange.read(exportedReport)}.exceptionOrNull() is ImportIssue)
         check(report.table("Итоги").rows.single {it[1]=="Чистая прибыль"}[2]=="3000.00")
         check(report.table("Итоги").rows.single {it[1]?.startsWith("После налогов за час")==true}[2]=="750.00")
         check(report.table("Состав чистой прибыли").rows.map {it[2]}==listOf("4000.00","-800.00","-200.00"))
         check(report.table("Прибыль по месяцам").rows.map {it[2]}==listOf("4000.00","3200.00","3000.00"))
         if(device) {
+            verifyIndependentReturn(context)
+            verifyFinanceCutoff(context)
+            verifyCardDates(context)
+            verifyDepositReturn(context)
             verifyPrintedReport(context,report)
+            val audit=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+            try {
+                val closing=closingExample(audit)
+                Exchange.checkReport(Exchange.write(closing,true),closing)
+                verifyPrintedReport(context,closing,balances=true)
+                if(android.os.Build.VERSION.SDK_INT==34)
+                    java.io.File(context.cacheDir,"balances.xlsx").writeBytes(Exchange.write(closing,true))
+            } finally {audit.close()}
+            Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {loss->
+                splitLossExample(loss)
+                val a=loss.analytics()
+                val gap=statementRows(a,"2026-03-01","2026-03-31",methods.first())
+                val settled=statementRows(a,"2026-04-01","2026-04-30",methods.first())
+                verifyPrintedReport(context,gap,lossText=listOf("Сырьёдозакрытияэтапа","50.00","Сверкасырьябезвыпуска","Поступлениязапасов","Выбытиязапасов","-50.00"),
+                    lossName="materials-march")
+                verifyPrintedReport(context,settled,lossText=listOf("Этапыпроизводства","потеря","57.00","Влияниепотерьнаприбыль","-57.00"),
+                    lossName="materials-april")
+                check(loss.inspect(Exchange.read(Exchange.write(loss.exportAll()))).same)
+            }
             val stages=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
             try {
                 stageExports(stages) {index,example->
@@ -159,18 +185,241 @@ suspend fun <T> PilotDb.withDatabase(block:suspend (PilotDb)->T):T {
     try {return block(this)} finally {close()}
 }
 
+// Stage and service both have the same ID as a manually entered reference.
+// Exercise a full round trip while the two-row issue is active and after undo.
+internal suspend fun verifyIndependentReturn(context:Context) {
+    fun fresh()=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+    val day="2026-04-02"
+    val end="2026-04-04"
+    suspend fun checkState(db:PilotDb,returned:Boolean) {
+        val a=db.analytics()
+        check(a.dealMoves("visit",end).isEmpty())
+        check(a.sales.stock.active().filter {it.item.variant=="item"}.sumOf {it.quantity.intValueExact()}==
+            (if(returned) 7 else 5))
+        for(method in methods) {
+            check(a.report(day,end,method).net==4300L)
+            check(a.materialPeriod(day,end,method).impact.sumKnown()==-5700L)
+            val rows=a.stockTurnover(day,end,method).outgoing
+            if(returned) check(rows.isEmpty())
+            else {
+                check(rows.size==2 && rows.all {it.document=="standalone" && it.title.contains("Основание · zero")})
+                check(rows.sumKnown()==-200L)
+            }
+        }
+    }
+    fresh().withDatabase {source->
+        splitLossExample(source)
+        source.journal().setup(Profile(),legacyWallets[0])
+        source.tradeDao().saveParty(Party("client","Клиент",customer=true))
+        val sales=Sales(source)
+        sales.create(Deal("visit","client",day,service="Уход"),listOf(Sold("visit","work","1","100","услуга")))
+        sales.deliver(Handover("zero","visit",day),emptyMap())
+        sales.receipt("client",SettlementInput("",day,10000L,"card"),mapOf("visit" to 10000L))
+        val stock=source.stockDao()
+        val ids=stock.receive("independent","item","s",day,"",RECEIPT,listOf(Intake("3",300L),Intake("4",400L)))
+        stock.issue("standalone","s",day,USE,ids.associateWith {"1"},"zero")
+        checkState(source,false)
+        val active=source.exportAll()
+        val full=Exchange.read(Exchange.write(active))
+        fresh().withDatabase {target->
+            val initial=target.exportAll()
+            val trial=target.inspectFile(context,full)
+            check(target.exportAll().sheets==initial.sheets)
+            target.replace(trial)
+            checkState(target,false)
+            val dao=target.stockDao()
+            check(ids.all {dao.documents(it).isEmpty()})
+            val book=dao.snapshot(target.catalogDao().catalog())
+            val review=book.reviewReversal(book.moves.first {it.action=="standalone"})
+            check(review.blocked==0 && review.cost==200L)
+            dao.reverseIssue("standalone",2,review.movements)
+            checkState(target,true)
+            val code=JournalBackup.recoveryCode()
+            val restored=FullBackup.open(FullBackup.seal(target.exportAll(),code),code)
+            fresh().withDatabase {copy->
+                copy.replace(copy.inspectFile(context,restored))
+                checkState(copy,true)
+                check(copy.inspect(restored).same && copy.stockDao().actionRows("reverse/standalone").size==2)
+            }
+        }
+        check(source.exportAll().sheets==active.sheets)
+    }
+}
+
+// Same three historical valuations on Room under Robolectric and on both Android emulators.
+internal suspend fun splitLossExample(db:PilotDb) {
+    val day="2026-03-29"
+    val issue="2026-03-31"
+    val confirmed="2026-04-04"
+    val cat=db.catalogDao()
+    cat.seed()
+    val stock=db.stockDao()
+    stock.savePlace(Place("s","Зал"))
+    for(id in listOf("raw","item")) cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
+    val raw=stock.receive("in","raw","s",day,"",START_STOCK,listOf(Intake("2"))).single()
+    val rules=listOf(Rule(role=STAGE,name="Этап"),
+        Rule(role=INPUT,name="Сырьё",variant="raw",unit="шт",formula="1"),
+        Rule(role=OUTPUT,name="Продукт",variant="item",unit="шт",formula="1"))
+    db.recipeDao().save(ProcessPlan(Recipe("p",0,"Процесс"),rules),stock.snapshot(cat.catalog()),"s","1",false)
+    val batch=Production("b","p",1,"1","s","s")
+    val work=Workshop(db)
+    work.start(batch)
+    val dao=db.workshopDao()
+    val c=Completion("zero","b",1,confirmed,700,"Причина из будущего",totalLoss=true)
+    val inputs=listOf(Usage("zero",raw,"1"))
+    suspend fun snapshot()=stock.snapshot(cat.catalog())
+    val before=db.exportAll()
+    for(bad in listOf("2026-03-28","2026-04-05","2026-02-29")) {
+        check(runCatching {work.finish(batch,c,inputs,emptyList(),bad)}.exceptionOrNull() is ProductionIssue)
+    }
+    check(runCatching {work.finish(batch,c.copy(totalLoss=false),inputs,listOf(OutputPart("item","1")),issue)}
+        .exceptionOrNull() is ProductionIssue)
+    check(db.exportAll().sheets==before.sheets)
+    val review=reviewProduction(batch,c,inputs,emptyList(),dao.plan(batch.id),snapshot(),issue)
+    work.confirm(review)
+    check(snapshot().on(day).single().quantity.label()=="2")
+    check(snapshot().on(issue).single().quantity.label()=="1")
+    val unknown=db.analytics()
+    check(unknown.pendingMaterials(methods.first(),issue).single().value==null)
+    val noPrice=unknown.materialPeriod(issue,confirmed,methods.first())
+    check(noPrice.issued.sumKnown()==null && noPrice.confirmed.sumKnown()==null)
+    check(noPrice.direct.sumKnown()==700L && noPrice.impact.sumKnown()==null && noPrice.closing.isEmpty())
+    check(unknown.report(confirmed,confirmed,methods.first()).net==null)
+    db.completeOpeningCost(raw,10000,"Сверено")
+    val stats=db.analytics()
+    for(method in methods) {
+        check(stats.pendingMaterials(method,day).isEmpty())
+        val march=stats.report(day,issue,method)
+        check(march.inventory.single().value==5000L && march.common.isEmpty() && march.net==0L)
+        val info=statementRows(stats,day,issue,method)
+        val row=info.table("Сырьё до закрытия этапа").rows.single()
+        check(row[0]==issue && row[2]=="50.00" && !row[1].orEmpty().contains(c.note))
+        check(info.sheets.none {it.name=="Этапы производства"})
+        check(info.table("Сверка сырья без выпуска").rows.map {it[2]}==listOf("0.00","50.00","0.00","50.00"))
+        val source=stats.materialPeriod(day,issue,method).closing.single()
+        val trace=stats.issueTrace(source,method,issue)
+        check(trace.history.size==2 && trace.move.day==issue && trace.selected==5000L)
+        check(trace.move.before=="2" && trace.move.after=="1" && trace.move.reference==c.id)
+        val after=statementRows(stats,"2026-04-01",confirmed,method)
+        check(after.table("Сверка сырья без выпуска").rows.map {it[2]}==
+            listOf("50.00","0.00","50.00","0.00","7.00","-57.00"))
+        check(stats.pendingMaterials(method,"2026-04-03").single().value==5000L)
+        check(stats.pendingMaterials(method,confirmed).isEmpty())
+        val april=stats.report("2026-04-01",confirmed,method)
+        check(april.common.single().day==confirmed && april.net== -5700L)
+        check(stats.report(day,confirmed,method).net== -5700L)
+        check(stats.report("2026-04-05","2026-04-30",method).net==0L)
+        val audit=stats.stageAudit(c,method,confirmed)
+        check(audit.consumptionDay==issue && audit.inputs.single().cost==5000L && audit.total==5700L)
+        val summary=statementRows(stats,confirmed,confirmed,method).table("Этапы производства").rows.single()
+        check(summary[0]==confirmed && summary[1].orEmpty().contains(lossDates(issue,confirmed)) && summary[2]=="57.00")
+    }
+}
+
+// The month-end statement is built after April settlement. Both sides have
+// debt AND advances in March. Keep this isolated from the transfer profile.
+internal suspend fun closingExample(db:PilotDb):Snapshot {
+    val feb="2026-02-10"
+    val mar="2026-03-03"
+    val end="2026-03-31"
+    val apr="2026-04-06"
+    db.journal().setup(Profile(),Wallet("card","Карта","RUB",1000000L,feb,true))
+    db.tradeDao().saveParty(Party("p","Поставщик"))
+    db.tradeDao().saveParty(Party("c","Перевозчик"))
+    db.tradeDao().saveParty(Party("u","Клиент",supplier=false,customer=true))
+    db.catalogDao().seed()
+    db.catalogDao().createVariant(Variant("t","tape",1,"Лента","100","шт"),emptyMap())
+    db.stockDao().savePlace(Place("s","Склад"))
+    val deposit=db.supplierAdvance("p",SettlementInput(SUPPLIER_CASH,feb,70540L,"card"))
+    val stock=Purchases(db)
+    val line=PurchasePart("t",listOf("5"),50000L,weightKg="1")
+    stock.receive(Purchase("stock",1,"p","c","s",mar,8475L),listOf(line))
+    stock.receive(Purchase("next",1,"p",null,"s",apr,0L),listOf(line.copy(total=20540L)))
+    db.distributeSupplierPayment(deposit,emptyList(),listOf(SupplierShare(deposit,"stock","Товар",50000L),
+        SupplierShare(deposit,"next","Товар",20540L)))
+    stock.pay("stock",SettlementInput("Доставка",apr,8475L,"card"))
+    val sales=Sales(db)
+    val advance=sales.receipt("u",SettlementInput("",feb,31350L,"card"),emptyMap())
+    val deal=Deal("visit","u",mar,service="Выезд",carrier="Курьер",freight=41575L,compensation=9520L)
+    sales.create(deal,listOf(Sold("visit","work","1","806.05","услуга")))
+    sales.deliver(Handover("service","visit",mar),emptyMap())
+    sales.create(Deal("later","u",apr,service="Монтаж",carrier="Курьер",freight=12340L),listOf(Sold("later","work","1","113.50","услуга")))
+    sales.payFreight("visit",SettlementInput(OUTBOUND_FREIGHT,"2026-03-06",10530L,"card"))
+    sales.payFreight("visit",SettlementInput(OUTBOUND_FREIGHT,apr,31045L,"card"))
+    sales.payFreight("later",SettlementInput(OUTBOUND_FREIGHT,feb,12340L,"card"))
+    sales.assign(advance,mapOf("visit" to 20000L,"later" to 11350L))
+    sales.receipt("u",SettlementInput("",apr,70125L,"card"),mapOf("visit" to 70125L))
+    val tax=TaxBook(db)
+    val prior=TaxBill("tax-a",1,true,regimes[0],"Первое",feb,"2026-02-28","2026-03-15",
+        "Тест",30000L,source="Пример",confirmed=true)
+    val second=prior.copy(id="tax-b",regime=regimes[1],name="Второе",amount=20000L)
+    val personal=prior.copy(id="tax-l",business=false,regime=regimes[3],name="Личное",amount=9000L,due=end)
+    val later=prior.copy(id="tax-c",name="Следующее",start="2026-04-01",end="2026-04-30",due="2026-05-05",amount=10000L)
+    for(b in listOf(prior,second,personal,later)) tax.record(b,emptyList())
+    tax.pay(SettlementInput("",mar,33000L,"card"),mapOf(prior.id to 10000L,second.id to 23000L))
+    tax.pay(SettlementInput("",mar,1250L,"card"),mapOf(personal.id to 1250L))
+    tax.pay(SettlementInput("",mar,4570L,"card"),mapOf(later.id to 4570L))
+    tax.pay(SettlementInput("",apr,20000L,"card"),mapOf(prior.id to 20000L))
+    val a=db.analytics()
+    val report=statementRows(a,end,end,methods.first())
+    check(report.table("Налоги на дату").rows.map {it[2]}==listOf(
+        "200.00","200.00","0.00","0.00","30.00","45.70",
+        "77.50","0.00","77.50","0.00","0.00","0.00"))
+    check(report.table("Остатки по налогам").rows.map {it[3]}==listOf("tax-a","tax-b","tax-c","tax-l"))
+    check(report.table("Налоги").rows.isEmpty())
+    check(statementRows(a,end,end,methods.first(),"u").sheets.none {it.name=="Налоги на дату" || it.name=="Остатки по налогам"})
+    check(report.table("Покупатели на дату").rows.map {it[2]}==listOf("701.25","113.50"))
+    check(report.table("Закупки на дату").rows.map {it[2]}==listOf("84.75","205.40"))
+    check(report.table("Доставка до склада на дату").rows.map {it[2]}==listOf("84.75","0.00","84.75","0.00"))
+    check(report.table("Доставка по накладным").rows.single()[3]=="stock")
+    val shipping=report.table("Доставка по строкам").rows.single()
+    check(shipping[2]=="84.75" && shipping[3]=="stock" && "584,75 ₽/кг" in shipping[1].orEmpty())
+    check(report.sheets.none {it.name=="Зачтено до склада"})
+    val customer=statementRows(a,end,end,methods.first(),"u")
+    check(customer.sheets.none {it.name.startsWith("Доставка ") || it.name=="Зачтено до склада"})
+    check(customer.table("Затраты ИП на отправки").rows.single()[2]=="320.55")
+    check(report.table("Долги покупателей на дату").rows.single()[3]=="visit")
+    check(report.table("Авансы покупателей на дату").rows.single()[3]==advance)
+    check(report.table("Долги по закупкам на дату").rows.single()[3]=="stock")
+    check(report.table("Предоплаты по закупкам на дату").rows.single()[3]==deposit)
+    check(report.table("Отправки на дату").rows.map {it[2]}==listOf("415.75","105.30","310.45","123.40","95.20","320.55"))
+    for(by in listOf("Клиент","Город","Канал")) {
+        val rows=report.table("Сводка · "+by).rows
+        check(rows.all {it[0]==end} && rows.map {it[2]}==listOf("0.00","0.00","0.00","701.25","113.50"))
+    }
+    val settled=statementRows(a,apr,apr,methods.first())
+    check(settled.table("Доставка до склада на дату").rows.map {it[2]}==listOf("84.75","84.75","0.00","0.00"))
+    check(settled.table("Зачтено до склада").rows.single()[0]==apr)
+    check(settled.table("Налоги на дату").rows.first()[2]=="0.00")
+    check(settled.table("Сводка · Клиент").rows.takeLast(2).all {it[2]=="0.00"})
+    check(settled.table("Отправки на дату").rows.map {it[2]}==listOf("539.15","539.15","0.00","0.00","95.20","443.95"))
+    for(name in listOf("Покупатели на дату","Закупки на дату"))
+        check(settled.table(name).rows.map {it[2]}==listOf("0.00","0.00"))
+    return report
+}
+
 // Only this generated test report may leave the hosted CI sandbox for visual review.
-private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null) {
+private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,balances:Boolean=false,
+                                lossText:List<String> = emptyList(),cards:Boolean=false,lossName:String="") {
+    val layout=stage==null && !balances && !cards && lossText.isEmpty()
     val extra=TableData("Проверка переноса",report.table("Итоги").columns,
         listOf(listOf(report.day,"Проверка суммы","-92233720368547758.08","Пример"),
             listOf(report.day,"Без оценки","Нет полной оценки","Пример"),
             listOf(report.day,"Расход 5,73 кг · ".repeat(310)+"КОНЕЦ","125.50","Пример")))
     val file=java.io.File.createTempFile("statement-",".pdf",context.cacheDir)
     try {
-        file.writeBytes(printReport(if(stage==null) report.copy(sheets=report.sheets+extra) else report))
+        // Keep the stress rows with the monetary tables. Work logs use their own
+        // units and start on a new page. Each synthetic journal fits on one page.
+        val journal=report.sheets.filter {it.name=="Журнал работ"}
+        val money=report.sheets.filterNot {it.name=="Журнал работ"}+if(layout) listOf(extra) else emptyList()
+        check(journal.size==if(layout || stage!=null) 1 else 0)
+        file.writeBytes(printReport(report.copy(sheets=money+journal)))
         val fd=android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY)
         android.graphics.pdf.PdfRenderer(fd).use {pdf->
-            check(pdf.pageCount in (if(stage==null) 2..6 else 1..6))
+            val financialPages=pdf.pageCount-journal.size
+            check(financialPages in (if(layout) 2..6 else 1..6)) {"PDF monetary pages "+financialPages+" journal "+journal.size}
+            if(layout) println("PASS API "+android.os.Build.VERSION.SDK_INT+
+                " PDF pagination: monetary="+financialPages+", journal="+journal.size+", stress repeats=310")
             val bitmap=android.graphics.Bitmap.createBitmap(595,842,android.graphics.Bitmap.Config.ARGB_8888)
             val row=IntArray(bitmap.width)
             val text=StringBuilder()
@@ -191,14 +440,30 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null)
                     check(!ink(86,815,93,105) && !ink(86,815,435,442)) {"PDF columns overlap on page "+i}
                     if(i==0) check(ink(103,175,450,560))
                     check(ink(86,815))
-                    if(android.os.Build.VERSION.SDK_INT>=35) page.textContents.forEach {text.append(it.text)}
+                    if(android.os.Build.VERSION.SDK_INT>=35) {
+                        val pageText=page.textContents.joinToString("") {it.text}
+                        text.append(pageText)
+                        val body=pageText.filterNot {it.isWhitespace()}
+                        if(i>=financialPages) {
+                            check("Журналработ" in body && "Минуты" in body && "Сумма,₽" !in body) {"PDF work units on page "+i}
+                        } else check("Журналработ" !in body) {"PDF work rows in money table on page "+i}
+                    }
                 }
             } finally {bitmap.recycle()}
             if(android.os.Build.VERSION.SDK_INT>=35) {
                 val compact=text.filterNot {it.isWhitespace()}.toString()
-                val expected=if(stage==null)
+                val expected=if(cards) listOf("Кредитныекартынадату","RUB","USD","250.00","12.25","Нетданных",
+                    "суммынескладывать","срокнеуказан") else if(lossText.isNotEmpty()) lossText else if(balances)
+                    listOf("Налогинадату","Остаткипоналогам","200.00","77.50","45.70","tax-a","tax-l",
+                        "Сводка·Клиент","Сводка·Город","Сводка·Канал","Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
+                        "Закупкинадату","Долгипозакупкамнадату","Предоплатыпозакупкамнадату",
+                        "701.25","113.50","84.75","205.40","visit","stock",
+                        "Отправкинадату","Осталосьперевозчикам","Предоплатабудущихотправок",
+                        "415.75","105.30","310.45","123.40","95.20","320.55",
+                        "Доставкадоскладанадату","Доставкапонакладным","Доставкапострокам","584,75","ЗатратыИПнаотправки")
+                else if(stage==null)
                     listOf("Чистаяприбыль","750.00","3000.00","6000.00","5,73","КОНЕЦ","нетзаписей","продолжение")
-                else listOf("Этапыпроизводства","Составзатратэтапа","30мин","Выпуск","mix",
+                else listOf("Журналработ","Минуты","Времяуточнить","Нетданных","Этапыпроизводства","Составзатратэтапа","30мин","Выпуск","mix",
                     listOf("63.50","43.50","23.50")[stage],listOf("31.00","21.00","11.00")[stage],
                     listOf("32.50","22.50","12.50")[stage],
                     "Втомчислепотерисырья","1миз3м","ужевключено",
@@ -207,9 +472,138 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null)
                     check(compact.contains(value)) {"PDF missing "+value}
             }
         }
-        if(android.os.Build.VERSION.SDK_INT==34) {
-            val name=if(stage==null) "qa-layout.pdf" else "stage-"+stage+".pdf"
+        if(android.os.Build.VERSION.SDK_INT==34 && lossName.isNotEmpty()) {
+            require(lossName in listOf("materials-march","materials-april"))
+            file.copyTo(java.io.File(context.cacheDir,lossName+".pdf"),overwrite=true)
+            java.io.File(context.cacheDir,lossName+".xlsx").writeBytes(Exchange.write(report,true))
+        }
+        if(android.os.Build.VERSION.SDK_INT==34 && lossText.isEmpty()) {
+            val name=if(cards) "cards.pdf" else if(balances) "balances.pdf" else if(stage==null) "qa-layout.pdf" else "stage-"+stage+".pdf"
             file.copyTo(java.io.File(context.cacheDir,name),overwrite=true)
         }
     } finally {file.delete()}
+}
+
+private suspend fun verifyDepositReturn(context:Context) {
+    for(capitalise in listOf(false,true)) {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val dao=db.journal()
+            val c=Contract("s",1,DEPOSIT,"b","2026-01-30","2026-01-31",
+                "30.01.2026 31.01.2026 10",calendar=365,capitalise=capitalise)
+            val day="2026-02-01"
+            dao.setup(Profile(),Wallet("s","Вклад","RUB",3650000,c.start),Wallet("b","Карта","RUB",0,c.start))
+            dao.saveContract(c)
+            check(c.closure(dao.ledger(),c.end).unsettled.single().expected==2000L)
+            dao.settle("s",1,c.end,day,1980,0,"Сверка")
+            val before=dao.ledger()
+            check(c.closure(before,c.end).later==day)
+            check(runCatching {dao.closeDeposit("s",1,c.end)}.isFailure && dao.ledger()==before)
+            val quote=c.closure(before,day)
+            check(quote.ready && quote.amount==(if(capitalise) 3651980L else 3650000L))
+            dao.closeDeposit("s",1,day,quote)
+            val closed=dao.ledger()
+            check(closed.balances["s"]==0L && closed.balances["b"]==3651980L)
+            check(closed.wallets.single {it.id=="s"}.archived)
+            check(dao.commit(requireNotNull(closed.payment("s","CLOSE")).edit(),true))
+            check(dao.ledger().balances==before.balances && c.closure(dao.ledger(),day)==quote)
+        } finally {db.close()}
+    }
+}
+
+private suspend fun verifyCardDates(context:Context) {
+    val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+    try {
+        val dao=db.journal()
+        val c=Contract("c",1,CREDIT,"source","2024-01-01","2024-01-31",minimumDue=35000,
+            due="2024-02-01",graceAmount=90000,graceDate="2024-02-20")
+        dao.setup(Profile(),Wallet("c","Карта","RUB",-90000,c.start,type=CREDIT),
+            Wallet("source","Счёт","RUB",120000,c.start))
+        dao.saveContract(c)
+        dao.settle(c.wallet,1,c.end,c.due,10000,150,"Часть")
+        dao.settle(c.wallet,1,c.end+"/2",c.graceDate,80000,0,"Остаток выписки")
+        val ledger=dao.ledger()
+        val then=ledger.cardCalendar(c.due).single()
+        check(then.payments.single().fee==150L && then.payments.single().revision.day==c.due)
+        check(then.credited==10000L && then.mandatory.gap==25000L && then.grace.gap==null)
+        val now=ledger.cardCalendar(c.graceDate).single()
+        check(now.payments.size==2 && now.payments.sumOf {requireNotNull(it.received)}==now.credited)
+        check(now.mandatory.remaining==0L && now.mandatory.gap==25000L && now.grace.gap==0L)
+        check(!now.needsReview && ledger.balances["source"]==29850L)
+        db.catalogDao().seed()
+        dao.addWallet(Wallet("usd","Долларовая","USD",0,c.start,type=CREDIT))
+        dao.addWallet(Wallet("cash","Наличные","USD",0,c.start))
+        dao.saveContract(c.copy(wallet="usd",other="cash",minimumDue=1225,due="",
+            graceAmount=null,graceDate=""))
+        val stats=db.analytics()
+        val earlier=statementRows(stats,c.due,c.due,methods.first()).table("Кредитные карты на дату")
+        val obligations=earlier.rows.filter {it[7]=="c"}
+        check(obligations.size==6 && obligations.first()[2]=="100.00")
+        check(obligations.none {it[1]=="Для льготы · недоставало в срок"})
+        val full=statementRows(stats,c.graceDate,c.graceDate,methods.first())
+        Exchange.checkReport(Exchange.write(full,true),full)
+        verifyPrintedReport(context,full,cards=true)
+        if(android.os.Build.VERSION.SDK_INT==34)
+            java.io.File(context.cacheDir,"cards.xlsx").writeBytes(Exchange.write(full,true))
+    } finally {db.close()}
+}
+
+// Same two equal expenses and exchange legs as the public paired.json example.
+private suspend fun verifyFinanceCutoff(context:Context) {
+    val source="""{"version":2,"accounts":[{"id":11,"name":"Дом","active":1,"currencyId":1,"balance":"10000.0"},
+        {"id":12,"name":"Поездки","active":1,"currencyId":2,"balance":"0.0"}],
+        "currencies":[{"id":1,"shortName":"руб.","point":0},
+        {"id":2,"shortName":"USD","point":2}],
+        "categories":[{"id":2,"type":2,"name":"Кафе","parentId":1},
+        {"id":1,"type":2,"name":"Еда","parentId":0}],
+        "transactions":[{"id":"a","available":1,"source":0,"type":2,"sum":"125.5","date":"1704067200000","categoryId":2,"accountId":11},
+        {"id":"b","available":1,"source":0,"type":2,"sum":"125.5","date":"1704067200000","categoryId":2,"accountId":11},
+        {"id":"c","available":1,"source":1,"type":2,"sum":"8300.0","date":"1704067200000","accountId":11},
+        {"id":"d","available":1,"source":1,"type":1,"sum":"100.0","date":"1704067200000","accountId":12},
+        {"id":"x","available":1,"source":1,"type":2,"sum":"2.30","date":"1704153600000","accountId":12},
+        {"id":"y","available":1,"source":1,"type":1,"sum":"190.91","date":"1704153600000","accountId":11}],
+        "transfers":[{"id":"p","available":1,"transactionIdFrom":"c","transactionIdTo":"d"},
+        {"id":"q","available":1,"transactionIdFrom":"x","transactionIdTo":"y"}]}"""
+    val selected=org.json.JSONObject(source).apply {
+        getJSONArray("transactions").getJSONObject(1).put("date","1704153600000")
+    }.toString()
+    val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+    try {
+        val options=Cutover("2024-01-02",2024,"Склад","Europe/Moscow",emptyMap())
+        val first=db.migrate(context,source,true,options)
+        db.replace(first.trial)
+        val before=db.exportAll()
+        val archive=db.sourceDao().rows()
+        check(financeChecks(archive).isEmpty())
+        val hidden=org.json.JSONObject(source).apply {
+            getJSONArray("transactions").getJSONObject(0).put("customTag","sale").put("description","X".repeat(257))
+        }
+        val hiddenTrial=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val preview=hiddenTrial.migrate(context,hidden.toString(),true,options)
+            val checks=financeChecks(preview.archive).associateBy {it.check}
+            val extra=checks.getValue(PmCheck.EXTRA).items.keys.single()
+            check(extra==checks.getValue(PmCheck.TEXT).items.keys.single())
+            check(hiddenTrial.journal().wallets().isEmpty())
+        } finally {hiddenTrial.close()}
+        val report=compareFinanceSource(archive,selected)
+        val zone=java.time.ZoneId.of(options.zone)
+        val end=java.time.LocalDate.parse(options.day)
+        val early=report.cutoff.onDay(end.minusDays(1),zone)
+        check(early.first().delta?.pmMoney()=="125,50" && !early.last().different)
+        val late=report.cutoff.onDay(end,zone)
+        check(late.first().new?.closing?.pmMoney()=="1639,91" && late.last().new?.closing?.pmMoney()=="97,70")
+        check(late.first().delta?.signum()==0 && "Операция ID b" in late.first().details.single())
+        check(db.migrate(context,source,true,options).trial.same)
+        val missing=before.copy(sheets=before.sheets.map {table->
+            if(table.name=="SourceRow") table.copy(rows=table.rows.drop(1)) else table
+        })
+        val rejected=runCatching {db.inspect(missing)}.exceptionOrNull()
+        check(rejected is ImportIssue && "SourceRow" in rejected.detail)
+        val note="ПНД белая\n14см45мк 280р/кг 4кг(200м);4кг(200м)"
+        val trial=db.migrate(context,note,false,options.copy(place="Тест"))
+        val proof=db.checkMigration(context,trial,note,false,options.copy(place="Тест"))
+        check(proof.archived==2 && trial.counts.getValue(2).amounts==listOf("4","4"))
+        check(db.exportAll().sheets==before.sheets)
+    } finally {db.close()}
 }

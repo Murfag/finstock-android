@@ -6,7 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal fun Analytics.dealMoves(id:String,end:String):List<StockMove> =
-    shipments[id].orEmpty().filter {it.day<=end}.flatMap {events[it.id].orEmpty()}
+    shipments[id].orEmpty().filter {it.day<=end}.flatMap {sales.movementsByRef[it.id].orEmpty()}
 
 private fun inventoryCost(moves:List<StockMove>,valuation:Evaluation?):Long? {
     var total=0L
@@ -117,6 +117,11 @@ internal fun SaleDetails(a:Analytics,row:Figure,through:String,selected:String) 
     if(d.freight>0) {
         Text(d.carrier+" · "+(if(d.clientPays) "оплачивает покупатель" else "оплачивает ИП")+
             " · "+rubles(d.freight)+(d.perKg()?.let {" · "+rubles(it)+"/кг"} ?: ""))
+        if(!d.clientPays) {
+            val paid=x.freight.fold(0L) {sum,p->Math.subtractExact(sum,p.amount)}
+            Text("Перевозчику уплачено · "+rubles(paid)+" · осталось "+rubles(Math.subtractExact(d.shipping,paid)))
+            Text("Затраты ИП с учётом договорённости · "+rubles(Math.subtractExact(d.shipping,d.compensation)))
+        }
         if(x.freight.isNotEmpty()) ReportPage(x.freight) {p->
             Text(dateLabel(p.revision.day)+" · "+a.book.wallets.first {it.id==p.wallet}.name+" · "+rubles(p.amount))
         }

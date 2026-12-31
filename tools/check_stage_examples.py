@@ -1,4 +1,4 @@
-"""Independently verify the three fixed, synthetic reports pulled from API 34."""
+"""Independently verify the fixed synthetic reports pulled from API 34."""
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import subprocess
@@ -16,6 +16,18 @@ def require(condition, label):
 def verify(path, price):
     book = openpyxl.load_workbook(path)
     try:
+        journal = book["Журнал работ"]
+        cells = list(journal.rows)
+        require(tuple(c.value for c in cells[0]) == ("Дата", "Вид работы", "Минуты", "Основание", "Комментарий", "Код записи"), "Time columns")
+        require(len(cells) == 3, "Time cutoff")
+        times = {row[5].value: row for row in cells[1:]}
+        require(set(times) == {"time", "call"}, "Time IDs")
+        require(all(row[0].value == "2026-03-05" for row in times.values()), "Work day")
+        logged = times["time"]
+        require(logged[2].data_type == "n" and logged[2].value == 30, "Minutes must be numeric")
+        require(logged[1].value == "Производство" and logged[3].value == "work/b/1", "Work reference")
+        call = times["call"]
+        require(call[2].value is None and call[3].value == "Заказ 7" and call[4].value == "Время уточнить", "Missing duration")
         sections = {}
         for name in ("Этапы производства", "Состав затрат этапа", "Выпуск", "В том числе потери сырья"):
             ws = book[name]
@@ -62,21 +74,232 @@ def verify(path, price):
         book.close()
 
 
+def verify_balances(path):
+    # Independently derive open amounts from the fixture's original payments.
+    agreed = Decimal("95.20")
+    buyer_due = Decimal("806.05") + agreed - Decimal("200")
+    carrier = Decimal("415.75")
+    carrier_paid = Decimal("105.30")
+    later_prepaid = Decimal("123.40")
+    buyer_advance = Decimal("313.50") - Decimal("200")
+    freight_due = Decimal("84.75")
+    supplier_advance = Decimal("705.40") - Decimal("500")
+    book = openpyxl.load_workbook(path)
+    try:
+        checked = {}
+        def section(name, expected):
+            ws = book[name]
+            cells = list(ws.rows)
+            require(tuple(c.value for c in cells[0]) == ("Дата", "Статья", "Сумма, ₽", "Документ"), name)
+            require(len(cells) == len(expected) + 1, "Wrong row count " + name)
+            checked[name] = []
+            for (day, title, amount, key), (date, value, ref) in zip(cells[1:], expected):
+                require(day.value == date and title.data_type == "s" and title.value, name + " date or title")
+                require(amount.data_type == "n" and Decimal(str(amount.value)) == value, name + " amount")
+                if ref is not None:
+                    require(key.data_type == "s" and key.value, name + " missing document")
+                    if ref:
+                        require(key.value == ref, name + " document")
+                checked[name].append((date, title.value, value, key.value or ""))
+        end = "2026-03-31"
+        # The March 3 payment of 330 is split. An April payment is outside
+        # this snapshot. Never offset the excess or the advance against debt.
+        debt = Decimal("300") - Decimal("100")
+        excess = (Decimal("330") - Decimal("100")) - Decimal("200")
+        early = Decimal("45.70")
+        private = Decimal("90") - Decimal("12.50")
+        zero = Decimal(0)
+        totals = [debt, debt, zero, zero, excess, early, private, zero, private, zero, zero, zero]
+        section("Налоги на дату", [(end, value, None) for value in totals])
+        labels = ("К оплате", "В том числе просрочено", "В том числе срок в этот день",
+                  "В том числе срок позже", "Переплата", "Уплачено до конца периода и срока")
+        require([r[1] for r in checked["Налоги на дату"]] ==
+                [p + " · " + label for p in ("ИП", "Личные") for label in labels], "Tax profiles and status")
+        section("Остатки по налогам", [(end, debt, "tax-a"), (end, excess, "tax-b"),
+                                      (end, early, "tax-c"), (end, private, "tax-l")])
+        require(checked["Остатки по налогам"][-1][1].startswith("Личные · "), "Private tax")
+        section("Покупатели на дату", [(end, buyer_due, None), (end, buyer_advance, None)])
+        section("Закупки на дату", [(end, freight_due, None), (end, supplier_advance, None)])
+        section("Доставка до склада на дату", [(end, n, None) for n in (freight_due, zero, freight_due, zero)])
+        section("Доставка по накладным", [("2026-03-03", freight_due, "stock")])
+        section("Доставка по строкам", [("2026-03-03", freight_due, "stock")])
+        require("84,75 ₽/кг" in checked["Доставка по накладным"][0][1], "Inbound rate per kilogram")
+        landed = (Decimal("500") + freight_due) / Decimal("1")
+        require(str(landed).replace(".", ",") + " ₽/кг" in checked["Доставка по строкам"][0][1], "Landed cost")
+        require("Зачтено до склада" not in book.sheetnames, "April freight payment leaked into March")
+        section("Долги покупателей на дату", [("2026-03-03", buyer_due, "visit")])
+        section("Авансы покупателей на дату", [("2026-02-10", buyer_advance, "")])
+        section("Долги по закупкам на дату", [("2026-03-03", freight_due, "stock")])
+        section("Предоплаты по закупкам на дату", [("2026-02-10", supplier_advance, "")])
+        # The selected day contains no deliveries or receipts. The three summaries
+        # must still include the earlier customer balances, without netting.
+        for group, label in (("Клиент", "Клиент"), ("Город", "Без города"), ("Канал", "Без канала")):
+            name = "Сводка · " + group
+            section(name, [(end, Decimal(0), None)] * 3 + [(end, buyer_due, None), (end, buyer_advance, None)])
+            captions = ("Передано за период", "Поступило с авансами", "Признанная выручка",
+                        "Осталось по сделкам на дату", "Свободные авансы на дату")
+            require([r[1] for r in checked[name]] == [label + " · " + title for title in captions], name + " titles")
+        outgoing = [
+            ("Стоимость отправок ИП", carrier, "2026-03-03", "visit"),
+            ("Зачтено перевозчикам", carrier_paid, "2026-03-06", ""),
+            ("Осталось перевозчикам", carrier - carrier_paid, "2026-03-03", "visit"),
+            ("Предоплата будущих отправок", later_prepaid, "2026-02-10", ""),
+            ("Возмещение по договорённости", agreed, "2026-03-03", "visit"),
+            ("Затраты ИП на отправки", carrier - agreed, "2026-03-03", "visit"),
+        ]
+        section("Отправки на дату", [(end, amount, None) for _, amount, _, _ in outgoing])
+        for i, (title, amount, day, key) in enumerate(outgoing):
+            require(checked["Отправки на дату"][i][1] == title, "Freight label")
+            section(title, [(day, amount, key)])
+        require(checked["Зачтено перевозчикам"][0][3] != checked["Предоплата будущих отправок"][0][3],
+                "Carrier payment must not be counted twice")
+        require("Доставка" in checked["Долги по закупкам на дату"][0][1], "Wrong payable role")
+        require(checked["Авансы покупателей на дату"][0][3] != checked["Предоплаты по закупкам на дату"][0][3],
+                "Two different advance documents required")
+        require(not any(c.data_type == "f" for ws in book for row in ws for c in row), "Unexpected formula")
+        return checked
+    finally:
+        book.close()
+
+
+def verify_cards(path):
+    book = openpyxl.load_workbook(path)
+    try:
+        rows = list(book["Кредитные карты на дату"].rows)
+        require(tuple(c.value for c in rows[0]) == ("Дата", "Показатель", "Сумма", "Валюта",
+                "Карта", "Конец периода", "Срок", "Код счёта"), "Card columns")
+        require(len(rows) == 13, "Expected seven RUB and five USD metrics")
+        expected = {
+            "c": ("RUB", "Карта", ["900", "350", "0", "250", "900", "0", "0"],
+                  [None] + ["2024-02-01"] * 3 + ["2024-02-20"] * 3),
+            "usd": ("USD", "Долларовая", ["0", "12.25", "12.25", None, None], [None] * 5),
+        }
+        checked = {}
+        for account, (currency, name, amounts, deadlines) in expected.items():
+            lines = [r for r in rows[1:] if r[7].value == account]
+            require(len(lines) == len(amounts), "Wrong account or row count")
+            labels = ["Зачислено"]
+            for title in ("Обязательный платёж", "Для льготы"):
+                labels.extend([title + " · по выписке", title + " · осталось на дату"])
+                if account == "c":
+                    labels.append(title + " · недоставало в срок")
+            for line, value, due, label in zip(lines, amounts, deadlines, labels):
+                d, metric, amount, cur, card, end, date, key = line
+                require((d.value, metric.value, cur.value, card.value, end.value, date.value) ==
+                        ("2024-02-20", label, currency, name, "2024-01-31", due), "Wrong card metric")
+                if value is None:
+                    require(amount.value is None, "Unknown amount turned into a number")
+                else:
+                    require(amount.data_type == "n" and Decimal(str(amount.value)) == Decimal(value),
+                            "Wrong credit or gap")
+                checked[(account, label)] = amount.value
+        return checked
+    finally:
+        book.close()
+
+
+def verify_materials(paths):
+    labels = ("Сырьё на начало периода", "Списано сырья за период", "Закрыто по стоимости сырья",
+              "Сырьё до закрытия этапа", "Прямые затраты по потерям", "Влияние потерь на прибыль")
+    expected = ((0, 50, 0, 50), (50, 0, 50, 0, 7, -57))
+    verified = []
+    moves = set()
+    for index, path in enumerate(paths):
+        book = openpyxl.load_workbook(path)
+        try:
+            def material_rows(name):
+                header, *rows = book[name].rows
+                require(tuple(c.value for c in header) == ("Дата", "Статья", "Сумма, ₽", "Документ"), name)
+                require(not any(c.data_type == "f" for row in rows for c in row), "Unexpected material formula")
+                return rows
+
+            totals = material_rows("Сверка сырья без выпуска")
+            require(len(totals) == len(expected[index]), "Wrong number of material totals")
+            last = ("2026-03-31", "2026-04-30")[index]
+            for pos, row in enumerate(totals):
+                require(row[0].value == last and row[1].value == labels[pos], "Wrong date or stage metric")
+                require(row[2].data_type == "n" and row[2].value == expected[index][pos], "Wrong carry or loss")
+                # An aggregate has no document. Calc may discard the empty string cell.
+                require(row[3].value in (None, ""), "Unexpected document on a material total")
+            print(path.name, "aggregate document types", sorted({type(row[3].value).__name__ for row in totals}))
+            details = material_rows("Строки сверки сырья")
+            require(len(details) == (2, 4)[index], "Unexpected material detail count")
+            for pos, row in enumerate(details):
+                require(row[2].data_type == "n" and row[3].value == "zero", "Wrong cost type or stage")
+                require(row[1].data_type == "s", "Material label must be text")
+                prefix, marker, movement = row[1].value.rpartition(" · движение ")
+                if pos < 2:
+                    require(marker and prefix and movement.strip(), "Missing issue on a material line")
+                    moves.add(movement)
+                else:
+                    require(not marker, "Unexpected issue on a stage charge")
+            require([r[2].value for r in details] == ([50, 50], [50, 50, 7, -57])[index], "Breakdown differs")
+            require([r[0].value for r in details] == (["2026-03-31"] * 2,
+                    ["2026-03-31"] + ["2026-04-04"] * 3)[index], "Wrong recognition date")
+            if not index:
+                require("Этапы производства" not in book.sheetnames, "Future stage in March")
+                require(not any("Причина из будущего" in str(c.value) for ws in book for row in ws for c in row),
+                        "Future reason in March")
+            require(("Сырьё до закрытия этапа" in book.sheetnames) == (index == 0), "Wrong open stock")
+            stock = []
+            if index == 0:
+                for name, day, cost, ref in (("Поступления запасов", "2026-03-29", 100, "in"),
+                                             ("Выбытия запасов", "2026-03-31", -50, "zero")):
+                    row, = material_rows(name)
+                    require(row[0].value == day and row[3].value == ref, "Stock source date or document")
+                    require(row[2].data_type == "n" and row[2].value == cost, "Signed stock movement")
+                    prefix, marker, key = row[1].value.rpartition(" · движение ")
+                    require(prefix and marker and key.strip(), "Missing stock source")
+                    if cost < 0:
+                        require(key in moves, "Production and warehouse disagree on the issue")
+                    stock.append(tuple(c.value for c in row))
+            else:
+                require(not {"Поступления запасов", "Выбытия запасов"}.intersection(book.sheetnames),
+                        "Confirmation must not post the stock movement again")
+            # Compare all nonempty summary fields and all four detail fields verbatim.
+            verified.append(tuple(tuple(c.value for c in row[:3]) for row in totals) +
+                            tuple(tuple(c.value for c in row) for row in details) + tuple(stock))
+        finally:
+            book.close()
+    require(len(moves) == 1 and all(moves), "Original movement reference lost")
+    return verified
+
+
 def main(folder):
     books = [folder / f"stage-{i}.xlsx" for i in range(3)]
     prices = [Decimal(60), Decimal(40), Decimal(20)]
     original = [verify(path, price) for path, price in zip(books, prices)]
+    cutoff = folder / "balances.xlsx"
+    verified = verify_balances(cutoff)
+    cards = folder / "cards.xlsx"
+    statements = verify_cards(cards)
+    materials = [folder / f"materials-{month}.xlsx" for month in ("march", "april")]
+    carried = verify_materials(materials)
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         result = root / "calc"
         result.mkdir()
         subprocess.run(["soffice", "-env:UserInstallation=" + (root / "profile").as_uri(),
                         "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
-                        "--outdir", result, *books], timeout=120, check=True)
+                        "--outdir", result, *books, cutoff, cards, *materials], timeout=120, check=True)
+        converted = verify_materials([result / p.name for p in materials])
+        for i, (before, after) in enumerate(zip(carried, converted)):
+            for j, (left, right) in enumerate(zip(before, after)):
+                for col, (x, y) in enumerate(zip(left, right)):
+                    require(x == y, f"Calc changed {materials[i].name} row {j} column {col}: {x!r} -> {y!r}")
+        require(converted == carried, "Calc changed material table dimensions")
+        print("PASS Android XLSX and Calc materials: March 50 pending, April -57 profit, one issue, stock +100 -50 once")
+        require(verify_cards(result / cards.name) == statements, "Calc changed card statements")
+        print("PASS Android XLSX and Calc cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
+        require(verify_balances(result / cutoff.name) == verified, "Calc changed balances or document links")
+        sections = len(verified)
+        rows = sum(len(entries) for entries in verified.values())
+        require((sections, rows) == (21, 57), "Unexpected closing fixture coverage")
+        print(f"PASS Android XLSX and Calc balances.xlsx {sections} sections, {rows} rows, dates, amounts and references")
         for i, path in enumerate(books):
             require(verify(result / path.name, prices[i]) == original[i], "Calc changed export")
             print("PASS Android XLSX and Calc", path.name, prices[i] + Decimal("3.50"),
-                  "included waste", original[i]["В том числе потери сырья"][0][1])
+                  "included waste", original[i]["В том числе потери сырья"][0][1], "work minutes 30 and blank")
 
 
 if __name__ == "__main__":

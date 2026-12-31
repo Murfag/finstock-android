@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import tempfile
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("device_ui", Path(__file__).with_name("device-ui.py"))
@@ -75,3 +76,75 @@ class LaunchTest(unittest.TestCase):
         with patch.object(ui, "adb", return_value="mCurrentFocus=permissioncontroller"):
             with self.assertRaisesRegex(RuntimeError, "Unexpected window"):
                 ui.wait_for_home()
+
+    def test_transient_focus_must_clear_without_a_tap(self):
+        windows = ["launcher", "launcher", "NotificationShade",
+                   "launcher\nmCurrentFocus=other", "Launcher", "launcher", "Launcher"]
+        with patch.object(ui, "adb") as adb, patch.object(ui.time, "sleep") as sleep, patch("builtins.print"):
+            adb.side_effect = ["", ""] + ["mCurrentFocus=" + w for w in windows]
+            ui.wait_for_home()
+            self.assertEqual(sleep.call_count, len(windows)-1)
+            self.assertTrue(all(c.args == ("shell", "dumpsys", "window") for c in adb.call_args_list[2:]))
+
+    def test_persistent_window_or_crash_stops_before_start(self):
+        for window, reason, polls in (("other", "persistent", 15), ("Application Error: Launcher", "dialog", 1),
+                                      ("Application Not Responding", "dialog", 1), ("PermissionController", "dialog", 1)):
+            with patch.object(ui, "adb", return_value="mCurrentFocus=" + window) as adb, patch.object(ui.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    ui.wait_for_home()
+                self.assertEqual(adb.call_count, polls+2)
+
+    def test_dialog_is_checked_before_matching_package_or_launcher(self):
+        for window, pattern in (
+            ("Application Not Responding: " + ui.PACKAGE, "dialog, ANR, FinStock"),
+            ("Application Error: Launcher", "dialog, crash, launcher"),
+            ("ANRDialog com.android.systemui", "dialog, ANR, System UI"),
+            ("GrantPermissionsActivity " + ui.PACKAGE, "dialog, permission, FinStock"),
+            (ui.PACKAGE + "\nmCurrentFocus=CrashDialog", "dialog, crash, unknown"),
+        ):
+            self.assertEqual(self.simulate([window], pattern, first=True), 1)
+
+    def test_pre_install_error_does_not_include_window_title(self):
+        with patch.object(ui, "adb", return_value="mCurrentFocus=Application Error: private-title"):
+            with self.assertRaises(RuntimeError) as error:
+                ui.wait_for_home("before installation")
+            self.assertEqual(str(error.exception),
+                             "Unexpected window before installation (dialog, crash, unknown)")
+
+    def test_only_an_isolated_launcher_anr_before_install_can_request_a_new_avd(self):
+        launcher = "mCurrentFocus=Application Not Responding: com.android.launcher3"
+        with self.assertRaises(ui.ColdLauncherAnr):
+            ui.reject_dialog([launcher], "before installation")
+        for focus, phase in (
+            ([launcher], "before baseline launch"),
+            ([launcher], "during startup"),
+            ([launcher, "mCurrentFocus=permissioncontroller"], "before installation"),
+            (["Application Error: Launcher"], "before installation"),
+            (["Application Not Responding: " + ui.PACKAGE], "before installation"),
+        ):
+            with self.assertRaises(RuntimeError) as error:
+                ui.reject_dialog(focus, phase)
+            self.assertNotIsInstance(error.exception, ui.ColdLauncherAnr)
+
+    def test_new_avd_signal_requires_preinstall_launcher_and_a_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "anr"
+            environment = {"RUNNER_ENVIRONMENT": "github-hosted",
+                           "FINSTOCK_COLD_LAUNCHER_MARKER": str(marker)}
+            with patch.dict(ui.os.environ, environment, clear=True):
+                with patch.object(ui, "wait_for_home", side_effect=RuntimeError("dialog")):
+                    with self.assertRaisesRegex(RuntimeError, "dialog"):
+                        ui.check_empty_launcher()
+                self.assertFalse(marker.exists())
+                with patch.object(ui, "wait_for_home", side_effect=ui.ColdLauncherAnr("launcher")) as wait:
+                    with self.assertRaises(SystemExit) as error:
+                        ui.check_empty_launcher()
+                    wait.assert_called_once_with("before installation")
+                self.assertEqual(error.exception.code, 75)
+                self.assertEqual(marker.read_text(encoding="ascii"), "before-install")
+            marker.unlink()
+            with patch.dict(ui.os.environ, {"RUNNER_ENVIRONMENT": "github-hosted"}, clear=True), \
+                    patch.object(ui, "wait_for_home", side_effect=ui.ColdLauncherAnr("launcher")):
+                with self.assertRaises(ui.ColdLauncherAnr):
+                    ui.check_empty_launcher()
+            self.assertFalse(marker.exists())

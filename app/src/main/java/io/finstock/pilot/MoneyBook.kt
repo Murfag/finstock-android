@@ -54,13 +54,40 @@ data class CurrencyState(val quantity: Long, val rub: Long?)
 internal data class WalletStep(val wallet:Wallet,val before:CurrencyState,val after:CurrencyState)
 internal data class OperationValue(val source:WalletStep,val target:WalletStep?,val cost:Cost)
 
-class Valuation(wallets: List<Wallet>, newestFirst: List<Posted>,traceDocument:String?=null) {
+private fun Wallet.initialBalance()=CurrencyState(opening,
+    if(currency=="RUB" || opening==0L) opening else openingRub)
+
+// Only the final state of a changed account for a given date is retained.
+// The valuation loop processes all same-day legs in document creation order.
+private class DayBalance(val day:String,var closing:CurrencyState)
+
+class Valuation(wallets: List<Wallet>, newestFirst: List<Posted>,traceDocument:String?=null,
+                indexDays:Boolean=false) {
     // Capture only the requested movement, never one snapshot per posting.
     internal var trace:OperationValue?=null
         private set
     private val accounts=wallets.associateBy { it.id }
-    val state=wallets.associate { w -> w.id to CurrencyState(w.opening,
-        if(w.currency=="RUB" || w.opening==0L) w.opening else w.openingRub) }.toMutableMap()
+    val state=wallets.associate {it.id to it.initialBalance()}.toMutableMap()
+    private val days=if(indexDays) mutableMapOf<String,MutableList<DayBalance>>() else null
+
+    private fun record(id:String,day:String) {
+        val dates=days?.getOrPut(id) {mutableListOf()} ?: return
+        val balance=state.getValue(id)
+        val last=dates.lastOrNull()
+        if(last!=null && last.day==day) last.closing=balance
+        else dates.add(DayBalance(day,balance))
+    }
+
+    internal fun atDate(w:Wallet,day:String,inclusive:Boolean):CurrencyState {
+        val dates=checkNotNull(days)[w.id] ?: return w.initialBalance()
+        val found=dates.binarySearchBy(day) {it.day}
+        val pos=when {
+            found<0 -> -found-2
+            inclusive -> found
+            else -> found-1
+        }
+        return dates.getOrNull(pos)?.closing ?: w.initialBalance()
+    }
     val costs=mutableMapOf<String,Cost>()
 
     private fun take(id: String, count: Long): Long? {
@@ -103,6 +130,10 @@ class Valuation(wallets: List<Wallet>, newestFirst: List<Posted>,traceDocument:S
             }
             row.target?.let { put(it,requireNotNull(row.received),cost) }
             val fee=if(row.fee>0) take(row.wallet,row.fee) else 0L
+            if(days!=null) {
+                record(row.wallet,r.day)
+                row.target?.let {record(it,r.day)}
+            }
             costs[r.document]=Cost(cost,fee,when {
                 domestic -> "Сумма в рублях"
                 cost==null -> "Стоимость неизвестна"

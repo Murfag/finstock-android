@@ -103,14 +103,17 @@ fun CatalogScreen(db:PilotDb,close:()->Unit) {
                     val current=requireNotNull(active)
                     val t=book.template(current)
                     val source=base
-                    val original=book.values[source?.id].orEmpty()
+                    val original=remember(book,source,current) {
+                        source?.let {CatalogFields(book,current.id).similar(it)}
+                    }
                     var name by remember { mutableStateOf(source?.name ?: current.name) }
                     var price by remember { mutableStateOf(source?.price.orEmpty()) }
                     var unit by remember { mutableStateOf(source?.priceUnit ?: current.unit) }
                     val id=remember { uid() }
-                    var data by remember { mutableStateOf(original) }
+                    var data by remember { mutableStateOf(original?.data.orEmpty()) }
                     Text(current.name+" · версия "+current.version,style=MaterialTheme.typography.titleLarge)
                     Field(name,"Название позиции") {name=it}
+                    original?.notices?.forEach {Text(it,color=MaterialTheme.colorScheme.primary)}
                     ValueFields(t,book.units,data) {data=it;duplicate=false}
                     Field(price,"Цена продажи, ₽ · необязательно") {price=it}
                     Choice("За единицу",unit,book.units.map { it.symbol },{it}) {unit=it}
@@ -168,7 +171,11 @@ fun CatalogScreen(db:PilotDb,close:()->Unit) {
                     if(withFilters) {
                         Choice("Порядок",sort,listOf("")+fields.map {it.key},{key->fields.find {it.key==key}?.name ?: "Название"}) {sort=it}
                         for(f in fields) {
-                            val options=if(f.format=="Признак") listOf("Да","Нет") else f.options()
+                            val options=when(f.format) {
+                                "Признак" -> listOf("Да","Нет")
+                                "Выбор" -> f.options()
+                                else -> emptyList()
+                            }
                             val value=filters[f.key].orEmpty()
                             if(options.isNotEmpty()) Choice(f.name,value,listOf("")+options,{it.ifBlank {"Все"}}) {filters=filters+(f.key to it)}
                             else Field(value,f.name+" "+f.unit) {filters=filters+(f.key to it)}

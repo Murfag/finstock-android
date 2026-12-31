@@ -70,4 +70,49 @@ class NotebookTest {
         check(notes.filter {it.type==PRESENT}.map {it.bag?.material}==listOf("ПВД","ПНД"))
         check(notes.filter {it.line>=9}.all {it.type==REVIEW})
     }
+
+    @Test fun malformedArchiveBoundariesDoNotInheritDatesOrDimensions() {
+        val run="12см70мк 3кг (40шт.25см)"
+        for(date in listOf("08.09.26","8.9.","09-09-2026","09/09","2026-09-09","8.9.0000","31.02.2026")) {
+            val rows=notebook("07.09\n$run\n$date\n$run\n10.09\n$run",2026)
+            check(rows[1].type==ARCHIVE && rows[1].day=="2026-09-07")
+            check(rows[2].type==REVIEW && rows[3].type==REVIEW && rows[3].day.isEmpty())
+            check(rows[5].type==ARCHIVE && rows[5].day=="2026-09-10")
+        }
+        for(bad in listOf("0см70мк","12см0мк","-12см70мк")) {
+            val rows=notebook("07.09\n$run\n$bad\n3кг(40шт.25см)\n$run",2026)
+            check(rows[2].type==REVIEW && rows[3].type==REVIEW && rows[4].type==ARCHIVE)
+        }
+    }
+
+    @Test fun requireLeadingZeroForRollWeightsAndWidth() {
+        val header="ПВД белая\n"
+        val row="17см 60мк 240р/кг "
+        for(value in listOf(".5кг",",5кг","3кг; .5кг","3кг: ,5кг","3кг(55м).5кг","3кг; .5кг; 3кг")) {
+            val item=notebook(header+row+value,null).last()
+            check(item.type==REVIEW && item.rolls.isEmpty() && "0,5 кг" in item.issue)
+        }
+        for(width in listOf(".5",",5")) {
+            val item=notebook("ПВД "+width+"см 60мк 240р/кг 8кг",null).single()
+            check(item.type==REVIEW && item.rolls.isEmpty())
+        }
+        for(value in listOf("0,5кг;0.5кг.","0.5кг(40м)0,5кг(39м)","0,5кг,0.5кг","0,5кг:0,5кг")) {
+            val item=notebook(header+row+value,null).last()
+            check(item.type==PRESENT && item.rolls.size==2 && item.total()=="1")
+        }
+    }
+
+    @Test fun missingLeadingZeroInHistoryNeverInflatesConsumption() {
+        val prefix="18.06\n17см 60мк\n"
+        val suffix="кг (24шт.30см)"
+        for(value in listOf(".5",",5","+.5","+,5")) {
+            val row=notebook(prefix+value+suffix,2026).last()
+            check(row.type==REVIEW && row.rolls.isEmpty())
+            check(recordedRun(SourceRow("note-test",3,row.day,ARCHIVE,row.raw))==null)
+        }
+        for(value in listOf("0.5","0,5","+0.5")) {
+            val row=notebook(prefix+value+suffix,2026).last()
+            check(row.type==ARCHIVE && "0,5 кг" in row.issue && "24 шт" in row.issue)
+        }
+    }
 }

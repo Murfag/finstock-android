@@ -89,6 +89,54 @@ class ReportDbTest {
         } finally {db.close()}
     }
 
+    @Test fun moneyFilterTracksPurposeOnBothLegsAndFeeWithoutInventingBalances()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val j=db.journal()
+            val day="2026-03-14"
+            j.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            j.commit(Draft(kind=0,wallet="card",day=day,amount="20",label="Обед"))
+            val fx=Draft(kind=2,wallet="card",target="cash",day=day,amount="8300",received="100",
+                fee="15",business=true,tags="Заказ, Юг")
+            j.commit(fx)
+            val periods=j.ledger().walletPeriods(day..day)
+            val filter=CashSelection(purpose=CashPurpose.BUSINESS,tag=MovementTag("юг"))
+            val both=filter.applyTo(periods,"Метка")
+            check(both.sections.keys==setOf(0,2,3) && both.sections.getValue(0).sumKnown()==1500L)
+            check(both.groups.getValue(0).size==2 && both.groups.getValue(0).all {it.second.single().document==fx.document})
+            val card=filter.copy(account="card").applyTo(periods,"День")
+            check(card.balances.single().end.quantity==166500L && card.sections.keys==setOf(0,2))
+            check(card.balances.single().explain(day).sumKnown()==166500L)
+            check(card.movements.getValue("card").map {it.signed()}.sumKnown()==-831500L)
+            val usd=filter.copy(account="cash").applyTo(periods,"Кошелёк")
+            check(usd.balances.single().end.quantity==10000L && usd.sections.keys==setOf(3))
+            check(usd.sections.getValue(3).single().value==830000L)
+            val personal=CashSelection("card",CashPurpose.PERSONAL,MovementTag("")).applyTo(periods,"Категория")
+            check(personal.sections.getValue(0).single().value==2000L && personal.sections.size==1)
+            check(filter.copy(tag=MovementTag("За")).applyTo(periods,"Метка").sections.isEmpty())
+            val correction=j.ledger().live.single {it.revision.document==fx.document}.edit().copy(business=false)
+            check(j.commit(correction))
+            val updated=j.ledger().walletPeriods(day..day)
+            check(filter.applyTo(updated,"Метка").sections.isEmpty())
+            check(filter.copy(purpose=CashPurpose.PERSONAL).applyTo(updated,"Метка").sections.getValue(0).single().value==1500L)
+        } finally {db.close()}
+    }
+
+    @Test fun cashSelectionSeparatesLiteralTagMissingBasisAndAbsentAccounts() {
+        val day="2026-03-14"
+        val account=Wallet("old","Архив","EUR",10000L,day,business=true,archived=true)
+        val expense=Posted(Revision("a","d",1,day,0,"Кофе",false,false,"Тест",1L,tags="Без меток"),
+            "old",-1000L,null,null)
+        val periods=Ledger(listOf(account),listOf(expense),null).walletPeriods(day..day)
+        val filter=CashSelection("old",CashPurpose.PERSONAL,MovementTag("Без меток"))
+        val result=filter.applyTo(periods,"Категория")
+        check(result.sections.getValue(0).single().value==null)
+        check(result.balances.single().end.quantity==9000L)
+        check(filter.copy(tag=MovementTag("")).applyTo(periods,"День").sections.isEmpty())
+        check(filter.copy(account="missing").applyTo(periods,"День").balances.isEmpty())
+        check(filter.copy(purpose=CashPurpose.BUSINESS).applyTo(periods,"День").sections.isEmpty())
+    }
+
     @Test fun movementsKeepBothCurrenciesAndChargeOnlyTheFee()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {
@@ -225,6 +273,23 @@ class ReportDbTest {
                 check(comparison.expectedChanges().single().document=="service" && comparison.expectedChanges().sumKnown()==0L)
                 val detail=a.dealDetail("goods",date,method)
                 check(detail.inventory==252000L-diff && detail.lines.single().value==detail.inventory)
+                val flow=a.stockTurnover(day,date,method)
+                check(flow.incoming.sumKnown()==432000L && flow.outgoing.sumKnown()==diff-252000L)
+                val movement=flow.outgoing.single()
+                check(movement.document=="ship" && movement.title.contains(second))
+                val trace=a.stockProof(movement,method)
+                check(trace.event?.item==second && trace.physical?.amount==252000L)
+                when(i) {
+                    0->check(trace.fifo.isEmpty() && trace.pooledQuantity==null)
+                    1->check(trace.pooledQuantity?.label()=="22" && trace.pooledAmount==432000L)
+                    2->{
+                        check(trace.fifo.map {it.source.item}==listOf(first,second))
+                        check(trace.fifo.map {it.quantity.label()}==listOf("10","2"))
+                        check(trace.fifo.map {it.amount}==listOf(180000L,42000L))
+                        val layer=a.stockProof(comparison.chosen.inventory.single(),method).fifo.single()
+                        check(layer.source.item==second && layer.quantity.label()=="10" && layer.amount==210000L)
+                    }
+                }
                 check(detail.lines.single().title.endsWith("12 кг"))
                 check(detail.result.earned==comparison.chosen.earned.single().value)
                 check(detail.payments.sumKnown()==354000L && detail.result.due==0L)
@@ -238,15 +303,20 @@ class ReportDbTest {
                 check(breakdown.sumOf {it[2]!!.toBigDecimal()}.movePointRight(2).longValueExact()==detail.result.earned)
                 check(report.table("Расчёт ожидаемых").rows.single()[2]=="500.00")
                 val lines=report.table("Сводка · Клиент").rows
-                check(lines.map {it[2]}==listOf("4040.00","3740.00","3540.00","300.00"))
+                check(lines.map {it[2]}==listOf("4040.00","3740.00","3540.00","300.00","0.00"))
                 check("12 кг" in lines.first()[1]!! && "1 услуга" in lines.first()[1]!!)
                 check(report.table("Труд · Деятельность").rows.isNotEmpty())
                 check(report.table("Остатки").rows.single()[1]!!.contains("кг"))
+                val out=report.table("Выбытия запасов").rows.single()
+                check(out[0]==date && out[1]!!.endsWith(movement.stockMove) && out[3]=="ship")
+                check(out[2]==display(diff-252000L).replace(',','.'))
+                check(report.table("Поступления запасов").rows.map {it[3]}==listOf("first","second"))
                 val filtered=statementRows(a,day,date,method,"client")
                 check(filtered.sheets.none {it.name=="Сверка налогов ИП"})
                 check(filtered.table("Прибыль по месяцам").rows.single()==
                     listOf(date,"Результат сделок",display(102000L+diff).replace(',','.'),""))
                 check(filtered.table("Расчёт сделок").rows==breakdown)
+                check(filtered.sheets.none {it.name in setOf("Поступления запасов","Выбытия запасов")})
                 if(i==0) check(report.sheets.none {it.name.startsWith("Изменение ")})
                 else {
                     val deltaRow=report.table("Изменение сделок").rows.single()
@@ -264,6 +334,48 @@ class ReportDbTest {
                 }[2]==display(diff).replace(',','.'))
             }
             check(before==db.exportAll() && stock.snapshot(cat.catalog()).active().single().item.id==first)
+        }
+    }
+
+    @Test fun turnoverIncludesDepletedRollsButExcludesReversalsLaterReceiptsAndOtherSites()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            cat.createVariant(Variant("v","film",1,"Рукав","295","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Склад"))
+            dao.savePlace(Place("h","Дом"))
+            val day="2026-03-01"
+            val end="2026-03-31"
+            dao.receive("elsewhere","v","h",day,"",START_STOCK,listOf(Intake("3",400)))
+            val roll=dao.receive("opening","v","s",day,"",START_STOCK,listOf(Intake("3"))).single()
+            dao.issue("cancel","s",end,SHIP,mapOf(roll to "3"))
+            dao.reverseIssue("cancel",1)
+            dao.issue("cut","s",end,USE,mapOf(roll to "1"))
+            dao.issue("dispatch","s",end,SHIP,mapOf(roll to "2"),approveRemainder=true)
+            dao.receive("future","v","s","2026-04-01","",START_STOCK,listOf(Intake("5",900)))
+            val unknown=db.analytics()
+            for(method in methods) {
+                val earlier=unknown.stockTurnover(day,day,method)
+                check(earlier.incoming.size==2 && earlier.outgoing.isEmpty() && earlier.incoming.sumKnown()==null)
+                val sold=unknown.stockTurnover(end,end,method)
+                check(sold.incoming.isEmpty() && sold.outgoing.map {it.document}==listOf("cut","dispatch"))
+                check(sold.outgoing.all {it.value==null} && sold.outgoing.sumKnown()==null)
+                check(unknown.report(day,end,method).inventory.single().lot==("v" to "h"))
+                val last=unknown.stockProof(sold.outgoing.last(),method)
+                check(last.physical?.item==roll && last.physical?.amount==null)
+                if(method=="FIFO") check(last.fifo.single().amount==null && last.fifo.single().source.item==roll)
+            }
+            db.completeOpeningCost(roll,100L,"Уточнение")
+            val priced=db.analytics()
+            for(method in methods) {
+                val sold=priced.stockTurnover(end,end,method)
+                check(sold.outgoing.map {it.value}==listOf(-33L,-67L))
+                val trace=priced.stockProof(sold.outgoing.last(),method)
+                if(method=="FIFO") check(trace.fifo.single().amount==67L && trace.fifo.single().quantity.label()=="2")
+                if(method==methods[1]) check(trace.pooledQuantity?.label()=="2" && trace.pooledAmount==67L)
+                check(unknown.stockTurnover(end,end,method).outgoing.sumKnown()==null)
+            }
         }
     }
 
@@ -293,6 +405,9 @@ class ReportDbTest {
             println("SYNTHETIC_10000_NS first=${loaded-mark} change=${filtered-loaded} detail=${opened-filtered}")
             check(remaining.value==items.takeLast(n/2).sumOf {it.cost!!})
             check(rows.map {it.item}==items.take(n/2))
+            val sources=a.stockProof(remaining,"FIFO").fifo
+            check(sources.map {it.source.item}==items.takeLast(n/2).map {it.id})
+            check(sources.sumOf {it.amount!!}==remaining.value)
             check(rows.sumOf {it.remainingCost!!}==second.actual.inventory.single().value)
             check(a.lotRows(first).size==n && a.lotRows(first).all {it.events.size==1})
             check(a.report(start,start,"FIFO").inventory.single()==first)
@@ -359,6 +474,63 @@ class ReportDbTest {
         }
     }
 
+    @Test fun partialSaleUsesOnlyStageAndDealMinutesKnownAtCutoff()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val day="2026-03-05"
+            val late="2026-04-01"
+            db.journal().setup(Profile(),legacyWallets[0])
+            val cat=db.catalogDao()
+            cat.seed()
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Цех"))
+            for(id in listOf("basic","middle","packed"))
+                cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
+            val raw=stock.receive("in","basic","s",day,"",START_STOCK,listOf(Intake("10",10000L))).single()
+            val rules=listOf(Rule(role=STAGE,name="Подготовить"),
+                Rule(role=INPUT,name="Основа",variant="basic",unit="шт",formula="1"),
+                Rule(role=OUTPUT,name="Промежуточный",variant="middle",unit="шт",formula="1"),
+                Rule(role=STAGE,name="Упаковать"),
+                Rule(role=INPUT,name="Промежуточный",variant="middle",unit="шт",formula="1"),
+                Rule(role=OUTPUT,name="Товар",variant="packed",unit="шт",formula="1"))
+            db.recipeDao().save(ProcessPlan(Recipe("p",0,"Цепочка"),rules),stock.snapshot(cat.catalog()),"s","10",false)
+            val batch=Production("run","p",1,"10","s","s")
+            val work=Workshop(db)
+            val dao=db.workshopDao()
+            work.start(batch)
+            work.finish(batch,Completion("first",batch.id,1,day),listOf(Usage("first",raw,"10")),
+                listOf(OutputPart("middle","10")))
+            val second=dao.batches().single()
+            work.finish(second,Completion("second",batch.id,2,day),
+                listOf(Usage("second",dao.output("first").single().item,"10")),listOf(OutputPart("packed","10")))
+            val packed=dao.output("second").single().item
+            dao.record(WorkLog("setup",batch.ref(),day,"Подготовка",90))
+            dao.record(WorkLog("pack",second.ref(),day,"Упаковка",30))
+            db.tradeDao().saveParty(Party("buyer","Клиент",customer=true))
+            val sales=Sales(db)
+            sales.create(Deal("sale","buyer",day),listOf(Sold("sale","packed","5","250","шт")))
+            sales.deliver(Handover("delivery","sale",day,"s"),mapOf(packed to "5"))
+            sales.receipt("buyer",SettlementInput("",day,125000L,"card"),mapOf("sale" to 125000L))
+            dao.record(WorkLog("trip","sale",day,"Поездка",30))
+            dao.record(WorkLog("later",batch.ref(),late,"Подготовка",60))
+            dao.record(WorkLog("call","sale",late,"Связь",30))
+            val a=db.analytics()
+            for(method in methods) {
+                val all=a.report(day,late,method)
+                check(all.hours.label()=="2,5" && all.hourly==48000L)
+                val early=a.report(day,day,method)
+                check(early.net==120000L && early.hours.label()=="1,5" && early.hourly==80000L)
+                check(a.compareWork(early,"Деятельность").single().hourly==80000L)
+                check(a.dealDetail("sale",day,method).result.hours==early.hours)
+                check(a.periodWork(day,day,early).net==48000L)
+                val report=statementRows(a,day,day,method)
+                check(report.table("Журнал работ").rows.map {it[5]}.toSet()==setOf("setup","pack","trip"))
+                check(report.table("Труд · Деятельность").rows.last()[2]=="800.00")
+                check(statementRows(a,day,day,method,"buyer").sheets.none {it.name=="Журнал работ"})
+                check(a.report(day,late,method).hours==all.hours)
+            }
+        }
+    }
+
     @Test fun historicalMarginDoesNotShowLaterCashOrHours()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val march="2026-03-20"
@@ -393,6 +565,247 @@ class ReportDbTest {
                 check(a.compareWork(recognized,"Деятельность").single().hourly==110000L)
                 check(a.report(march,may,method).hours.label()=="3")
             }
+        }
+    }
+
+    private fun checkBoundaries(book:Ledger,days:List<String>) {
+        val all=book.cashLines("0001-01-01".."9999-12-31")
+        for(first in days) for(last in days.filter {it>=first}) {
+            val range=first..last
+            val expected=book.live.filter {it.revision.day in range}
+            check(book.inPeriod(range)==expected)
+            val reference=book.replayedPeriods(range,all.filter {it.figure.day in range})
+            check(book.walletPeriods(range)==reference) {"Mismatch for "+first+" / "+last}
+        }
+    }
+
+    @Test fun indexedCashPeriodsKeepFeesSameDayOrderAndCorrectedHistory()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            val days=listOf("2026-01-01","2026-01-02","2026-01-03","2026-01-04","2026-01-05","2026-01-07")
+            val buy=Draft(kind=2,wallet="card",target="cash",amount="8300",received="100",day=days[1],fee="5")
+            dao.commit(buy)
+            dao.commit(Draft(wallet="cash",kind=0,label="Кафе",amount="10",day=days[1]))
+            dao.commit(Draft(wallet="card",kind=2,target="cash",amount="930",received="10",day=days[2]))
+            dao.commit(Draft(wallet="cash",kind=2,target="card",amount="10",received="850",fee="1",day=days[4]))
+            val first=dao.ledger()
+            check(first.orderedDays)
+            checkBoundaries(first,days)
+            val focus=days[1]..days[1]
+            check(first.walletPeriods(focus).single {it.wallet.id=="cash"}.end==CurrencyState(9000L,747000L))
+            check(first.walletPeriods(focus).single {it.wallet.id=="card"}.end.quantity==169500L)
+            dao.commit(dao.history(buy.document).first().edit().copy(day=days.first()))
+            val corrected=dao.ledger()
+            checkBoundaries(corrected,days)
+            check(corrected.walletPeriods(focus).single {it.wallet.id=="cash"}.start.quantity==10000L)
+            check(first.walletPeriods(focus).single {it.wallet.id=="cash"}.start.quantity==0L)
+            dao.commit(dao.history(buy.document).first().edit(),cancel=true)
+            val cancelled=dao.ledger()
+            checkBoundaries(cancelled,days)
+            check(cancelled.walletPeriods(focus).single {it.wallet.id=="cash"}.end==CurrencyState(-1000L,null))
+        }
+    }
+
+    @Test fun sparseDaysPreserveUnknownBasisLateWalletAndUnsortedFallback() {
+        val days=listOf("2026-02-01","2026-02-02","2026-02-03","2026-02-04","2026-02-05")
+        val wallets=legacyWallets+Wallet("early","Архив","EUR",2000L,days[1],archived=true)
+        val empty=Ledger(wallets,emptyList(),null)
+        checkBoundaries(empty,days)
+        fun entry(i:Int,day:String,amount:Long,manual:Long?=null)=Posted(
+            Revision("a"+i,"d"+i,1,day,if(amount<0) 0 else 1,"Пример",false,false,"Тест",i.toLong(),incomeRub=manual),
+            "early",amount,null,null)
+        val rows=listOf(entry(3,days[4],300,29000L),entry(2,days[3],-1000),entry(1,days[1],-1000))
+        val book=empty.copy(rows=rows)
+        checkBoundaries(book,days)
+        val euro=book.walletPeriods(days[3]..days[3]).single {it.wallet.id=="early"}
+        check(euro.start==CurrencyState(1000L,null) && euro.end==CurrencyState(0L,0L))
+        val changed=book.copy(rows=rows.reversed())
+        check(!changed.orderedDays && changed.inPeriod(days.last()..days.first()).isEmpty())
+        checkBoundaries(changed,days)
+    }
+
+    @Test fun groupedCustomersRetainOpeningDebtAndAdvancesDespiteLaterPayments()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val early="2024-01-01"
+            val cut="2024-02-29"
+            val next="2024-03-01"
+            db.journal().setup(Profile(),legacyWallets[0])
+            val sales=Sales(db)
+            for(id in listOf("A","B","C")) {
+                db.tradeDao().saveParty(Party(id,"Клиент "+id,city=if(id=="C") "" else "Город",
+                    channel=if(id=="B") "Магазин" else "Сайт",customer=true))
+            }
+            val receipt=sales.receipt("A",SettlementInput("",early,60000L,"card"),emptyMap())
+            // Deliberately use a receipt ID for an unrelated sale.
+            for((id,who,day) in listOf(Triple("one","A",early),Triple(receipt,"B",early),Triple("future","A",next))) {
+                sales.create(Deal(id,who,day,service="Выезд"),listOf(Sold(id,"work","1","500","услуга")))
+            }
+            sales.assign(receipt,mapOf("one" to 10000L,"future" to 50000L))
+            sales.receipt("A",SettlementInput("",next,40000L,"card"),mapOf("one" to 40000L))
+            sales.receipt("C",SettlementInput("",early,125L,"card"),emptyMap())
+            val a=db.analytics()
+            val before=db.exportAll()
+            val report=statementRows(a,cut,cut,methods.first())
+            for(by in listOf("Клиент","Город","Канал")) {
+                val rows=a.clientsFor(cut..cut,"",by,emptyList())
+                check(rows.all {it.received.isEmpty() && it.delivered.isEmpty() && it.recognized.isEmpty()})
+                check(rows.flatMap {it.open}.sumKnown()==90000L)
+                check(rows.flatMap {it.advances}.sumKnown()==50125L)
+                val table=report.table("Сводка · "+by).rows
+                check(table.size==rows.size*5 && table.all {it[0]==cut})
+                rows.forEachIndexed {index,g->
+                    check(table[5*index+3][2]==display(requireNotNull(g.open.sumKnown())).replace(',','.'))
+                    check(table[5*index+4][2]==display(requireNotNull(g.advances.sumKnown())).replace(',','.'))
+                }
+            }
+            val cities=a.clientsFor(cut..cut,"","Город",emptyList()).associateBy {it.name}
+            check(cities.getValue("Город").open.sumKnown()==90000L)
+            check(cities.getValue("Город").advances.single().document==receipt)
+            check(cities.getValue("Без города").advances.single().value==125L)
+            val channels=a.clientsFor(cut..cut,"","Канал",emptyList()).associateBy {it.name}
+            check(channels.getValue("Сайт").open.single().value==40000L)
+            check(channels.getValue("Сайт").advances.sumKnown()==50125L)
+            check(channels.getValue("Магазин").open.single().document==receipt)
+            check(channels.getValue("Магазин").advances.isEmpty())
+            val only=statementRows(a,cut,cut,methods.first(),"A")
+            check(only.table("Сводка · Клиент").rows.map {it[2]}==listOf("0.00","0.00","0.00","400.00","500.00"))
+            check(only.sheets.none {it.name in listOf("Сводка · Город","Сводка · Канал")})
+            val paid=a.clientsFor(next..next,"A","Клиент",emptyList()).single()
+            check(paid.open.isEmpty() && paid.advances.isEmpty() && paid.received.single().value==40000L)
+            check(db.exportAll().sheets==before.sheets)
+        }
+    }
+
+    @Test fun customerClosingSeparatesFutureAllocationsAndLatePaymentAcrossClients()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val jan="2026-01-10"
+            val feb="2026-02-02"
+            val mar="2026-03-01"
+            val apr="2026-04-25"
+            db.journal().setup(Profile(),legacyWallets[0])
+            val sales=Sales(db)
+            for(id in listOf("A","B")) db.tradeDao().saveParty(Party(id,"Клиент "+id,customer=true))
+            val advance=sales.receipt("A",SettlementInput("",jan,100000L,"card"),emptyMap())
+            val first=Deal("first","A",feb,service="Выезд",compensation=10000L,freight=15000L)
+            val later=Deal("later","A",mar,service="Монтаж")
+            val other=Deal("other","B",feb,service="Настройка")
+            sales.create(first,listOf(Sold(first.id,"work","1","900","услуга")))
+            sales.create(later,listOf(Sold(later.id,"work","1","400","услуга")))
+            sales.create(other,listOf(Sold(other.id,"work","1","75","услуга")))
+            sales.deliver(Handover("visit",first.id,feb),emptyMap())
+            sales.assign(advance,mapOf(first.id to 60000L,later.id to 40000L))
+            sales.receipt("A",SettlementInput("",apr,40000L,"card"),mapOf(first.id to 40000L))
+            val a=db.analytics()
+            check(!a.customerClosing("2026-01-09").hasSources)
+            val pre=a.customerClosing(jan)
+            check(pre.due.isEmpty() && pre.advances.single().value==100000L)
+            val cut=a.customerClosing(feb)
+            check(cut.due.sumKnown()==47500L && cut.advances.sumKnown()==40000L)
+            val only=a.customerClosing(feb,"A")
+            val row=only.due.single()
+            check(row.document==first.id && row.value==40000L && row.origin==ReportOrigin.SALE)
+            check(only.advances.single().document==advance && only.advances.single().value==40000L)
+            check(a.dealDetail(first.id,feb,methods.first()).result.due==row.value)
+            check(a.customerClosing(feb,"B").advances.isEmpty())
+            check(a.customerClosing(mar,"A").advances.isEmpty())
+            check(a.customerClosing(mar,"A").due.single().value==40000L)
+            check(a.customerClosing(apr,"A").due.isEmpty() && a.buyerAdvances.isEmpty())
+            check(a.customerClosing(apr).due.single().document==other.id)
+            check(a.report(feb,feb,methods.first()).earned.isEmpty())
+            check(a.report(apr,apr,methods.first()).earned.single().value==85000L)
+            // The start date cannot erase an older balance. A filtered report
+            // must not leak another customer's amounts or the later payment.
+            val end="2026-02-28"
+            val sheet=statementRows(a,end,end,methods.first(),"A")
+            check(sheet.table("Покупатели на дату").rows.map {it[2]}==listOf("400.00","400.00"))
+            val debt=sheet.table("Долги покупателей на дату").rows.single()
+            val unused=sheet.table("Авансы покупателей на дату").rows.single()
+            check(debt[0]==feb && debt[2]=="400.00" && debt[3]==first.id)
+            check(unused[0]==jan && unused[2]=="400.00" && unused[3]==advance)
+            val closed=statementRows(a,apr,apr,methods.first(),"A")
+            check(closed.table("Покупатели на дату").rows.map {it[2]}==listOf("0.00","0.00"))
+            check(closed.sheets.none {it.name=="Долги покупателей на дату" || it.name=="Авансы покупателей на дату"})
+            check(Exchange.write(sheet,report=true).size>500)
+        }
+    }
+
+    @Test fun cardReportPreservesCutoffAndOmitsBankDataWhenFilteringCustomers()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dao=db.journal()
+            val c=Contract("credit",1,CREDIT,"money","2024-01-01","2024-01-31",
+                minimumDue=50000,due="2024-02-02",graceAmount=70000,graceDate="2024-02-10")
+            dao.setup(Profile(),Wallet("credit","Личная карта","RUB",-70000,c.start,type=CREDIT),
+                Wallet("money","Наличные","RUB",90000,c.start))
+            db.catalogDao().seed()
+            db.tradeDao().saveParty(Party("buyer","Клиент",supplier=false,customer=true))
+            dao.saveContract(c)
+            dao.settle("credit",1,c.end,"2024-02-06",50000,175,"")
+            val a=db.analytics()
+            fun report(day:String,party:String="")=statementRows(a,day,day,methods.first(),party)
+            val table="Кредитные карты на дату"
+            check(a.book.cardCalendar(c.due).single().payments.isEmpty())
+            val paid=a.book.cardCalendar(c.graceDate).single()
+            check(paid.payments.single().fee==175L && paid.credited==50000L)
+            check(paid.payments.single()==a.book.payment(c.wallet,c.end))
+            val before=report(c.due).table(table)
+            check(before.rows.map {it[2]}==listOf("0.00","500.00","500.00","500.00","700.00","700.00"))
+            val after=report(c.graceDate).table(table)
+            check(after.rows.map {it[2]}==listOf("500.00","500.00","0.00","500.00","700.00","200.00","200.00"))
+            check(after.rows.all {it[0]==c.graceDate && it[3]=="RUB" && it[5]==c.end && it[7]==c.wallet})
+            val customer=report(c.graceDate,"buyer")
+            check(customer.sheets.none {it.name==table})
+            check(customer.sheets.none {sheet->sheet.rows.any {row->row.any {it?.contains("Личная карта")==true}}})
+        }
+    }
+
+    @Test fun closingExampleKeepsCustomerAndSupplierBalancesSeparate()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val snapshot=closingExample(db)
+            check(Exchange.write(snapshot,report=true).size>500)
+        }
+    }
+
+    @Test fun periodSamplesCoverLeapDayAndKeepBothEndsOfLongSelections() {
+        val first=java.time.LocalDate.of(2024,2,26)
+        for(days in listOf(1,6,7,8,28,84,85,365,366,1800)) {
+            val last=first.plusDays(days-1L)
+            val windows=checkWindows(first.toString(),last.toString())
+            check(windows.first().start==first.toString() && windows.last().endInclusive==last.toString())
+            check(windows.size==minOf(12,(days+6)/7))
+            check(windows.zipWithNext().all {(a,b)->a.endInclusive<b.start})
+            val covered=windows.sumOf {w->
+                val count=java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(w.start),
+                    java.time.LocalDate.parse(w.endInclusive))+1
+                check(count in 1L..7L)
+                count
+            }
+            check(covered==minOf(days,84).toLong())
+        }
+        check(runCatching {checkWindows("2026-02-01","2026-01-31")}.exceptionOrNull() is ImportIssue)
+    }
+
+    @Test fun devicePeriodCheckReadsOnlyOneSnapshotAndExposesNoAccountDetails()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0].copy(name="A-private-wallet"),legacyWallets[1])
+            val first="2026-01-01"
+            val last="2026-01-14"
+            val transfer=Draft(kind=2,wallet="card",target="cash",day=first,amount="8300",received="100",fee="5")
+            j.commit(transfer)
+            j.commit(Draft(kind=0,wallet="cash",day=last,amount="10",label="Private-category"))
+            j.commit(Draft(kind=0,wallet="card",day="2026-02-01",amount="20",label="Другой период"))
+            val before=db.exportAll()
+            val snapshot=j.ledger()
+            val audit=snapshot.checkPeriods(first,last)
+            check(audit.windows==2 && audit.total==3 && audit.sampled==2 && audit.detailRows==4)
+            check(audit.replayUs>=0 && audit.indexedUs>=0)
+            val text=audit.summary(first,last)
+            check(listOf("A-private-wallet","Private-category",transfer.document,"8300,00","USD").none {it in text})
+            val empty=snapshot.checkPeriods("2026-01-02","2026-01-13")
+            check(empty.sampled==0 && "нет операций" in empty.summary("2026-01-02","2026-01-13"))
+            check(runCatching {snapshot.copy(rows=snapshot.rows.reversed()).checkPeriods(first,last)}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll()==before)
         }
     }
 }

@@ -2,6 +2,7 @@ package io.finstock.pilot
 
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.text.selection.SelectionContainer
 
 class MigrationForm {
@@ -81,6 +82,7 @@ fun ImportOptions(form:MigrationForm,choose:(Boolean)->Unit,archive:()->Unit) {
     Field(form.day,"Дата среза ДД.ММ.ГГГГ") {form.day=it}
     Field(form.zone,"Часовой пояс FinancePM") {form.zone=it}
     Field(form.codes,"Коды валют по ID, например 10=RUB,20=USD") {form.codes=it}
+    Text("Выберите экспорт .data за нужную дату. XLS нужен для сравнения. В той же папке может лежать файл без расширения и без счетов.")
     OutlinedButton({choose(true)}) {Text("Проверить financePM.data")}
     Field(form.year,"Год записей без года, если известен") {form.year=it}
     Field(form.place,"Склад начальных остатков") {form.place=it}
@@ -105,7 +107,13 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     var filter by remember(rows) {mutableStateOf(if(LOAN_REVIEW in groups) LOAN_REVIEW else if(REVIEW in groups) REVIEW else "Все")}
     var page by remember(rows) {mutableIntStateOf(0)}
     var query by remember(rows) {mutableStateOf("")}
-    val filtered=remember(rows,filter,query) {filterSources(rows,filter,query)}
+    var fieldCheck by remember(rows) {mutableStateOf<PmCheckGroup?>(null)}
+    val inputFocus=LocalFocusManager.current
+    val hasFinance=remember(rows) {rows.any {it.source.startsWith("pm-")}}
+    val filtered=remember(rows,filter,query,fieldCheck) {
+        val source=fieldCheck?.items?.keys?.toList() ?: rows
+        filterSources(source,filter,query)
+    }
     val summaries=remember(rows) {historyTotals(rows)}
     val partial=remember(rows) {archivedMassTotals(rows)}
     var showSummary by remember(rows) {mutableStateOf(false)}
@@ -116,6 +124,10 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         Text("Ячеек данных · "+migration.cells+" из "+MAX_CELLS+" · доступно "+(MAX_CELLS-migration.cells))
         if(migration.cells>=MAX_CELLS*9/10)
             Text("Для новых операций осталось мало места в книге. Перед переносом сохраните исходные файлы.",color=MaterialTheme.colorScheme.error)
+        if(migration.trial.same) {
+            Text("Сверено с исходным файлом · "+migration.archive.size+" строк архива")
+            Text("Повтор не изменил журнал. Исправления, исключения и последующие операции сохранены.")
+        }
         if(migration.cutoff.isNotEmpty()) Text("Дата среза · "+dateLabel(migration.cutoff))
         if(migration.statements.isNotEmpty()) WalletCheck(form,migration.statements)
         val split=migration.totals.indexOf("После переноса")
@@ -131,6 +143,13 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         key(mode) { ControlLines(lines) }
     }
     Text(groups.entries.joinToString(" · ") {it.key+" "+it.value})
+    if(hasFinance) FinanceChecks(rows,fieldCheck) {issue->
+        inputFocus.clearFocus()
+        fieldCheck=issue
+        filter="Все"
+        query=""
+        page=0
+    }
     if(migration!=null && !migration.trial.same) {
         Text("Строки на сверку останутся в архиве. Их суммы и количества не включены в остатки.")
         if(migration.valuations.isNotEmpty()) ReviewCurrencies(form,migration.valuations,recheck)
@@ -144,6 +163,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
                 if(proposed==null || proposed.title!=entry.title || proposed.rolls!=entry.rolls)
                     TextButton({form.clearCount(line)}) {Text("Убрать прежнюю сверку № "+line)}
                 else TextButton({
+                    fieldCheck=null
                     filter=PRESENT
                     query=""
                     page=rows.filter {it.type==PRESENT}.indexOfFirst {it.line==line}.coerceAtLeast(0)/10
@@ -160,6 +180,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             if(summaries.isNotEmpty()) {
                 Text("С известным выпуском")
                 summaries.forEach {Text(it)}
+                ProductionSizes(rows)
             }
             if(partial.isNotEmpty()) {
                 Text("Подтверждённый расход без количества изделий. В итоги выпуска не включён.")
@@ -167,13 +188,16 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             }
         }
     }
-    Choice("Показать",filter,listOf("Все")+groups.keys,{it}) {filter=it;page=0}
+    val focus=fieldCheck
+    if(focus==null) Choice("Показать",filter,listOf("Все")+groups.keys,{it}) {filter=it;page=0}
+    else Text("Отбор · "+focus.check.title,style=MaterialTheme.typography.titleMedium)
     Field(query,"Поиск по тексту, примечанию или дате ГГГГ-ММ-ДД") {query=it;page=0}
     Text(if(filtered.isEmpty()) "Совпадений нет" else "Строк "+filtered.size+" · страница "+(page+1)+" из "+((filtered.size+9)/10))
     if(page>0) TextButton({page--}) {Text("Предыдущие")}
     for(row in filtered.drop(page*10).take(10)) key(row.source,row.line) {
         HorizontalDivider()
         Text("№ "+row.line+" · "+row.type+" "+row.day)
+        focus?.items?.get(row)?.let {Text(it,style=MaterialTheme.typography.titleSmall)}
         SelectionContainer {Text(row.raw)}
         Text(row.note)
         if(form.pm && migration!=null && !migration.trial.same && (row.type==LOAN_REVIEW || row.line in form.loans)) {

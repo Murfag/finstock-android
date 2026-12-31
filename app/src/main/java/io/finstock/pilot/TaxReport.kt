@@ -7,8 +7,10 @@ import kotlinx.coroutines.withContext
 
 // A payment can cover multiple bills. Only the allocated part belongs to a row.
 // The cash document and the liability have independent identifier spaces.
-internal fun Taxes.businessPayments(range:ClosedRange<String>):List<Figure> {
-    val bills=latest.filter {it.business}.associateBy {it.id}
+internal fun Taxes.businessPayments(range:ClosedRange<String>)=allocatedPayments(range,true)
+
+private fun Taxes.allocatedPayments(range:ClosedRange<String>,business:Boolean):List<Figure> {
+    val bills=latest.filter {it.business==business}.associateBy {it.id}
     val wallets=book.wallets.associate {it.id to it.name}
     return payments.mapNotNull {part->
         val bill=bills[part.bill] ?: return@mapNotNull null
@@ -29,8 +31,8 @@ internal data class TaxReview(
 
 internal fun Taxes.reviewFor(row:Figure,through:String):TaxReview {
     require(row.origin==ReportOrigin.TAX && row.day<=through)
-    val bill=latest.single {it.id==row.taxBill.ifEmpty {row.document} && it.business}
-    val paid=businessPayments("0001-01-01"..through).filter {it.taxBill==bill.id}
+    val bill=latest.single {it.id==row.taxBill.ifEmpty {row.document}}
+    val paid=allocatedPayments("0001-01-01"..through,bill.business).filter {it.taxBill==bill.id}
     if(row.taxBill.isNotEmpty()) require(paid.any {it.document==row.document && it.value==row.value})
     // An unusually large basis must not hide a recorded liability or its payments.
     val basis=try {summary(bill)} catch(_:ArithmeticException) {null}
@@ -62,6 +64,7 @@ internal fun TaxReportDetails(taxes:Taxes,row:Figure,through:String,first:String
     if(review==null) { LinearProgressIndicator();return }
     val b=review.bill
     Text(b.name+" · "+b.regime,style=MaterialTheme.typography.titleMedium)
+    Text(if(b.business) "Обязательство ИП" else "Личное обязательство")
     Text("Начисление "+b.id+" · "+b.direction)
     Text(dateLabel(b.start)+" — "+dateLabel(b.end)+" · срок "+dateLabel(b.due))
     Text("Действующая версия "+b.version+" · "+b.rule)
@@ -72,7 +75,7 @@ internal fun TaxReportDetails(taxes:Taxes,row:Figure,through:String,first:String
         Text("Изменение · "+rubles(b.total-b.amount))
     }
     if(b.reason.isNotBlank()) Text("Причина · "+b.reason)
-    val future=b.end>through
+    val future=b.pendingAt(through)
     Text((if(future) "За пределами отчёта · " else "Начислено · ")+rubles(b.total))
     if(!b.confirmed || review.changed)
         Text("Требуется сверка начисления или исходных данных",color=MaterialTheme.colorScheme.error)
@@ -94,7 +97,7 @@ internal fun TaxReportDetails(taxes:Taxes,row:Figure,through:String,first:String
     Text("Учитываются платежи с начала учёта. Начисление приведено по последней версии.")
     Text("Оплачено · "+review.paidAmount.calendarMoney())
     when {
-        future -> Text("Аванс до конца периода начисления · "+review.paidAmount.calendarMoney())
+        b.pendingAt(through) -> Text("Платёж внесён до конца периода и срока. В долг и переплату на выбранную дату не включён.")
         review.remaining.signum()>0 -> Text("К оплате · "+review.remaining.calendarMoney())
         review.remaining.signum()<0 -> Text("Переплата · "+review.remaining.abs().calendarMoney())
         else -> Text("Полностью оплачено")

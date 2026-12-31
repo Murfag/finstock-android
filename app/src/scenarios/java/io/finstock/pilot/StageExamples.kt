@@ -30,6 +30,8 @@ internal suspend fun stageExports(db:PilotDb,inspect:(Int,Snapshot)->Unit) {
     val stage=db.workshopDao().finished().single()
     check(stage.loss=="1" && stage.span=="3")
     db.workshopDao().record(WorkLog("time",batch.ref(),day,"Производство",30))
+    db.workshopDao().record(WorkLog("call","Заказ 7",day,"Звонок",null,"Время уточнить"))
+    db.workshopDao().record(WorkLog("future",batch.ref(),"2026-03-06","Проверка",60))
     val a=db.analytics()
     for((i,method) in methods.withIndex()) {
         val common=listOf(6000L,4000L,2000L)[i]
@@ -38,6 +40,9 @@ internal suspend fun stageExports(db:PilotDb,inspect:(Int,Snapshot)->Unit) {
         check(audit.total==common+350L && audit.produced==audit.total)
         check(audit.outputs.map {it.cost}==listOf(common/2+100L,common/2+250L))
         val statement=statementRows(a,day,day,method)
+        val log=statement.table("Журнал работ").rows
+        check(log.size==2 && log.single {it[5]=="time"}[2]=="30" && log.single {it[5]=="call"}[2]==null)
+        check(log.none {it[5]=="future"})
         inspect(i,statement)
         val costs=statement.table("Состав затрат этапа").rows
         check(costs.size==4 && costs.all {it[3]=="mix"})

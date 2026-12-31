@@ -41,8 +41,12 @@ internal fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolea
     val existing=template.find {it.variant==v.id}
     val at=runCatching {parseDate(day)}.getOrDefault("")
     val previous=s.personal(client,v.id,type.unit,at)
-    var price by remember(v,previous) {mutableStateOf(existing?.price ?: previous?.amount ?: v.price.takeIf {v.priceUnit==type.unit}.orEmpty())}
-    var qty by remember(v) {mutableStateOf(if(mustPick) "" else existing?.let {s.outstanding(it).label()}.orEmpty())}
+    val units=remember(v,s.stock.catalog.units) {s.stock.catalog.priceUnits(v)}
+    val suggested=remember(v,units) {if(v.priceUnit==type.unit) v.price else units?.stockPrice(v.price)}
+    var price by remember(v,previous) {mutableStateOf(existing?.price ?: previous?.amount ?: suggested.orEmpty())}
+    var input by remember(v) {mutableStateOf(if(mustPick) "" else existing?.let {s.outstanding(it).label()}.orEmpty())}
+    var usePriceUnit by remember(v) {mutableStateOf(false)}
+    val qty=if(usePriceUnit) units?.quantity(input).orEmpty() else input
     var picked by remember(v) {mutableStateOf(emptyList<PickedUnit>())}
     var assigned by remember {mutableStateOf(emptyList<PickedUnit>())}
     var lines by remember {mutableStateOf(emptyList<Sold>())}
@@ -91,7 +95,8 @@ internal fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolea
                 val title=place.name+" · "+item.amount+" "+type.unit+" · "+item.id.take(6)+mark
                 OutlinedButton({
                     picked=if(item in picked) picked-item else picked+item
-                    qty=picked.quantity()
+                    usePriceUnit=false
+                    input=picked.quantity()
                 }) {Text(if(item in picked) "Убрать · "+title else title)}
             }
             if(options.size>limit) TextButton({limit+=20}) {Text("Показать ещё")}
@@ -104,8 +109,31 @@ internal fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolea
             if(picked.map {it.place}.distinct().size>1) Text("Оформите отдельную отгрузку с каждого склада.")
         }
     }
-    if(!mustPick) Field(qty,"Количество, "+type.unit) {qty=it;picked=emptyList()}
-    else if(picked.isEmpty()) Text("Для продажи выберите целые экземпляры")
+    if(!mustPick) {
+        if(units!=null && v.priceUnit!=type.unit) {
+            val alternative=when {
+                input.isBlank() -> ""
+                usePriceUnit -> units.quantity(input)
+                else -> PriceUnits(units.priced,units.stock).quantity(input)
+            }
+            TextButton({
+                input=alternative.orEmpty()
+                usePriceUnit=!usePriceUnit
+            },enabled=alternative!=null) {Text("Переключить на · "+(if(usePriceUnit) type.unit else v.priceUnit))}
+            if(alternative==null) Text("Для смены единицы исправьте или очистите количество")
+        }
+        Field(input,"Количество, "+(if(usePriceUnit) v.priceUnit else type.unit)) {input=it;picked=emptyList()}
+        if(usePriceUnit && input.isNotBlank()) {
+            if(qty.isBlank()) Text("Проверьте точность количества в "+type.unit,color=MaterialTheme.colorScheme.error)
+            else Text("К отгрузке · "+qty+" "+type.unit)
+        }
+    } else if(picked.isEmpty()) Text("Для продажи выберите целые экземпляры")
+    if(v.priceUnit!=type.unit && v.price.isNotBlank()) {
+        val total=runCatching {units?.total(number(qty),v.price)}.getOrNull()
+        Text("По каталогу · "+v.price+" ₽/"+v.priceUnit+(total?.let {" · "+display(it)+" ₽"} ?: ""))
+        if(suggested==null && existing==null && previous==null)
+            Text("Точного пересчёта цены нет. Укажите согласованную цену за "+type.unit)
+    }
     Field(price,"Цена за "+type.unit+", ₽") {price=it}
     OutlinedButton({
         try {
@@ -117,7 +145,7 @@ internal fun GoodsForm(s:SalesState,client:String,orderId:String,ordering:Boolea
             lines=lines.filterNot {it.variant==v.id}+part
             error=false
         } catch(_:Exception){error=true}
-    },enabled=!mustPick || picked.isNotEmpty()) {Text(if(lines.any {it.variant==v.id}) "Заменить строку" else "Добавить строку")}
+    },enabled=(!mustPick || picked.isNotEmpty()) && (!usePriceUnit || qty.isNotEmpty())) {Text(if(lines.any {it.variant==v.id}) "Заменить строку" else "Добавить строку")}
     Text("Указано строк "+lines.size+" · "+display(lines.sumOf {it.total()})+" ₽")
     if(!ordering) {
         if(orderId.isNotBlank()) {

@@ -24,6 +24,8 @@ private val asking=Regex("""($NUM)\s*(?:р\.?|₽|\.(?=/кг))(?:\s*[/\.]?\s*к�
 private val reel=Regex("""($NUM)\s*(?:кг)?\s*(?:\(\s*($NUM)\s*м\s*\))?""",RegexOption.IGNORE_CASE)
 private val heading=Regex("""(?iu)(?:пнд|пвд|рукав|полурукав|полотно|пакет)""")
 private val dateMark=Regex("""([0-9]{1,2})[.]([0-9]{1,2})(?:[.]([0-9]{4}))?""")
+// Never let an ambiguous date silently reuse the preceding day's context.
+private val uncertainDate=Regex("""(?:\d{1,2}[.]\d{1,2}[.]\d{0,3}|\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?|\d{4}[-/]\d{1,2}[-/]\d{1,2})""")
 const val PRESENT="Остатки"
 const val ARCHIVE="История выпуска"
 internal const val MASS_ARCHIVE="Расход без данных о выпуске"
@@ -55,6 +57,9 @@ internal data class PastRun(val kg:java.math.BigDecimal,val sizes:List<PastSize>
 private fun pastRun(value:String):PastRun {
     val body=dimensions.replaceFirst(value,"").trim()
     val m=mass.findAll(body).single()
+    // A separator before the first weight can be an omitted leading zero.
+    // Never turn ".5 kg" into five kilograms by discarding the dot.
+    require(body.take(m.range.first).none {it=='.' || it==','})
     val kg=number(m.groupValues[1],4)
     val products=made.findAll(body).toList()
     require(kg.signum()>0 && products.isNotEmpty() && m.range.first<products.first().range.first)
@@ -68,6 +73,20 @@ private fun pastRun(value:String):PastRun {
     return PastRun(kg,sizes)
 }
 
+internal data class MaterialSize(val width:String,val gauge:String)
+internal fun materialSize(value:String):MaterialSize? {
+    val spec=dimensions.matchEntire(value.trim()) ?: return null
+    return runCatching {
+        fun positive(index:Int)=number(spec.groupValues[index]).also {require(it.signum()>0)}.label()
+        MaterialSize(positive(1),positive(2))
+    }.getOrNull()
+}
+
+internal fun recordedRun(row:SourceRow):PastRun?=runCatching {
+    LocalDate.parse(row.day)
+    pastRun(cleanNote(row.note.substringAfter(" · Исправлено на ",row.raw)))
+}.getOrNull()
+
 // Rebuild the summary from the archived text, including explicit corrections.
 // Each run contributes its mass exactly once, even when it yielded several sizes.
 internal fun historyTotals(rows:List<SourceRow>):List<String> {
@@ -75,10 +94,7 @@ internal fun historyTotals(rows:List<SourceRow>):List<String> {
     if(archive.isEmpty()) return emptyList()
     val months=archive.groupBy {it.day.take(7)}.toSortedMap()
     return months.map { (month,entries)->
-        val runs=entries.mapNotNull {row->runCatching {
-            LocalDate.parse(row.day)
-            pastRun(cleanNote(row.note.substringAfter(" · Исправлено на ",row.raw)))
-        }.getOrNull()}
+        val runs=entries.mapNotNull(::recordedRun)
         val kg=runs.fold(java.math.BigDecimal.ZERO) {sum,x->sum+x.kg}
         val m=runs.fold(java.math.BigDecimal.ZERO) {sum,x->sum+x.metres}
         val lost=entries.size-runs.size
@@ -155,6 +171,37 @@ private fun outputHistory(line:Int,source:String,t:String,day:String,product:Str
     }.getOrElse {review("Некорректная масса, длина или количество")}
 }
 
+// The stock label can name several properties at once. Match whole words
+// before interpreting prefixes, so "рукав" cannot match inside "полурукав".
+internal data class FilmLabel(val fields:Map<String,String>,val issue:String="")
+private val labelWords=Regex("""\p{L}+""")
+private val whiteFilm=Regex("бел(ый|ая|ое|ые|ого|ой|ых)?")
+private val greenFilm=Regex("зелен(ый|ая|ое|ые|ого|ой|ых)?")
+private val compoundLabel=Regex("""(?<!\p{L})(полу|не)[\s-]+(?=прозрач|рукав)""")
+internal fun filmLabel(name:String):FilmLabel {
+    val fields=mutableMapOf<String,String>()
+    val label=compoundLabel.replace(name.lowercase().replace('ё','е')) {it.groupValues[1]}
+    for(token in labelWords.findAll(label)) {
+        val word=token.value
+        val (key,value)=when {
+            word.startsWith("полупрозрач")->"clarity" to "Полупрозрачная"
+            word.startsWith("непрозрач")->"clarity" to "Непрозрачная"
+            word.startsWith("прозрач")->"clarity" to "Прозрачная"
+            whiteFilm.matches(word)->"colour" to "Белая"
+            greenFilm.matches(word)->"colour" to "Зелёная"
+            word.startsWith("первич")->"grade" to "Первичное"
+            word.startsWith("вторич")->"grade" to "Вторичное"
+            word=="полурукав"->"shape" to "Полурукав"
+            word=="рукав"->"shape" to "Рукав"
+            word=="полотно"->"shape" to "Полотно"
+            else->continue
+        }
+        val old=fields.put(key,value)
+        if(old!=null && old!=value) return FilmLabel(emptyMap(),"Уточните характеристику плёнки · $old или $value")
+    }
+    return FilmLabel(fields)
+}
+
 fun notebook(raw:String,year:Int?):List<NoteRow> {
     require(raw.length<=500000 && year?.let {it in 1900..2200}!=false)
     val result=mutableListOf<NoteRow>()
@@ -176,11 +223,18 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         val date=dateMark.matchEntire(t)
         val spec=dimensions.find(t)
         val pos=i+1
+        if(date==null && uncertainDate.matches(t)) {
+            history=true
+            day=""
+            product=""
+            result.add(NoteRow(pos,source,REVIEW,issue="Укажите дату выпуска в формате ДД.ММ.ГГГГ"))
+            continue
+        }
         if(date!=null) {
             history=true
             product=""
             val y=date.groupValues[3].toIntOrNull() ?: year
-            day=runCatching {LocalDate.of(requireNotNull(y),date.groupValues[2].toInt(),date.groupValues[1].toInt()).toString()}.getOrDefault("")
+            day=runCatching {LocalDate.of(requireNotNull(y).also {require(it in 1900..2200)},date.groupValues[2].toInt(),date.groupValues[1].toInt()).toString()}.getOrDefault("")
             result.add(NoteRow(pos,source,if(day.isEmpty()) REVIEW else GUIDE,day,issue=if(day.isEmpty()) "Проверьте год и дату" else "Дата"))
             continue
         }
@@ -189,7 +243,14 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
                 product=""
                 result.add(NoteRow(pos,source,GUIDE,issue=if(settingsLine.containsMatchIn(t)) SHOP_SETTINGS else "Справочная запись"))
             } else {
-                if(spec!=null) product=spec.value
+                if(spec!=null) {
+                    if(spec.range.first!=0 || materialSize(spec.value)==null) {
+                        product=""
+                        result.add(NoteRow(pos,source,REVIEW,day,issue="Проверьте ширину и толщину в начале строки"))
+                        continue
+                    }
+                    product=spec.value
+                }
                 result.add(outputHistory(pos,source,t,day,product))
             }
             continue
@@ -231,15 +292,41 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
             result.add(NoteRow(pos,source,if(label) GUIDE else REVIEW,issue=if(label) "Группа" else "Не определены характеристики"))
             continue
         }
-        val name=t.take(spec.range.first).trim().ifBlank {group}
+        val prefix=t.take(spec.range.first)
+        if(prefix.endsWith('.') || prefix.endsWith(',')) {
+            result.add(NoteRow(pos,source,REVIEW,issue="Проверьте ширину и укажите целую часть перед разделителем"))
+            continue
+        }
+        val name=prefix.trim().ifBlank {group}
         if(name.contains("ПНД",true) && name.contains("ПВД",true)) {
             result.add(NoteRow(pos,source,REVIEW,issue="Два материала в одной позиции. Уточните ПНД или ПВД"))
+            continue
+        }
+        val film=filmLabel(name)
+        if(film.issue.isNotEmpty()) {
+            result.add(NoteRow(pos,source,REVIEW,product=name,issue=film.issue))
             continue
         }
         val price=asking.find(t,spec.range.last+1)
         if(price==null || t.substring(spec.range.last+1,price.range.first).trim(' ','-').isNotEmpty()) {result.add(NoteRow(pos,source,REVIEW,issue="Нет цены или состава"));continue}
         val rest=t.substring(price.range.last+1).trim().removePrefix("- ").trim()
         val found=reel.findAll(rest).toList()
+        // A semicolon or colon starts another roll. Commas between two
+        // explicitly labelled weights, such as "2кг,3кг", are still valid.
+        val ambiguous=found.indices.any {k->
+            val start=if(k==0) 0 else found[k-1].range.last+1
+            val gap=rest.substring(start,found[k].range.first).trim()
+            val separator=gap.indexOfLast {it==';' || it==':'}
+            val lead=gap.substring(separator+1).trim()
+            (lead.contains('.') || lead.contains(',')) &&
+                !(k>0 && gap=="," && found[k-1].value.contains("кг",true) &&
+                    found[k].value.contains("кг",true))
+        }
+        if(ambiguous) {
+            result.add(NoteRow(pos,source,REVIEW,product=name,
+                issue="Уточните вес рулона. Для доли килограмма укажите ноль перед запятой, например 0,5 кг"))
+            continue
+        }
         val remains=reel.replace(rest,"").trim(' ','.',';',':','*',',')
         val ok=runCatching {number(price.groupValues[1],2).signum()>0 && number(spec.groupValues[1]).signum()>0 && number(spec.groupValues[2]).signum()>0 && found.isNotEmpty() && remains.isEmpty() &&
             found.zipWithNext().all { (a,b)->rest.substring(a.range.last+1,b.range.first).any {it in ";:"} || a.value.trim().endsWith(")") || a.value.trim().endsWith("кг",true) && b.value.contains("кг",true) } && !Regex("""\d\s+\d""").containsMatchIn(rest) &&

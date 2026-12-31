@@ -198,6 +198,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
     val scope=journalScope()
     var data by remember {mutableStateOf<Taxes?>(null)}
     var selected by remember {mutableStateOf("")}
+    var comparing by remember {mutableStateOf<TaxBill?>(null)}
     var page by remember {mutableStateOf("list")}
     var editing by remember {mutableStateOf<TaxScope?>(null)}
     var owner by remember {mutableStateOf("Все")}
@@ -221,6 +222,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
     fun back() {
         if(busy) return
         error=""
+        if(page=="compare") {comparing=null;page="detail";return}
         if(page=="list") close() else if(page=="detail" || selected=="") {page="list";selected=""} else page="detail"
     }
     BackHandler {back()}
@@ -231,6 +233,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
             val s=data ?: return@Sheet
             val h=s.latest.find {it.id==selected}
             when(page) {
+                "compare"->TaxComparisonView(db,s,requireNotNull(comparing))
                 "edit"->TaxEditor(s,h) {row,basis,x->write(row.id) {book.record(row,basis,x)}}
                 "scope"->ScopeEditor(s,editing) {x->write("") {book.saveScope(x)}}
                 "pay"->TaxPay(s,requireNotNull(h)) {input,parts->write(h.id) {book.pay(input,parts)}}
@@ -269,6 +272,10 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                         Text("Версия "+x.version+" · "+dateLabel(x.changed)+" · "+x.rule)
                         s.scope(x)?.let {Text(it.caption()+" · "+it.source)}
                         Text(x.source+" · "+display(x.amount)+" ₽ · итог "+display(x.total)+" ₽ · "+x.reason)
+                        OutlinedButton({comparing=x;page="compare"}) {
+                            Text(if(x.version==1) "Исходные операции версии 1"
+                                else "Сравнить версии "+(x.version-1)+" и "+x.version)
+                        }
                         if(s.sources(x).isNotEmpty()) ReportPage(s.sources(x)) {r->
                             val original=s.cash[r.document]
                             val label=if(original==null || original.revision.version!=r.revision) "Версия изменена или отменена"

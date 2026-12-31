@@ -7,7 +7,7 @@ import java.time.LocalDate
 import java.util.UUID
 
 /** Test APK and Robolectric only. Generate a private, disposable journal over 600 or 1800 days. */
-suspend fun volumeProbe(ctx:Context,days:Int=600):String {
+suspend fun volumeProbe(ctx:Context,days:Int=600,windows:(String)->Unit={}):String {
     require(days==600 || days==1800)
     val balance=1000000L+days*250L
     val name="bench-"+UUID.randomUUID()+".db"
@@ -64,6 +64,9 @@ suspend fun volumeProbe(ctx:Context,days:Int=600):String {
             val bytes=Exchange.write(file)
             check(Exchange.read(bytes)==file)
             lap()
+            windows(compareBoundaries(model.book,start,days))
+            val audit=model.book.checkPeriods(first,last)
+            check(audit.windows==12 && audit.total==days*7 && audit.sampled==588 && audit.detailRows==588)
             file
         }
         open().withDatabase {db->
@@ -81,4 +84,43 @@ suspend fun volumeProbe(ctx:Context,days:Int=600):String {
     } finally {
         ctx.deleteDatabase(name)
     }
+}
+
+// Preserve the original strategy as an independent test-only reference.
+internal fun Ledger.replayedPeriods(range:ClosedRange<String>,lines:List<CashLine>):List<WalletPeriod> {
+    val before=Valuation(wallets,live.filter {it.revision.day<range.start}).state
+    val after=if(live.none {it.revision.day>range.endInclusive}) valuation.state
+        else Valuation(wallets,live.filter {it.revision.day<=range.endInclusive}).state
+    val byId=lines.groupBy {it.wallet.id}
+    return wallets.filter {it.since<=range.endInclusive}.map {w->
+        WalletPeriod(w,range.endInclusive,before.getValue(w.id),after.getValue(w.id),byId[w.id].orEmpty())
+    }
+}
+
+// Both paths start with a loaded ledger and identical display rows. Alternate
+// execution order and compare every period, including the opening RUB basis.
+private fun compareBoundaries(book:Ledger,start:LocalDate,days:Int):String {
+    var full=0L
+    var indexed=0L
+    check(book.orderedDays)
+    for(i in 1..12) {
+        val last=start.plusDays((i*days/13).toLong())
+        val range=last.minusDays(6).toString()..last.toString()
+        val lines=book.cashLines(range)
+        check(lines.size==49 && book.inPeriod(range)==book.live.filter {it.revision.day in range})
+        fun replay():List<WalletPeriod> {
+            val begin=System.nanoTime()
+            val result=book.replayedPeriods(range,lines)
+            full+=System.nanoTime()-begin
+            return result
+        }
+        fun lookUp():List<WalletPeriod> {
+            val begin=System.nanoTime()
+            val result=book.walletPeriods(range,lines)
+            indexed+=System.nanoTime()-begin
+            return result
+        }
+        if(i%2==0) check(replay()==lookUp()) else check(lookUp()==replay())
+    }
+    return (full/1000).toString()+","+(indexed/1000)
 }

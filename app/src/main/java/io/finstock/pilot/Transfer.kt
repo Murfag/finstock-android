@@ -152,8 +152,12 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
     val products=s.stock.catalog.variants.associateBy {it.id}
     val units=s.stock.catalog.units.associateBy {it.symbol}
     val previous=mutableMapOf<String,StockMove>()
-    val reversed=mutableSetOf<String>()
+    val purchases=s.trade.data.latest.associateBy {it.id}
+    val positions=s.trade.data.lines.asSequence().filter {purchases[it.bill]?.version==it.version}
+        .associateBy {it.bill+"/"+it.position}
+    val issues=mutableMapOf<String,StockMove>()
     val actionSizes=s.stock.moves.groupingBy {it.action}.eachCount()
+    val undoSizes=s.stock.moves.asSequence().filter {it.reason=="Отмена выбытия"}.groupingBy {it.action}.eachCount()
     for(m in s.stock.moves) {
         val at="StockMove · строка "+index.getValue(m.id)
         val item=s.items.getValue(m.item)
@@ -164,6 +168,13 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
         checkImport(m.before==(prior?.after ?: "0"),at+" · исходный остаток")
         val after=runCatching {unit.read(m.after)}.getOrElse {throw ImportIssue(at+" · количество или точность")}
         if(prior==null) {
+            // A standalone receipt has its own ID. Linked receipts must still
+            // have the original invoice line even when an entire bill was removed.
+            if(m.reason==RECEIPT && '/' in m.action) {
+                val position=positions[m.action]
+                checkImport(position!=null && position.bill==m.reference && position.variant==item.variant,
+                    at+" · reference · нет соответствующей строки закупки")
+            }
             checkImport(item.source in listOf(START_STOCK,RECEIPT,"Выпуск") && type.role!="Услуга" &&
                 m.after==item.initial && after.signum()>0 && m.amount==item.cost && (item.cost==null || item.cost>=0) &&
                 m.reason==item.source,at+" · приход не совпадает с экземпляром")
@@ -172,15 +183,24 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
         val before=unit.read(m.before)
         when(m.reason) {
             SHIP,USE->{
+                if(m.standaloneIssue) {
+                    val original=issues.getOrPut(m.action) {m}
+                    checkImport(m.sameIssueAs(original),at+" · action · разные даты, склады, основания или виды выбытия")
+                }
+                checkImport(m.standaloneIssue || m.stageDebit || m.handoverDebit,
+                    at+" · action · проверьте назначение списания и номер документа")
                 checkImport(after.signum()>=0 && after<before,at+" · выбытие должно уменьшать остаток")
                 val divisible=if(m.reason==SHIP) type.partialSale else type.partialUse
                 checkImport(divisible || after.signum()==0,at+" · требуется целый экземпляр")
             }
             "Отмена выбытия"->{
-                checkImport(prior.reason in listOf(SHIP,USE) && prior.action==m.reference &&
-                    m.action=="reverse/"+prior.action && m.day==prior.day && m.after==prior.before &&
-                    actionSizes[m.action]==actionSizes[prior.action],at+" · нет соответствующего полного выбытия")
-                reversed.add(prior.action)
+                checkImport(prior.standaloneIssue,at+" · reference · отменить можно только самостоятельное выбытие")
+                // (action,item) is unique. Each returned item must immediately follow
+                // its own debit, and every line of both documents must be paired.
+                checkImport(prior.action==m.reference && m.action=="reverse/"+prior.action &&
+                    m.day==prior.day && m.after==prior.before && m.amount==prior.amount?.let {Math.negateExact(it)} &&
+                    undoSizes[m.action]==actionSizes[prior.action] && undoSizes[m.action]==actionSizes[m.action],
+                    at+" · reference · нет соответствующего полного выбытия")
             }
             else->throw ImportIssue(at+" · неизвестная причина движения")
         }
@@ -192,8 +212,8 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
         checkImport(m.amount==expected,at+" · стоимость движения не соответствует остатку")
     }
     checkImport(previous.keys==s.items.keys,"StockItem · отсутствует поступление")
-    checkImport(s.stock.moves.none {it.action in reversed && it.reason !in listOf(SHIP,USE)},
-        "StockMove · отмена документа с несовместимыми строками")
+    for(m in s.stock.moves) if(m.action in issues && !m.standaloneIssue)
+        throw ImportIssue("StockMove · строка "+index.getValue(m.id)+" · action · одно основание для прихода и выбытия")
 }
 
 private fun verifyImportedPurchases(s:SalesState,sql:SupportSQLiteDatabase) {
@@ -268,9 +288,11 @@ private suspend fun PilotDb.verifyState() {
             java.util.Currency.getInstance(w.currency).defaultFractionDigits==2 && LocalDate.parse(w.since).toString()==w.since
         }.getOrDefault(false),"Wallet · проверьте название, тип, валюту и дату")
     }
+    val sources=sourceDao().rows()
+    val originals=sources.originalPayments(wallets,book.categories)
     sql.query("""SELECT r.rowid, r.kind, r.version, m.amount, m.wallet, n.amount, n.wallet, fee.amount, fee.wallet,
         EXISTS(SELECT 1 FROM Movement x WHERE x.action=r.action AND x.leg NOT IN (0,1,2)),
-        r.day, r.document, r.voided
+        r.day, r.document, r.voided, r.source, r.categoryId, r.business, r.title, r.note
         FROM Revision r
         LEFT JOIN Movement m ON m.action=r.action AND m.leg=0
         LEFT JOIN Movement n ON n.action=r.action AND n.leg=1
@@ -300,6 +322,13 @@ private suspend fun PilotDb.verifyState() {
                 checkImport(day>=b.since,at+" · day · перевод до открытия счёта получателя")
                 checkImport(a.id!=b.id && c.getLong(5)>0 && (a.currency!=b.currency || -amount==c.getLong(5)),at+" · не сходятся суммы перевода")
             }
+            if(version==1L && (c.getString(13)=="FinancePM" || doc in originals)) {
+                val expected=originals.remove(doc)
+                    ?: throw ImportIssue(at+" · SourceRow · нет исходной записи FinancePM")
+                checkImport(c.getString(13)=="FinancePM",at+" · SourceRow · изменён источник")
+                expected.check(day,kind,amount,c.getString(4),if(c.isNull(6)) null else c.getString(6),if(c.isNull(5)) null else c.getLong(5),!c.isNull(7),
+                    if(c.isNull(14)) null else c.getString(14),c.getInt(15),c.getString(16),c.getString(17))
+            }
             checkImport(c.isNull(7) || (kind==2 && c.getLong(7)<0 && c.getString(8)==c.getString(4)),at+" · комиссия")
         }
         for((doc,list) in versions) {
@@ -318,7 +347,9 @@ private suspend fun PilotDb.verifyState() {
     for(item in book.categories) checkImport(
         runCatching {category.validate(item)}.isSuccess,
         "Category · проверьте название, вид и родительскую категорию · "+item.id.take(16))
+    if(originals.isNotEmpty()) throw ImportIssue("SourceRow · строка источника "+originals.values.first().line+" · нет операции FinancePM")
     verifyImportedStock(s,sql)
+    sources.verifyNotebookReceipts(s)
     verifyImportedPurchases(s,sql)
     checkProduction(s)
     s.checkSales()

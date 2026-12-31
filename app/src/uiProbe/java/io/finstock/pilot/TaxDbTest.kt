@@ -144,6 +144,44 @@ class TaxDbTest {
         } finally {db.close();restored.close()}
     }
 
+    @Test fun cutoffHandlesEarlyPaymentDueBeforePeriodEndAndPersonalOverpayment()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        val db=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0].copy(opening=1000000L))
+            val tax=TaxBook(db)
+            val h=TaxBill("one",1,true,regimes[1],"Договор","2026-01-01","2026-12-31","2026-04-05",
+                "Сервис",16000L,source="Тест",confirmed=true)
+            tax.record(h,emptyList())
+            tax.record(h.copy(version=2,adjustment=15000L,reason="Исправление"),emptyList())
+            tax.record(h.copy(id="other",business=false,regime=regimes[3],amount=5000L,confirmed=false),emptyList())
+            val pay=SettlementInput("","2026-03-30",6000L,"card")
+            tax.pay(pay,mapOf(h.id to 6000L))
+            tax.pay(pay.copy(day=h.due),mapOf("other" to 6000L))
+            tax.pay(pay.copy(day="2026-04-07",amount=9000L),mapOf(h.id to 9000L))
+            val t=db.taxes()
+            check(t.closingTaxes("2026-03-29").isEmpty())
+            val early=t.closingTaxes("2026-04-04").single()
+            check(early.early.single().value==6000L && early.unpaid.isEmpty() && early.excess.isEmpty())
+            val day=t.closingTaxes(h.due)
+            check(day[0].today.single().value==9000L && day[0].early.isEmpty() && day[0].late.isEmpty())
+            check(day[1].excess.single().value==1000L && "требует сверки" in day[1].excess.single().title)
+            val personal=t.reviewFor(day[1].excess.single(),h.due)
+            check(!personal.bill.business && personal.paid.single().value==6000L && personal.remaining.toLong()== -1000L)
+            check(t.closingTaxes("2026-04-06")[0].late.single().value==9000L)
+            check(t.closingTaxes("2026-04-07")[0].unpaid.isEmpty())
+            val stats=db.analytics()
+            check(stats.report(h.start,h.due,methods.first()).net==0L)
+            check(stats.report(h.start,h.end,methods.first()).net== -15000L)
+            val copy=Exchange.read(Exchange.write(db.exportAll()))
+            val target=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
+            try {
+                target.replace(target.inspectFile(ctx,copy))
+                check(target.taxes().closingTaxes(h.due)==day)
+            } finally {target.close()}
+        } finally {db.close()}
+    }
+
     @Test fun taxesAreNotDoubleExpenses()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         try {
@@ -218,6 +256,83 @@ class TaxDbTest {
             check(again.sources(h).contains(income) && again.history.single {it.id==h.id && it.version==1}.total==1000L)
             check(again.latest.single {it.id==h.id}.reason=="Уточнение")
             check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun historicalEvidenceKeepsSelectedPortionsAndReasonsAfterEditsAndRestore()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val db=fresh()
+        val copy=fresh()
+        try {
+            val day="2026-03-01"
+            val j=db.journal()
+            j.setup(Profile(),Wallet("card","Общая карта","RUB",1000000,day,false))
+            val cost=Draft(kind=0,wallet="card",day=day,business=true,amount="900",label="Тара")
+            val cash=Draft(kind=1,wallet="card",day=day,business=true,amount="1200",label="Заказ")
+            val add=Draft(kind=0,wallet="card",day=day,business=true,amount="100",label="Связь")
+            val same=Draft(kind=0,wallet="card",day=day,business=true,amount="5",label="Бумага")
+            val note=Draft(kind=0,wallet="card",day=day,business=true,amount="7",label="Клей")
+            for(d in listOf(cost,cash,add,same,note)) check(j.commit(d))
+            val h=TaxBill("a",1,true,regimes[0],"Март",day,day,"2026-04-15","Продажи",1000,source="Первый документ")
+            val t=TaxBook(db)
+            val income=TaxBasis("a",1,cash.document,1,120000,true,"Все поступления")
+            val expense=TaxBasis("a",1,cost.document,1,40000,true,"Часть расхода")
+            val fixed=TaxBasis("a",1,same.document,1,500,false,"Исключено")
+            val edited=TaxBasis("a",1,note.document,1,700,false,"Первое основание")
+            t.record(h,listOf(income,expense,fixed,edited))
+            t.record(h.copy(id="other",name="Другой расчёт"),listOf(income.copy(bill="other",amount=20000)))
+            t.record(h.copy(id="private",business=false,regime=regimes[3]),listOf(income.copy(bill="private")))
+            check(j.commit(j.history(cash.document).first().edit().copy(amount="1500",categoryId=null,label="Уточнённый заказ")))
+            val h2=h.copy(version=2,adjustment=850,reason="Сверка")
+            t.record(h2,listOf(income.copy(version=2,revision=2,amount=140000),
+                TaxBasis("a",2,add.document,1,5000,true,"Часть связи"),
+                fixed.copy(version=2),edited.copy(version=2,reason="Новое основание")))
+            check(j.commit(j.history(cash.document).first().edit().copy(amount="1600")))
+            check(j.commit(j.history(add.document).first().edit(),cancel=true))
+            val snapshot=db.exportAll()
+            suspend fun compare(target:PilotDb):TaxComparison {
+                val state=target.taxes()
+                val audit=target.taxDao().compareEvidence(state,h2)
+                check(audit.before?.difference==80000.toBigInteger())
+                check(audit.after.difference==135000.toBigInteger() && audit.after.excluded==1200.toBigInteger())
+                check(audit.amountDelta==(-150).toBigInteger() && audit.differenceDelta==55000.toBigInteger())
+                check(audit.rows.size==5 && audit.changes==4 && audit.stale==2)
+                val byId=audit.rows.associateBy {it.document}
+                check(byId.getValue(cost.document).status=="Убрана")
+                check(byId.getValue(cost.document).before?.posting==-90000L)
+                check(byId.getValue(add.document).status=="Добавлена" && byId.getValue(add.document).latest==null)
+                check(byId.getValue(same.document).status=="Без изменений")
+                check(byId.getValue(note.document).status=="Изменена")
+                val revision=byId.getValue(cash.document)
+                check(revision.before?.label=="Заказ" && revision.after?.label=="Уточнённый заказ")
+                check(revision.before?.posting==120000L && revision.after?.posting==150000L)
+                check(revision.latest?.amount==160000L && revision.otherBills.single().first.id=="other")
+                check(state.summary(h2).income==0L && state.summary(h2).expenses==0L)
+                val first=target.taxDao().compareEvidence(state,h)
+                check(first.before==null && first.after==audit.before)
+                return audit
+            }
+            val original=compare(db)
+            check(db.exportAll().sheets==snapshot.sheets)
+            copy.replace(copy.inspect(Exchange.read(Exchange.write(snapshot))))
+            val restored=compare(copy)
+            check(restored.before==original.before && restored.after==original.after)
+        } finally {copy.close();db.close()}
+    }
+
+    @Test fun compareRecordedSelectionRejectsMissingHistoryAndPreservesEmptyDecisions()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets.first())
+            val h=TaxBill("empty",1,true,regimes[1],"Патент","2026-01-01","2026-03-31","2026-03-01","Услуги",5000,source="Патент")
+            val h2=h.copy(version=2,adjustment=0,reason="Новый документ")
+            TaxBook(db).record(h,emptyList())
+            TaxBook(db).record(h2,emptyList())
+            val state=db.taxes()
+            val result=db.taxDao().compareEvidence(state,h2)
+            check(result.rows.isEmpty() && result.amountDelta==(-5000).toBigInteger())
+            val invalid=state.copy(basis=listOf(TaxBasis(h.id,1,"absent",1,100,true,"Тест")))
+            check(runCatching {db.taxDao().compareEvidence(invalid,h2)}.isFailure)
+            check(runCatching {db.taxDao().compareEvidence(state.copy(history=listOf(h2)),h2)}.isFailure)
         }
     }
 }

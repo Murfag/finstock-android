@@ -18,8 +18,8 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     if(client=="") lines.addAll(listOf(Figure(last,"Общие расходы",r.common.sumKnown()),Figure(last,"До налогов",r.before),
         Figure(last,"Налоги ИП · проверить "+r.adjustments,r.taxes.sumKnown()),Figure(last,"Чистая прибыль",r.net),
         Figure(last,"Личные доходы с ИП",r.personal)))
-    if(client.isBlank()) {
-        val work=a.periodWork(first,last,r)
+    val work=if(client.isBlank()) a.periodWork(first,last,r) else null
+    if(work!=null) {
         if(work.minutes>0) {
             val note=" · "+work.duration+if(work.untimed>0) " · без длительности "+work.untimed else ""
             lines.add(Figure(last,"До налогов за час"+note,work.before))
@@ -60,17 +60,33 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     table("Ожидается",r.expected)
     if(r.earned.isNotEmpty()) table("Расчёт сделок",a.marginEntries(r.earned,last,method))
     if(r.expected.isNotEmpty()) table("Расчёт ожидаемых",a.marginEntries(r.expected,last,method))
+    val closing=a.customerClosing(last,client)
+    if(closing.hasSources) {
+        table("Покупатели на дату",listOf(
+            Figure(last,"Осталось по сделкам на дату",closing.due.sumKnown()),
+            Figure(last,"Свободные авансы на дату",closing.advances.sumKnown())))
+        if(closing.due.isNotEmpty()) table("Долги покупателей на дату",closing.due)
+        if(closing.advances.isNotEmpty()) table("Авансы покупателей на дату",closing.advances)
+    }
+    val outgoing=a.carrierClosing(last,client)
+    if(outgoing.hasSources) {
+        val figures=outgoing.totals()+("Затраты ИП на отправки" to outgoing.ownCharges())
+        table("Отправки на дату",figures.map { (title,entries)->Figure(last,title,entries.sumKnown()) })
+        for((title,entries) in figures) if(entries.isNotEmpty()) table(title,entries)
+    }
+    val customers=a.clientActivity(first..last,client,r.revenue,closing)
     for(group in if(client.isBlank()) listOf("Клиент","Город","Канал") else listOf("Клиент")) {
-        val byGroup=a.clientsFor(first..last,client,group,r.revenue)
+        val byGroup=customers.summarizeCustomers(group)
         val rows=byGroup.flatMap {g->
-            if(g.delivered.isEmpty() && g.received.isEmpty() && g.recognized.isEmpty() && g.open.isEmpty()) emptyList()
+            if(g.delivered.isEmpty() && g.received.isEmpty() && g.recognized.isEmpty() && g.open.isEmpty() && g.advances.isEmpty()) emptyList()
             else {
                 val units=g.quantities.toSortedMap().map {it.value.label()+" "+it.key}.joinToString(" · ")
                 val shipment=listOf(g.name,"Передано за период",units).filter {it.isNotBlank()}.joinToString(" · ")
                 listOf(Figure(last,shipment,g.delivered.sumKnown()),
                     Figure(last,g.name+" · Поступило с авансами",g.received.sumKnown()),
                     Figure(last,g.name+" · Признанная выручка",g.recognized.sumKnown()),
-                    Figure(dataDay,g.name+" · Осталось оплатить сейчас",g.open.sumKnown()))
+                    Figure(last,g.name+" · Осталось по сделкам на дату",g.open.sumKnown()),
+                    Figure(last,g.name+" · Свободные авансы на дату",g.advances.sumKnown()))
             }
         }
         if(rows.isNotEmpty()) table("Сводка · "+group,rows)
@@ -89,6 +105,14 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         table("Расходы ИП",r.common)
         table("Налоги",r.taxes)
         if(r.taxes.isNotEmpty()) table("Состав начислений ИП",a.tax.chargeComponents(r.taxes))
+        val taxClosing=a.tax.closingTaxes(last)
+        if(taxClosing.isNotEmpty()) {
+            table("Налоги на дату",taxClosing.flatMap {g->
+                g.sections().map {(name,rows)->Figure(last,g.profile+" · "+name,rows.taxTotal())}
+            })
+            val items=taxClosing.flatMap {it.details()}
+            if(items.isNotEmpty()) table("Остатки по налогам",items)
+        }
         val payments=a.tax.businessPayments(first..last)
         if(payments.isNotEmpty()) table("Платежи по налогам ИП",payments)
         val balances=a.tax.positions(first,last).flatMap {it.lines(first)}
@@ -108,6 +132,12 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             if(lengths.isNotEmpty() && lengths.size!=group.size) labels+="без длины "+(group.size-lengths.size)
             line.copy(title=labels.joinToString(" · "))
         })
+        val flow=a.stockTurnover(first,last,method)
+        fun inventoryRows(name:String,rows:List<Figure>) {
+            if(rows.isNotEmpty()) table(name,rows.map {it.copy(title=it.title+" · движение "+it.stockMove)})
+        }
+        inventoryRows("Поступления запасов",flow.incoming)
+        inventoryRows("Выбытия запасов",flow.outgoing)
         val cash=a.book.cashLines(first..last)
         val accounts=a.book.walletPeriods(first..last,cash)
         table("Движения",cash.filterNot {it.wallet.isLoanSettlement}.map {it.signed()})
@@ -118,6 +148,17 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             table("Расчёты по займам",cash.filter {it.wallet.isLoanSettlement}.map {it.signed()})
         }
         val values=a.closing(method,last).movements
+        val materials=a.materialPeriod(first,last,method)
+        if(materials.visible) {
+            val parts=materials.sections()
+            table("Сверка сырья без выпуска",parts.map {(name,rows)->Figure(last,name,rows.sumKnown())})
+            if(materials.closing.isNotEmpty()) table("Сырьё до закрытия этапа",materials.closing)
+            val sources=parts.flatMap {(name,rows)->rows.map {row->
+                val move=if(row.materialMove.isBlank()) "" else " · движение "+row.materialMove
+                row.copy(title=name+" · "+row.title+move)
+            }}
+            table("Строки сверки сырья",sources)
+        }
         val stages=a.sales.shop.stages.filter {it.day in first..last}
         val made=mutableMapOf<String,StageLine>()
         if(stages.isNotEmpty()) {
@@ -128,7 +169,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
                 val audit=a.stageAudit(c,method,last)
                 val label=buildString {
                     append("Партия "+c.batch+" · этап "+c.stage)
-                    if(c.totalLoss) append(" · полная потеря")
+                    if(c.totalLoss) append(" · полная потеря · "+lossDates(audit.consumptionDay,c.day))
                     if(c.span.isNotBlank()) append((if(c.estimated) " · оценка " else " · расход ")+c.span+" м")
                     if(c.loss.isNotBlank()) append(" · потери "+c.loss+" м")
                     if(audit.work.isEmpty()) append(" · нет записей времени")
@@ -144,7 +185,8 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
                     includedWaste.add(Figure(c.day,note,audit.includedWaste,c.id))
                 }
                 for(line in audit.inputs) {
-                    costs.add(Figure(c.day,line.title+" · "+line.quantity+" · "+line.detail+" · "+line.item,line.cost,c.id))
+                    costs.add(Figure(c.day,line.title+" · "+line.quantity+" · "+line.detail+" · "+line.item+
+                        (if(audit.consumptionDay==c.day) "" else " · расход "+dateLabel(audit.consumptionDay)),line.cost,c.id))
                 }
                 if(c.direct!=0L) costs.add(Figure(c.day,"Прямые затраты этапа",c.direct,c.id))
                 for(y in a.stageProducts[c.id].orEmpty()) if(y.direct!=0L)
@@ -162,12 +204,78 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             Figure(m.day,title+note,values[m.id],m.reference)
         })
         table("Долги покупателей сейчас",a.sales.data.deals.map {d->Figure(d.day,a.sales.trade.name(d.customer),a.results.getValue(d.id).due,d.id)})
+        val suppliers=a.supplierClosing(last)
+        if(suppliers.hasSources) {
+            table("Закупки на дату",listOf(
+                Figure(last,"Долг по закупкам на дату",suppliers.due.sumKnown()),
+                Figure(last,"Предоплаты по закупкам на дату",suppliers.advances.sumKnown())))
+            if(suppliers.due.isNotEmpty()) table("Долги по закупкам на дату",suppliers.due)
+            if(suppliers.advances.isNotEmpty()) table("Предоплаты по закупкам на дату",suppliers.advances)
+            val inbound=suppliers.inbound
+            if(inbound.charges.isNotEmpty()) {
+                val trade=a.sales.trade
+                val invoices=trade.data.latest.associateBy {it.id}
+                table("Доставка до склада на дату",listOf(
+                    Figure(last,"По принятым накладным",inbound.charges.sumKnown()),
+                    Figure(last,"Зачтено за доставку до склада",inbound.applied.sumKnown()),
+                    Figure(last,"К оплате за доставку до склада",inbound.due.sumKnown()),
+                    Figure(last,"В начислениях без распределения по массе",inbound.pendingWeight.sumKnown())))
+                val allocations=mutableListOf<Figure>()
+                val charges=inbound.charges.map {row->
+                    val invoice=trade.data.invoice(invoices.getValue(row.document))
+                    for(line in invoice.lines) {
+                        val info=listOfNotNull("Строка "+(line.position+1),trade.item(line.variant).name,
+                            if(line.kg.isBlank()) "Масса не указана" else number(line.kg).label()+" кг",
+                            line.landedRate()?.let {"Себестоимость "+it})
+                        allocations.add(row.copy(title=info.joinToString(" · "),value=line.shipping))
+                    }
+                    row.copy(title=row.title+" · "+invoice.freightBasis())
+                }
+                table("Доставка по накладным",charges)
+                table("Доставка по строкам",allocations)
+                if(inbound.applied.isNotEmpty()) table("Зачтено до склада",inbound.applied)
+            }
+        }
         table("Долги поставщикам сейчас",a.supplierDues)
         table("Авансы поставщикам сейчас",a.supplierAdvances)
         table("Авансы покупателей сейчас",a.buyerAdvances)
         table("За отправку сейчас",a.carrierDues)
     }
+    if(client.isEmpty()) {
+        val cards=a.book.cardCalendar(last)
+        if(cards.isNotEmpty()) sheets.add(cardTable(last,cards))
+    }
+    if(work!=null && work.entries.isNotEmpty()) {
+        sheets.add(TableData("Журнал работ",listOf("Дата","Вид работы","Минуты","Основание","Комментарий","Код записи"),
+            work.entries.map {entry->
+                listOf(entry.day,entry.activity,entry.minutes?.toString(),entry.reference,entry.note,entry.id)
+            }))
+    }
     return Snapshot(sheets,dataDay)
+}
+
+private const val CARD_SHEET="Кредитные карты на дату"
+
+// Keep one credit per statement. Both targets compare against that same
+// amount, so neither a cross-target nor a cross-currency sum is meaningful.
+private fun cardTable(day:String,cards:List<StatementReview>):TableData {
+    val rows=mutableListOf<List<String?>>()
+    for(c in cards) {
+        fun line(name:String,value:Long?,date:String?=null) {
+            rows.add(listOf(day,name,value?.let {display(it).replace(',','.')},c.wallet.currency,
+                c.wallet.name,c.terms.end,date,c.wallet.id))
+        }
+        line("Зачислено",c.credited)
+        fun target(name:String,t:StatementTarget) {
+            val date=t.due.takeIf {it.isNotEmpty()}
+            line(name+" · по выписке",t.amount,date)
+            line(name+" · осталось на дату",t.remaining,date)
+            if(date!=null && date<=day) line(name+" · недоставало в срок",t.gap,date)
+        }
+        target("Обязательный платёж",c.mandatory)
+        target("Для льготы",c.grace)
+    }
+    return TableData(CARD_SHEET,listOf("Дата","Показатель","Сумма","Валюта","Карта","Конец периода","Срок","Код счёта"),rows)
 }
 
 private fun Paint.nextLine(text:String,from:Int,width:Float):Int {
@@ -175,6 +283,9 @@ private fun Paint.nextLine(text:String,from:Int,width:Float):Int {
     var end=from+breakText(text,from,text.length,true,width,null).coerceAtLeast(1)
     if(end>=text.length) return text.length
     if(text[end].isLowSurrogate()) end--
+    // If the next character is a space the last word already fits. Looking
+    // for an earlier space would wrap that whole word unnecessarily.
+    if(text[end]==' ') return end
     val space=text.lastIndexOf(' ',end-1)
     return if(space>from+(end-from)/2) space+1 else end
 }
@@ -188,6 +299,7 @@ fun printReport(s:Snapshot):ByteArray {
     val quiet=Paint(body).apply {color=0xff46556a.toInt()}
     val band=Paint().apply {color=0xffe6f4f3.toInt()}
     val header=Paint(body).apply {isFakeBoldText=true}
+    var units="Сумма, ₽"
     var index=0
     var page:PdfDocument.Page?=null
     var y=0f
@@ -212,8 +324,13 @@ fun printReport(s:Snapshot):ByteArray {
             y+=13f
         }
         canvas.drawText("Дата",30f,y+4,header)
-        canvas.drawText("Статья и документ",112f,y+4,header)
-        canvas.drawText("Сумма, ₽",565f-header.measureText("Сумма, ₽"),y+4,header)
+        val description=when(units) {
+            "Минуты" -> "Работа, основание и комментарий"
+            "Сумма" -> "Карта, выписка и срок · суммы не складывать"
+            else -> "Статья и документ"
+        }
+        canvas.drawText(description,112f,y+4,header)
+        canvas.drawText(units,565f-header.measureText(units),y+4,header)
         y+=25f
     }
     fun title(table:TableData,continued:Boolean=false) {
@@ -230,28 +347,38 @@ fun printReport(s:Snapshot):ByteArray {
     }
     try {
         for(table in s.sheets) {
+            if(units!=table.columns[2]) {
+                finish()
+                units=table.columns[2]
+            }
             // The context row is already printed on every page.
             val rows=if(table.name=="Итоги") table.rows.drop(1) else table.rows
             title(table)
             for(line in rows) {
-                val label=listOf(line[1],line[3]).filterNot {it.isNullOrBlank()}.joinToString("  ").replace('\n',' ')
+                val label=if(table.name==CARD_SHEET) {
+                    val deadline=if(line[1]=="Зачислено") "" else " · срок "+(line[6] ?: "не указан")
+                    (line[4]+" · "+line[3]+" · "+line[5]+" · "+line[1]+deadline).replace('\n',' ')
+                } else listOf(line[1],line[3],line.getOrNull(4)).filterNot {it.isNullOrBlank()}.joinToString("  ").replace('\n',' ')
                 var pos=0
                 do {
                     if(y>804f) {start();title(table,true)}
                     val canvas=requireNotNull(page).canvas
                     if(pos==0) {
                         canvas.drawText(line[0].orEmpty(),30f,y,quiet)
-                        val value=line[2].orEmpty()
+                        val value=line[2] ?: if(units=="Сумма, ₽") "" else "Нет данных"
                         canvas.drawText(value,565f-body.measureText(value),y,body)
                     }
                     val end=body.nextLine(label,pos,317f)
                     canvas.drawText(label,pos,end,112f,y,body)
                     pos=end
+                    while(pos<label.length && label[pos]==' ') pos++
                     y+=15f
                 } while(pos<label.length)
-                y+=4f
+                // Keep 15 pt between baselines within one description, 17 pt
+                // between rows and a further 5 pt before the next section.
+                y+=2f
             }
-            y+=6f
+            y+=5f
         }
         finish()
         pdf.writeTo(out)

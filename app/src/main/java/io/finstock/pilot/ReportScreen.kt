@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -61,6 +62,7 @@ private fun Bars(rows:List<GroupTotal>,metric:ProfitMetric,select:(List<Figure>)
 @Composable
 fun ReportScreen(db:PilotDb,close:()->Unit) {
     val scope=journalScope()
+    val focus=LocalFocusManager.current
     var model by remember {mutableStateOf<Analytics?>(null)}
     var first by remember {mutableStateOf(dateLabel(LocalDate.now().withDayOfYear(1).toString()))}
     var last by remember {mutableStateOf(todayLabel())}
@@ -71,6 +73,8 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     var group by remember {mutableStateOf("Категория")}
     var mode by remember {mutableStateOf("Бизнес")}
     var details by remember {mutableStateOf<List<Figure>?>(null)}
+    var statement by remember {mutableStateOf<StatementReview?>(null)}
+    var creditEntry by remember {mutableStateOf<Posted?>(null)}
     var doc by remember {mutableStateOf<Figure?>(null)}
     var error by remember {mutableStateOf("")}
     var comparison by remember {mutableStateOf<CostComparison?>(null)}
@@ -93,20 +97,36 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
     DisposableEffect(Unit) {refresh();onDispose {}}
     val holder=rememberSaveableStateHolder()
     fun back() {
-        if(doc!=null) {holder.removeState("entry");doc=null}
+        if(creditEntry!=null) {holder.removeState("payment");creditEntry=null}
+        else if(statement!=null) {holder.removeState("statement");statement=null}
+        else if(doc!=null) {holder.removeState("entry");doc=null}
         else if(details!=null) {holder.removeState("list");details=null} else close()
     }
     BackHandler {back()}
     // Keep completed sections when showing a document. Rebuild them on
     // filter, section or snapshot changes, not on the back gesture.
+    val taxRows=remember(model,mode,applied) {ReportLoad<List<TaxClosing>>()}
+    val cardRows=remember(model,mode,applied) {ReportLoad<List<StatementReview>>()}
     val accountRows=remember(model,mode,applied) {ReportLoad<List<WalletPeriod>>()}
-    val cashRows=remember(model,mode,applied) {ReportLoad<CashGroups>()}
+    var cashFilter by remember {mutableStateOf(CashSelection())}
+    val cashRows=remember(model,mode,applied,cashFilter,group) {ReportLoad<CashView>()}
     val clientRows=remember(model,mode,applied) {ReportLoad<List<ClientFigures>>()}
+    val customerRows=remember(model,mode,applied) {ReportLoad<CustomerClosing>()}
+    val carrierRows=remember(model,mode,applied) {ReportLoad<CarrierClosing>()}
+    val supplierRows=remember(model,mode,applied) {ReportLoad<SupplierClosing>()}
+    val stockRows=remember(model,mode,applied) {ReportLoad<StockTurnover>()}
+    val materialRows=remember(model,mode,applied) {ReportLoad<MaterialPeriod>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
     val profitRows=remember(comparison) {ReportLoad<List<GroupTotal>>()}
-    val taxRows=remember(model,applied) {ReportLoad<List<TaxPosition>>()}
+    val periodTaxRows=remember(model,applied) {ReportLoad<List<TaxPosition>>()}
     val rows=details
-    holder.SaveableStateProvider(when {doc!=null->"entry";rows!=null->"list";else->"report-"+mode}) {
+    holder.SaveableStateProvider(when {
+        creditEntry!=null->"payment"
+        statement!=null->"statement"
+        doc!=null->"entry"
+        rows!=null->"list"
+        else->"report-"+mode
+    }) {
         Sheet {
             TextButton({back()}) {Text("Назад")}
             if(error.isNotBlank()) Text(error)
@@ -114,6 +134,32 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
             if(busy) LinearProgressIndicator()
             if(a==null) {if(!busy) Button({refresh()}) {Text("Повторить")};return@Sheet}
             val s=a.sales
+            val card=statement
+            val purchasePayment=creditEntry
+            if(card==null && purchasePayment!=null) {
+                Text("Платёж от "+dateLabel(purchasePayment.revision.day))
+                Text("Показана вся операция. Доля этой закупки указана в накладной.")
+                CashDocumentDetails(a.book,purchasePayment)
+                return@Sheet
+            }
+            if(card!=null) {
+                val payment=creditEntry
+                Text(card.wallet.name+" · "+dateLabel(card.terms.end),style=MaterialTheme.typography.titleLarge)
+                if(payment==null) {
+                    StatementAmounts(card,parseDate(applied[1]))
+                    Text("Зачисления по "+applied[1]+" включительно, без комиссии")
+                    if(card.payments.isEmpty()) Text("На эту дату зачислений нет.")
+                    else ReportPage(card.payments) {p->
+                        TextButton({creditEntry=p}) {
+                            Text(dateLabel(p.revision.day)+" · +"+display(requireNotNull(p.received))+" "+card.wallet.currency)
+                        }
+                    }
+                } else {
+                    Text("Зачисление от "+dateLabel(payment.revision.day))
+                    CashDocumentDetails(a.book,payment)
+                }
+                return@Sheet
+            }
             if(rows!=null) {
                 val current=doc
                 if(current==null) {
@@ -123,9 +169,11 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     Text(current.title,style=MaterialTheme.typography.titleLarge)
                     Text(dateLabel(current.day)+" · "+if(current.valuation==null) rubles(current.value) else "Изменение · "+rubles(current.value))
                     current.valuation?.let {Text(it.label(applied[2]))}
-                    if(current.settlement.isNotBlank()) LoanDetails(a,current)
+                    if(current.stockMove.isNotEmpty()) StockProofDetails(a,current,applied[2])
+                    else if(current.materialMove.isNotEmpty()) MaterialMovementDetails(a,current,applied[2],parseDate(applied[1]))
+                    else if(current.settlement.isNotBlank()) LoanDetails(a,current)
                     else if(current.lot!=null) LotDetails(a,current,applied[2])
-                    else if(current.purchaseRole.isNotBlank()) PurchaseDetails(a,current)
+                    else if(current.purchaseRole.isNotBlank()) PurchaseDetails(a,current) {creditEntry=it}
                     else when(current.origin) {
                         ReportOrigin.SALE,ReportOrigin.CURRENT_SALE -> SaleDetails(a,current,parseDate(applied[1]),applied[2])
                         ReportOrigin.MONEY -> s.cash[doc]?.let {r->CashDocumentDetails(a.book,r)}
@@ -142,8 +190,8 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
             Field(first,"С") {first=it}
             Field(last,"По") {last=it}
             Choice("Оценка",method,methods,{it}) {method=it}
-            Choice("Клиент для прибыли",client,listOf("")+s.clients.map {it.id},{if(it=="") "Все" else s.trade.name(it)}) {client=it}
-            Button({refresh()},enabled=!busy) {Text("Рассчитать")}
+            Choice(if(mode=="Долги") "Покупатель на дату" else "Клиент для прибыли",client,listOf("")+s.clients.map {it.id},{if(it=="") "Все" else s.trade.name(it)}) {client=it}
+            Button({focus.clearFocus();refresh()},enabled=!busy) {Text("Рассчитать")}
             val compare=comparison ?: return@Sheet
             val r=compare.chosen
             if(applied!=listOf(first,last,method,client)) {Text("Примените новые параметры");return@Sheet}
@@ -201,16 +249,16 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                             Text("Чистая прибыль · "+rubles(r.net),style=MaterialTheme.typography.titleLarge)
                         }
                         val time=remember(a,r,range) {a.periodWork(range.start,range.endInclusive,r)}
-                        var showWork by rememberSaveable {mutableStateOf(false)}
+                        var showWork by rememberSaveable(range.start,range.endInclusive) {mutableStateOf(false)}
                         TextButton({showWork=!showWork}) {Text("Время по датам работ · "+time.duration)}
                         if(showWork) {
-                            val logs=remember(s,range) {s.shop.times.filter {it.day in range}}
-                            if(logs.isEmpty()) Text("Записей за период нет") else WorkChart(logs)
+                            if(time.entries.isEmpty()) Text("Записей за период нет") else WorkChart(time.entries)
                         }
                         if(time.untimed>0) Text("Без длительности · "+time.untimed+". Ставка учитывает только записанные минуты.")
                         if(time.minutes>0) {
-                            Text("До налогов за час · "+rubles(time.before))
-                            Text("После налогов за час · "+rubles(time.net))
+                            TextButton({details=r.breakdown(false)}) {Text("До налогов за час · "+rubles(time.before))}
+                            TextButton({details=r.breakdown(true)}) {Text("После налогов за час · "+rubles(time.net))}
+                            Text("Нажмите ставку, чтобы проверить состав прибыли. Откройте время по датам работ, чтобы сверить "+time.minutes+" мин.")
                             if(time.goal!=null) {
                                 Text("Цель за час · "+rubles(time.goal))
                                 Text("После налогов относительно цели · "+rubles(time.difference))
@@ -239,18 +287,45 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     if(data==null) LinearProgressIndicator() else Bars(data,metric,::selectRows)
                 }
                 "Деньги"-> {
-                    Text("Остатки на "+last,style=MaterialTheme.typography.titleMedium)
-                    Text("Суммы в валюте счёта и их учётная стоимость. Остатки включают начальные суммы и долги по картам.")
-                    Text("Нажмите на итог в валюте или конечный остаток. В расшифровке суммы показаны в рублях с учётом начального остатка. Движения показаны отдельно.")
-                    if(client.isNotBlank()) Text("Здесь показаны все кошельки. Выбор клиента действует на сделки и доходность.")
                     val periods by accountRows.read(range) {
                         withContext(Dispatchers.Default) {a.book.walletPeriods(range)}
                     }
                     val accounts=periods
                     if(accounts==null) {LinearProgressIndicator();return@Sheet}
                     val wallets=remember(accounts) {accounts.moneyAccounts()}
+                    Choice("Группировка",group,listOf("Категория","Кошелёк","Месяц","День","Метка"),{it}) {group=it}
+                    val order=chartOrder()
+                    val filter=cashFilter
+                    val grouping=group
+                    val current by key(range,grouping,filter) {
+                        cashRows.read(range,grouping) {
+                            withContext(Dispatchers.Default) {filter.applyTo(accounts,grouping)}
+                        }
+                    }
+                    val view=current
+                    if(view==null) {LinearProgressIndicator();return@Sheet}
+                    val names=remember(wallets) {wallets.associate {it.wallet.id to it.name}}
+                    Choice("Счёт отчёта",filter.account,listOf("")+names.keys,
+                        {if(it.isEmpty()) "Все счета" else names[it] ?: "Нет в периоде"}) {
+                        cashFilter=filter.copy(account=it)
+                    }
+                    Choice("Назначение",filter.purpose,CashPurpose.values().toList(),{it.label}) {
+                        cashFilter=filter.copy(purpose=it)
+                    }
+                    Choice("Метка операции",filter.tag,listOf(MovementTag(),MovementTag(""))+view.tags,{it.label}) {
+                        cashFilter=filter.copy(tag=it)
+                    }
+                    if(filter!=CashSelection()) TextButton({cashFilter=CashSelection()}) {Text("Сбросить отбор денег")}
+                    if(client.isNotBlank()) Text("Выбор клиента действует на сделки и доходность. В этом разделе действуют только фильтры денег и период.")
                     if(accounts.size!=wallets.size) Text("Займы из FinancePM вынесены в раздел «Долги». В переводах учтена только сторона денежного счёта.")
-                    for((unit,bucket) in wallets.groupBy {it.wallet.currency}) {
+                    if(view.balances.isEmpty()) {
+                        Text("Нет доступных денежных счетов на эту дату.")
+                        return@Sheet
+                    }
+                    Text("Остатки на "+last,style=MaterialTheme.typography.titleMedium)
+                    Text("Остатки включают начальные суммы и долги по картам. Нажмите на итог в валюте или конечный остаток для полной расшифровки в рублях.")
+                    if(filter.limited) Text("Назначение и метка отбирают движения и графики. Остатки показаны по всем операциям выбранных счетов.")
+                    for((unit,bucket) in view.balances.groupBy {it.wallet.currency}) {
                         val sum=bucket.fold(java.math.BigDecimal.ZERO) {v,x->v+java.math.BigDecimal.valueOf(x.end.quantity,2)}
                         TextButton({details=bucket.flatMap {it.explain(range.start)}}) {
                             Text("Всего "+sum.toPlainString().replace('.',',')+" "+unit,style=MaterialTheme.typography.titleMedium)
@@ -262,30 +337,39 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                                 Text("На конец · "+display(x.end.quantity)+" "+unit+
                                     if(unit=="RUB") "" else " · "+rubles(x.end.rub))
                             }
-                            if(x.entries.isNotEmpty()) metric("Движения · "+x.wallet.name,x.changes())
+                            val entries=view.movements.getValue(x.wallet.id)
+                            if(entries.isNotEmpty()) {
+                                val title=if(filter.limited) "Движения по отбору" else "Движения"
+                                metric(title+" · "+x.wallet.name,entries.map {it.signed()})
+                            }
                         }
                     }
                     HorizontalDivider()
-                    Choice("Группировка",group,listOf("Категория","Кошелёк","Месяц","День","Метка"),{it}) {group=it}
-                    val order=chartOrder()
                     if(group=="Метка") Text("Одна операция может входить в несколько меток. Общий итог учитывает её один раз.")
-                    key(range,group) {
-                        val grouped by cashRows.read(range,group) {
-                            withContext(Dispatchers.Default) {groupCash(wallets,group)}
-                        }
+                    if(view.sections.isEmpty()) Text("По этому отбору движений нет.")
+                    else key(range,group,filter) {
                         val sections=listOf("Расходы","Поступления","Свои переводы · отправлено","Свои переводы · получено")
-                        val result=grouped
-                        if(result==null) LinearProgressIndicator()
-                        else for((kind,section) in sections.withIndex()) key(kind) {
+                        for((kind,section) in sections.withIndex()) key(kind) {
                             Text(section,style=MaterialTheme.typography.titleMedium)
-                            val sectionRows=remember(wallets,kind) {wallets.flatMap {w->w.entries.filter {it.kind==kind}.map {it.figure}}}
+                            val sectionRows=view.sections[kind].orEmpty()
                             if(sectionRows.isNotEmpty()) metric("Всего · "+section,sectionRows)
-                            GroupChart(section,result[kind].orEmpty(),order,::selectRows)
+                            GroupChart(section,view.groups[kind].orEmpty(),order,::selectRows)
                         }
                     }
                 }
                 "Склад"-> {
                     metric("Стоимость на "+last,r.inventory)
+                    val movement by stockRows.read(range,method) {
+                        withContext(Dispatchers.Default) {a.stockTurnover(range.start,range.endInclusive,method)}
+                    }
+                    movement?.let {flow->
+                        if(flow.incoming.isNotEmpty() || flow.outgoing.isNotEmpty()) {
+                            Text("Движения за период",style=MaterialTheme.typography.titleMedium)
+                            Text("Поступления включают введённые начальные остатки. Выбытия уменьшают запас.")
+                            if(flow.incoming.isNotEmpty()) metric("Поступления",flow.incoming)
+                            if(flow.outgoing.isNotEmpty()) metric("Выбытия",flow.outgoing)
+                        }
+                    }
                     Text("Откройте позицию для просмотра партий и движений на конец периода.")
                     val order=chartOrder()
                     val stocks=remember(r) {r.inventory.map {it.title to listOf(it)}}
@@ -297,6 +381,19 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     val missing=times.count {it.minutes==null}
                     if(missing>0) Text("Итог неполный. Без длительности · "+missing)
                     WorkChart(times)
+                    val materials by materialRows.read(range,method) {
+                        withContext(Dispatchers.Default) {a.materialPeriod(range.start,range.endInclusive,method)}
+                    }
+                    materials?.takeIf {it.visible}?.let {period->
+                        Text("Сверка сырья без выпуска",style=MaterialTheme.typography.titleMedium)
+                        Text("По всем партиям без выпуска. К начальному остатку прибавьте списания и вычтите закрытое сырьё. Прямые затраты в остаток не входят.")
+                        for((title,lines) in period.sections()) {
+                            if(lines.isEmpty()) Text(title+" · "+rubles(0L))
+                            else metric(title,lines)
+                        }
+                        if(period.impact.isNotEmpty())
+                            Text("Потери уже учтены в общих расходах в день подтверждения. Повторно вычитать их не нужно.")
+                    }
                     var expanded by rememberSaveable(applied) {mutableStateOf("")}
                     val targets=remember(s) {s.shop.plans.groupBy {it.batch to it.stage}}
                     val outputs=remember(s) {s.shop.outputs.groupBy {it.action}}
@@ -320,6 +417,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                 "Клиенты"-> {
                     Choice("Сгруппировать по",clientsBy,listOf("Клиент","Город","Канал"),{it}) {clientsBy=it}
                     Text("Отгрузки и услуги учитываются на дату исполнения без возмещения доставки. Оплаты включают авансы.")
+                    Text("Долги и авансы на "+last+" включают остатки до начала периода. Они не вычитаются друг из друга.")
                     val groups by clientRows.read(range,client,clientsBy) {
                         withContext(Dispatchers.Default) {a.clientsFor(range,client,clientsBy,r.revenue)}
                     }
@@ -341,8 +439,9 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         for((unit,q) in g.quantities) Text(q.label()+" "+unit)
                         metric("Передано за период",g.delivered)
                         metric("Признанная выручка",g.recognized)
-                        metric("Поступило",g.received)
-                        metric("Осталось оплатить сейчас",g.open)
+                        metric("Поступило с авансами",g.received)
+                        metric("Осталось по сделкам на дату",g.open)
+                        metric("Свободные авансы на дату",g.advances)
                     }
                 }
                 "Доходность"-> {
@@ -364,7 +463,7 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                         metric("Результат всех сделок",g.earned)
                         metric("Результат сделок с временем",g.timed)
                         Text("Часов "+g.hours.setScale(2,java.math.RoundingMode.HALF_UP).label()+" · без времени "+g.noTime)
-                        Text("За час · "+rubles(g.hourly))
+                        TextButton({details=g.timed},enabled=g.timed.isNotEmpty()) {Text("За час · "+rubles(g.hourly))}
                         val goal=s.shop.goal
                         if(goal!=null && g.hourly!=null) Text("Отклонение от цели · "+rubles(g.hourly-goal))
                         Bars(remember(g.earned) {g.earned.monthlyTotals()},ProfitMetric.DEALS,::selectRows)
@@ -388,29 +487,63 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                     }
                 }
                 "Долги"-> {
-                    val positions by taxRows.read(range) {
-                        withContext(Dispatchers.Default) {a.tax.positions(range.start,range.endInclusive)}
-                    }
-                    val taxes=positions
-                    if(taxes==null) LinearProgressIndicator()
-                    else if(taxes.isNotEmpty()) {
-                        Text("Налоги ИП на "+last,style=MaterialTheme.typography.titleMedium)
-                        Text("По последней версии начислений. Авансы и переплаты не уменьшают долг по другим обязательствам.")
-                        @Composable fun balance(label:String,match:(TaxPosition)->Boolean) {
-                            val lines=taxes.filter(match).map {it.figure()}
-                            if(lines.isNotEmpty()) metric(label,lines,runCatching {lines.sumKnown()}.getOrNull())
+                    if(client.isBlank() && a.tax.latest.isNotEmpty()) {
+                        val cutoff=range.endInclusive
+                        val balances by taxRows.read(cutoff) {
+                            withContext(Dispatchers.Default) {a.tax.closingTaxes(cutoff)}
                         }
-                        balance("К оплате") {it.closing>0}
-                        balance("Из них просрочено") {it.overdue}
-                        balance("Переплата") {!it.advance && it.closing<0}
-                        balance("Авансы по налогам") {it.advance && it.closing<0}
-                        balance("Закрыто за период") {it.closing==0L}
-                        HorizontalDivider()
+                        val groups=balances
+                        if(groups==null) LinearProgressIndicator()
+                        else if(groups.isNotEmpty()) {
+                            Text("Налоги и взносы на "+last,style=MaterialTheme.typography.titleMedium)
+                            Text("Суммы по последним версиям с учётом оплат по этот день. Долг показан с конца периода или срока, что наступит раньше. Ранние платежи и переплаты показаны отдельно.")
+                            for(group in groups) {
+                                for((name,lines) in group.sections()) {
+                                    if(lines.isNotEmpty()) metric(group.profile+" · "+name,lines,lines.taxTotal())
+                                    else if(lines===group.unpaid) Text(group.profile+" · К оплате · "+rubles(0L))
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                    if(client.isBlank() && a.tax.latest.isNotEmpty()) {
+                        val positions by periodTaxRows.read(range) {
+                            withContext(Dispatchers.Default) {a.tax.positions(range.start,range.endInclusive)}
+                        }
+                        val closed=positions.orEmpty().filter {it.closing==0L}.map {it.figure()}
+                        if(closed.isNotEmpty()) metric("ИП · Закрыто за период",closed)
+                    }
+                    if(client.isBlank() && a.book.contracts.any {it.type==CREDIT}) {
+                        val cutoff=range.endInclusive
+                        val statements by cardRows.read(cutoff) {
+                            withContext(Dispatchers.Default) {a.book.cardCalendar(cutoff)}
+                        }
+                        val periods=statements
+                        if(periods==null) LinearProgressIndicator()
+                        else if(periods.isNotEmpty()) {
+                            Text("Кредитные карты на "+last,style=MaterialTheme.typography.titleMedium)
+                            Text("Выписки с начала каждого периода по выбранный день. Остатки обязательного платежа и суммы для льготы не складываются.")
+                            key(cutoff) {
+                                ReportPage(periods) {row->
+                                    TextButton({statement=row}) {
+                                        Text(row.wallet.name+" · выписка "+dateLabel(row.terms.end))
+                                    }
+                                    val currency=row.wallet.currency
+                                    fun remainder(target:StatementTarget)=target.remaining?.let {display(it)+" "+currency} ?: "нет данных"
+                                    Text("Остаток обязательного платежа · "+remainder(row.mandatory))
+                                    Text("До суммы для льготы · "+remainder(row.grace))
+                                }
+                            }
+                            HorizontalDivider()
+                        }
                     }
                     if(a.book.wallets.any {it.isLoanSettlement}) {
                         Text("Займы из FinancePM на "+last,style=MaterialTheme.typography.titleMedium)
-                        val loans by accountRows.read(last) {
-                            withContext(Dispatchers.Default) {a.book.walletPeriods(last..last).loanAccounts()}
+                        // The visible field is DD.MM.YYYY. Ledger boundaries and source
+                        // drill-downs must use the parsed date, just like the workbook.
+                        val cutoff=range.endInclusive
+                        val loans by accountRows.read(cutoff) {
+                            withContext(Dispatchers.Default) {a.book.walletPeriods(cutoff..cutoff).loanAccounts()}
                         }
                         val cut=loans
                         if(cut==null) LinearProgressIndicator()
@@ -419,6 +552,54 @@ fun ReportScreen(db:PilotDb,close:()->Unit) {
                             metric("Я должен",cut.loanDues(false))
                             Text("Закрыто или без остатка · "+cut.count {it.end.quantity==0L})
                         }
+                        HorizontalDivider()
+                    }
+                    Text("Покупатели на "+last,style=MaterialTheme.typography.titleMedium)
+                    val closing by customerRows.read(range.endInclusive,client) {
+                        withContext(Dispatchers.Default) {a.customerClosing(range.endInclusive,client)}
+                    }
+                    val snapshot=closing
+                    if(snapshot==null) LinearProgressIndicator()
+                    else {
+                        metric("Осталось по сделкам на дату",snapshot.due)
+                        metric("Свободные авансы на дату",snapshot.advances)
+                    }
+                    Text("Включены сделки с даты оформления, даже до отгрузки. Зачёт учитывает даты сделки и поступления по действующим связям. Авансы показаны отдельно.")
+                    HorizontalDivider()
+                    if(client.isBlank()) {
+                        val suppliers by supplierRows.read(range.endInclusive) {
+                            withContext(Dispatchers.Default) {a.supplierClosing(range.endInclusive)}
+                        }
+                        val invoices=suppliers
+                        if(invoices==null) LinearProgressIndicator()
+                        else if(invoices.hasSources) {
+                            Text("Закупки на "+last,style=MaterialTheme.typography.titleMedium)
+                            metric("Долг по закупкам на дату",invoices.due)
+                            metric("Предоплаты по закупкам на дату",invoices.advances)
+                            Text("Товар и доставка до склада показаны отдельно. Оплата будущих поставок входит в предоплаты. Суммы рассчитаны по действующим накладным.")
+                            val inbound=invoices.inbound
+                            if(inbound.charges.isNotEmpty()) {
+                                Text("Доставка до склада на "+last,style=MaterialTheme.typography.titleMedium)
+                                metric("По принятым накладным",inbound.charges)
+                                metric("Зачтено за доставку до склада",inbound.applied)
+                                metric("К оплате за доставку до склада",inbound.due)
+                                if(inbound.pendingWeight.isNotEmpty())
+                                    metric("В начислениях без распределения по массе",inbound.pendingWeight)
+                                Text("Эти суммы уже входят в закупки. Нажмите на начисления для проверки массы и стоимости. Для общего аванса показана только доля доставки.")
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                    val freight by carrierRows.read(range.endInclusive,client) {
+                        withContext(Dispatchers.Default) {a.carrierClosing(range.endInclusive,client)}
+                    }
+                    val outgoing=freight
+                    if(outgoing==null) LinearProgressIndicator()
+                    else if(outgoing.hasSources) {
+                        Text("Отправки клиентам на "+last,style=MaterialTheme.typography.titleMedium)
+                        for((title,entries) in outgoing.totals()) metric(title,entries)
+                        metric("Затраты ИП после согласованного возмещения",outgoing.ownCharges())
+                        Text("Отправка учитывается с даты сделки. Возмещение входит в цену для покупателя и не погашает долг перевозчику. Прямая оплата покупателем исключена.")
                         HorizontalDivider()
                     }
                     Text("Текущие долги вне фильтра дат")

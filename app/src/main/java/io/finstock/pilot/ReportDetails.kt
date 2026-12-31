@@ -49,6 +49,11 @@ fun LotDetails(a:Analytics,row:Figure,method:String) {
         withContext(Dispatchers.Default) {a.lotRows(row)}
     }
     Text("Выбранная оценка группы · "+method)
+    if(method=="FIFO") {
+        var expanded by remember(a,row) {mutableStateOf(false)}
+        TextButton({expanded=!expanded}) {Text(if(expanded) "Скрыть расчёт FIFO" else "Как получилась стоимость FIFO")}
+        if(expanded) StockProofDetails(a,row,method)
+    }
     Text("Ниже приведены физические остатки и их собственная себестоимость.")
     val list=items
     if(list==null) LinearProgressIndicator() else {
@@ -65,46 +70,75 @@ fun LotDetails(a:Analytics,row:Figure,method:String) {
             var open by remember(x.item.id) {mutableStateOf(false)}
             TextButton({open=!open}) {Text(if(open) "Свернуть" else "Движения · "+x.events.size)}
             if(open) ReportPage(x.events) {m->
-                Text(dateLabel(m.day)+" · "+m.reason+" · "+m.before+" → "+m.after+" "+unit+" · "+rubles(m.amount)+" · "+m.action.take(8))
+                Text(dateLabel(m.day)+" · "+m.reasonLabel+" · "+m.before+" → "+m.after+" "+unit+" · "+rubles(m.amount)+" · "+m.action.take(8))
             }
         }
     }
 }
 
 @Composable
-fun PurchaseDetails(a:Analytics,row:Figure) {
+fun PurchaseDetails(a:Analytics,row:Figure,openPayment:((Posted)->Unit)?=null) {
     val t=a.sales.trade
     val bill=t.data.latest.first {it.id==row.document}
     val invoice=t.data.invoice(bill)
     Text("Закупка "+bill.id.take(8)+" · версия "+bill.version)
     Text("Начислено · "+rubles(invoice.amount(row.purchaseRole)))
     if(bill.note.isNotBlank()) Text(bill.note)
-    for(line in invoice.lines) Text(t.item(line.variant).name+" · "+rubles(line.total)+" · доставка "+rubles(line.shipping))
-    Text("Оплаты по статье «"+row.purchaseRole+"»")
-    val payments=t.data.links.filter {it.bill==bill.id && it.role==row.purchaseRole}.mapNotNull {a.sales.cash[it.document]}
-    for(part in t.data.shares.filter {it.bill==bill.id && it.role==row.purchaseRole}) {
-        val p=a.sales.cash.getValue(part.document)
-        Text(dateLabel(p.revision.day)+" · зачтено из аванса "+part.document.take(8)+" · "+rubles(part.amount))
+    if(bill.freight>0) {
+        Text(invoice.freightBasis())
+        if(invoice.lines.all {it.shipping!=null && it.kg.isNotBlank()})
+            Text("Округлённая цена за кг приведена для справки. В стоимость включены суммы по строкам.")
     }
-    ReportPage(payments) {p->Text(dateLabel(p.revision.day)+" · "+t.data.links.single {it.document==p.revision.document}.describePayment(p,t.book))}
+    for(line in invoice.lines) {
+        Text(t.item(line.variant).name+" · "+rubles(line.total)+" · доставка "+rubles(line.shipping))
+        if(bill.freight>0) {
+            val weight=if(line.kg.isBlank()) "Масса не указана" else number(line.kg).label()+" кг"
+            Text(weight+" · с доставкой "+rubles(line.shipping?.let {Math.addExact(line.total,it)}))
+            line.landedRate()?.let {Text("Себестоимость по строке · "+it)}
+        }
+    }
+    Text("Оплаты по статье «"+row.purchaseRole+"»")
+    val payments=remember(a,row) {a.invoiceCredits(bill.id,row.purchaseRole,row.purchaseThrough)}
+    val paid=payments.fold(0L) {sum,item->Math.addExact(sum,item.amount)}
+    if(row.purchaseThrough.isNotEmpty()) {
+        val balance=Math.subtractExact(invoice.amount(row.purchaseRole),paid)
+        Text("На "+dateLabel(row.purchaseThrough)+" · остаток "+rubles(balance))
+        Text("Зачтено · "+rubles(paid))
+    }
+    ReportPage(payments) {entry->
+        val p=entry.row
+        val description=if(entry.shared) "зачтено из аванса "+p.revision.document.take(8)+" · "+rubles(entry.amount)
+            else entry.link.describePayment(p,t.book)
+        Text(dateLabel(p.revision.day)+" · "+description)
+        if(openPayment!=null) TextButton({openPayment(p)}) {Text("Открыть платёж · "+p.revision.label+" · "+rubles(entry.amount))}
+    }
 }
 
 @Composable
 fun WorkChart(times:List<WorkLog>) {
     var byDay by rememberSaveable {mutableStateOf(false)}
     ToggleLabel("По дням работы",byDay) {byDay=it}
-    val groups=remember(times,byDay) {times.groupBy {if(byDay) it.day else it.activity}.toSortedMap().toList()}
+    var missingOnly by rememberSaveable {mutableStateOf(false)}
+    val missingCount=remember(times) {times.count {it.minutes==null}}
+    if(missingCount>0) ToggleLabel("Только без длительности · "+missingCount,missingOnly) {missingOnly=it}
+    val groups=remember(times,byDay,missingOnly) {
+        times.asSequence().filter {!missingOnly || missingCount==0 || it.minutes==null}
+            .groupBy {if(byDay) it.day else it.activity}.toSortedMap().toList()
+    }
     val max=groups.maxOfOrNull {(_,rows)->rows.sumOf {it.minutes?.toLong() ?: 0L}}?.coerceAtLeast(1L) ?: 1L
-    key(byDay) {
+    key(byDay,missingOnly) {
         ReportPage(groups) { (title,list)->
             var open by rememberSaveable(title) {mutableStateOf(false)}
             val total=list.sumOf {it.minutes?.toLong() ?: 0L}
             val missing=list.count {it.minutes==null}
-            TextButton({open=!open}) {Text((if(byDay) dateLabel(title) else title)+" · "+total+" мин"+
-                if(missing>0) " · нет времени у "+missing else "")}
-            LinearProgressIndicator(progress={total.toFloat()/max},modifier=Modifier.fillMaxWidth())
+            val duration=if(missing==list.size) "без длительности · "+missing
+                else total.toString()+" мин"+if(missing>0) " · нет времени у "+missing else ""
+            TextButton({open=!open}) {Text((if(byDay) dateLabel(title) else title)+" · "+duration)}
+            if(total>0) LinearProgressIndicator(progress={total.toFloat()/max},modifier=Modifier.fillMaxWidth())
             if(open) ReportPage(list) {r->
-                Text(dateLabel(r.day)+" · "+r.activity+" · "+(r.minutes?.let {"$it мин"} ?: "Время неизвестно")+" · "+r.note)
+                Text(listOf(dateLabel(r.day),r.activity,r.minutes?.let {"$it мин"} ?: "Время неизвестно",r.note)
+                    .filter {it.isNotBlank()}.joinToString(" · "))
+                Text("Основание · "+r.reference,style=MaterialTheme.typography.bodySmall)
             }
         }
     }

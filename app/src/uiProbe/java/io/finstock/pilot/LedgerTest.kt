@@ -507,6 +507,35 @@ class LedgerTest {
         }
     }
 
+    @Test fun externalInterestMustArriveByClosingDayAndQuoteCannotDrift()=runBlocking {
+        open("close-date").use {db->
+            val dao=db.journal()
+            val c=Contract("s",1,DEPOSIT,"card","2026-01-30","2026-01-31","30.01.2026 31.01.2026 10",calendar=365)
+            dao.setup(Profile(),legacyWallets[0],Wallet("s","Вклад","RUB",3650000,c.start))
+            dao.saveContract(c)
+            val initial=c.closure(dao.ledger(),c.end)
+            check(!initial.ready && initial.unsettled.single().expected==2000L)
+            val later="2026-02-01"
+            dao.settle("s",1,c.end,later,2000,0,"")
+            val pending=dao.ledger()
+            check(pending.live.single().wallet=="card")
+            val early=c.closure(pending,c.end)
+            check(!early.ready && early.later==later && early.amount==3650000L)
+            check(runCatching {dao.closeDeposit("s",1,c.end)}.isFailure && dao.ledger()==pending)
+            val quote=c.closure(pending,later)
+            check(quote.ready && quote.later==null)
+            check(dao.commit(Draft(kind=2,wallet="card",target="s",day=later,amount="1")))
+            val changed=dao.ledger()
+            check(runCatching {dao.closeDeposit("s",1,later,quote)}.isFailure && dao.ledger()==changed)
+            val refreshed=c.closure(changed,later)
+            check(refreshed.ready && refreshed.amount==3650100L)
+            dao.closeDeposit("s",1,later,refreshed)
+            val ledger=dao.ledger()
+            check(ledger.payment("s","CLOSE")!!.received==3650100L)
+            check(ledger.balances["s"]==0L && ledger.balances["card"]==4652000L)
+        }
+    }
+
     @Test fun closeReturnsPrincipalOnceAndRestoresOnReversal() = runBlocking {
         open("close").use { db ->
             val dao=db.journal()
@@ -619,6 +648,93 @@ class LedgerTest {
             check(trace.source.after==CurrencyState(8900,738700))
             check(trace.target?.after==CurrencyState(255000,255000))
             check("Наличные · 89,00 → 100,00 USD" in ledger.transferReversal(line))
+        }
+    }
+
+    @Test fun cardCalendarSeparatesLateMoneyAndUnknownTermsAcrossWallets()=runBlocking {
+        val jan=Contract("a",1,CREDIT,"bank","2024-01-01","2024-01-31",
+            minimumDue=30000,due="2024-02-04",graceAmount=70000,graceDate="2024-02-12")
+        val b=jan.copy(wallet="b",due="",minimumDue=50000,graceAmount=null,graceDate="")
+        val next=jan.copy(version=2,start="2024-03-01",end="2024-03-31",
+            due="2024-04-05",graceDate="2024-04-15")
+        open("card-cutoff").use {db->
+            val dao=db.journal()
+            dao.setup(Profile(),Wallet("a","Первая","RUB",-100000,jan.start,type=CREDIT),
+                Wallet("bank","Счёт","RUB",500000,jan.start))
+            dao.addWallet(Wallet("b","Вторая","RUB",-100000,jan.start,type=CREDIT))
+            dao.saveContract(jan)
+            dao.saveContract(b)
+            dao.settle("a",1,jan.end,jan.due,10000,250,"Часть")
+            dao.settle("b",1,b.end,jan.due,50000,0,"")
+            dao.saveContract(next)
+            val revised=jan.copy(version=3,minimumDue=40000)
+            dao.saveContract(revised)
+            dao.settle("a",3,jan.end+"/2","2024-02-06",30000,350,"")
+            dao.settle("a",3,jan.end+"/3",jan.graceDate,35000,0,"С запасом")
+            check(dao.commit(Draft(kind=2,wallet="bank",target="a",amount="1",day=jan.due)))
+            val book=dao.ledger()
+            check(book.cardCalendar("2023-12-31").isEmpty())
+            val before=book.cardCalendar("2024-02-03").first()
+            check(before.terms==revised && before.credited==0L && before.mandatory.gap==null)
+            val rows=book.cardCalendar(jan.due)
+            check(rows.size==2 && rows.first().mandatory==StatementTarget(40000,jan.due,30000,30000))
+            val other=rows.last()
+            check(other.terms==b && other.credited==50000L && other.needsReview)
+            check(other.mandatory.remaining==0L && other.mandatory.gap==null)
+            check(other.grace.remaining==null && other.grace.gap==null)
+            val late=book.cardCalendar("2024-02-06").first()
+            check(late.credited==40000L && late.firstOpenDate==jan.graceDate)
+            check(late.mandatory.remaining==0L && late.mandatory.gap==30000L)
+            check(late.grace.remaining==30000L && late.grace.gap==null)
+            val paid=book.cardCalendar(jan.graceDate).last()
+            check(!paid.needsReview && paid.credited==75000L && paid.grace.gap==0L)
+            check(book.cardCalendar(next.start).size==3 && book==dao.ledger())
+            dao.commit(requireNotNull(book.payment("a",jan.end+"/3")).edit(),true)
+            val after=dao.ledger().cardCalendar(jan.graceDate).first()
+            check(after.grace.gap==30000L && after.credited==40000L)
+        }
+    }
+
+    @Test fun lateCardPaymentsUseTheSelectedStatementAndItsLatestRevision()=runBlocking {
+        val name="statement-history"
+        val since="2024-01-01"
+        val jan=Contract("credit",1,CREDIT,"bank",since,"2024-01-31",minimumDue=50000,
+            due="2024-02-05",graceAmount=80000,graceDate="2024-02-15")
+        val feb=jan.copy(version=2,other="cash",start="2024-02-01",end="2024-02-29",
+            due="2024-03-05",graceDate="2024-03-15")
+        val revised=jan.copy(version=3,minimumDue=60000)
+        open(name).use {db->
+            val dao=db.journal()
+            dao.setup(Profile(),Wallet("credit","Кредитная","RUB",-120000,since,type=CREDIT),
+                Wallet("bank","Счёт","RUB",100000,since))
+            dao.addWallet(Wallet("cash","Наличные","RUB",90000,since))
+            dao.saveContract(jan)
+            dao.settle(jan.wallet,1,jan.end,jan.due,20000,0,"Часть")
+            dao.saveContract(feb)
+            val next=jan.cardProgress(dao.ledger()).next
+            dao.saveContract(revised)
+            val before=dao.ledger()
+            check(before.cardStatements(jan.wallet)==listOf(feb,revised))
+            check(runCatching {dao.settle(jan.wallet,1,next,jan.graceDate,40000,0,"Старая версия")}.isFailure)
+            check(runCatching {dao.settle(jan.wallet,2,next,jan.graceDate,40000,0,"Другой месяц")}.isFailure)
+            check(dao.ledger()==before)
+            dao.settle(jan.wallet,3,next,jan.graceDate,40000,150,"")
+            check(runCatching {dao.settle(jan.wallet,3,next,jan.graceDate,40000,150,"Повтор")}.isFailure)
+            dao.settle(feb.wallet,2,feb.end,feb.due,50000,0,"")
+        }
+        open(name).use {db->
+            val dao=db.journal()
+            val restored=dao.ledger()
+            val first=revised.cardProgress(restored)
+            check(first.paid()==60000L && first.left(revised.minimumDue,revised.due)==40000L)
+            check(first.left(revised.graceAmount,revised.graceDate)==20000L)
+            check(feb.cardProgress(restored).paid()==50000L)
+            check(restored.balances==mapOf("credit" to -10000L,"bank" to 39850L,"cash" to 40000L))
+            check(restored.settlements.single {it.period==jan.end+"/2"}.version==3)
+            dao.commit(requireNotNull(restored.payment(jan.wallet,jan.end+"/2")).edit(),true)
+            val undone=dao.ledger()
+            check(revised.cardProgress(undone).paid()==20000L && revised.cardProgress(undone).next==jan.end+"/3")
+            check(feb.cardProgress(undone).paid()==50000L && undone.balances["bank"]==80000L)
         }
     }
 }

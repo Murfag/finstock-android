@@ -32,7 +32,7 @@ def pick_example(name):
     for _ in range(12):
         time.sleep(1)
         nodes = document_nodes()
-        match = next((n for n in nodes if n.get("text") in (name, name[:-5])), None)
+        match = next((n for n in nodes if n.get("text") in (name, Path(name).stem)), None)
         if match:
             ui.tap(match)
             return
@@ -127,6 +127,26 @@ def notice_test():
     print("PASS API 36: scheduled private notification, PIN and destination deal")
 
 
+def verify_denied(stage, stable_seconds, *, clock=time.monotonic, pause=time.sleep, shell=adb):
+    """Observe a continuous interval, never change permission in this check."""
+    marker = "android.permission.POST_NOTIFICATIONS: granted=false"
+    start = clock()
+    since = None
+    while clock() - start < stable_seconds + 15:
+        state = shell("shell", "dumpsys", "package", package)
+        now = clock()
+        if marker in state:
+            if since is None:
+                since = now
+            elif now - since >= stable_seconds:
+                print(f"PASS API 36: notification permission denied {stage} for {stable_seconds}s")
+                return
+        elif since is not None:
+            raise RuntimeError(f"Notification permission denial not stable {stage}")
+        pause(1)
+    raise RuntimeError(f"Notification permission denial not confirmed {stage}")
+
+
 def reboot_test():
     # Run only on the already validated, ephemeral, offline API 36 runner.
     if (os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("GITHUB_ACTIONS") != "true"
@@ -137,14 +157,9 @@ def reboot_test():
     if action not in adb("shell", "dumpsys", "alarm"):
         raise RuntimeError("Future reminder not registered before reboot")
     adb("shell", "pm", "revoke", package, "android.permission.POST_NOTIFICATIONS")
-    # Do not race asynchronous permission persistence with shutdown.
-    permission = "android.permission.POST_NOTIFICATIONS: granted=false"
-    for _ in range(12):
-        if permission in adb("shell", "dumpsys", "package", package):
-            break
-        time.sleep(0.5)
-    else:
-        raise RuntimeError("Notification permission did not change before reboot")
+    # The first in-memory observation alone did not survive every reboot.
+    # Allow time for persistence, then independently verify the new boot.
+    verify_denied("before reboot", 10)
     adb("shell", "sync")
     boot_id = adb("shell", "cat", "/proc/sys/kernel/random/boot_id")
     adb("reboot")
@@ -165,12 +180,13 @@ def reboot_test():
         raise RuntimeError("Reminder was not registered after a new boot")
     if adb("shell", "settings", "get", "global", "airplane_mode_on") != "1":
         raise RuntimeError("Offline state changed on reboot")
+    verify_denied("after reboot", 3)
     runner = package + ".test/" + package + ".TransferInstrumentation"
     result = adb("shell", "am", "instrument", "-w", "-e", "mode", "denied", runner, timeout=70)
     if "result=PASS-TRANSFER" not in result:
         phases = ("journal", "permission", "future", "past", "tray", "deals")
         phase = next((name for name in phases if "phase=" + name in result), "instrumentation")
-        denied = permission in adb("shell", "dumpsys", "package", package)
+        denied = "android.permission.POST_NOTIFICATIONS: granted=false" in adb("shell", "dumpsys", "package", package)
         raise RuntimeError(f"Post-boot check failed at {phase}, notification permission denied={denied}")
     print("PASS API 36: new boot, rescheduled alarm and in-app reminders with notifications disabled")
 
@@ -238,6 +254,70 @@ def order_path():
     adb("shell", "am", "force-stop", package)
     run("verifyWorkshop")
     print("PASS API 34: workshop input, loss toggle, back, preview twice, restart, one output worth 17.50")
+    if "inventory=beforeNotebook" not in run("beforeNotebook"):
+        raise RuntimeError("Missing pre-import snapshot")
+    notebook_path()
+    if "inventory=afterNotebook" not in run("afterNotebook"):
+        raise RuntimeError("Missing post-cancellation snapshot")
+    print("PASS API 34: TXT via DocumentsUI, PIN, stock mismatch and match, resume, cancel, all sheets unchanged on reopen")
+
+
+def notebook_path():
+    if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
+            or adb("shell", "getprop", "ro.kernel.qemu") != "1"
+            or adb("shell", "getprop", "ro.build.version.sdk") != "34"):
+        raise RuntimeError("Only disposable hosted API 34")
+    source = Path(__file__).resolve().parents[1] / "docs/M14/fixtures/notebook.txt"
+    name = "qa" + uuid.uuid4().hex[:8] + ".txt"
+    path = "/sdcard/Download/" + name
+    adb("push", str(source), path)
+    try:
+        adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+            "-d", "file://" + path)
+        adb("shell", "am", "force-stop", package)
+        ui.start()
+        ui.credentials(False)
+        ui.tap(ui.text("Настройки"))
+        ui.text("Склад")
+        ui.tap(ui.reveal("Excel, PDF и полная копия")[0])
+        ui.text("Обмен файлами")
+        ui.tap(ui.reveal("Проверить блокнот TXT (UTF-8)")[0])
+        pick_example(name)
+        ui.credentials(False)
+        ui.tap(ui.text("Проверить повтор и возврат"))
+        ui.find("rehearsal result", lambda n: n.get("text", "").startswith("Повтор и возврат проверены"))
+        print("PASS API 34: staged TXT replay without duplicates and encrypted rollback before manual count")
+        ui.tap(ui.reveal("Сверить наличие по строкам")[0])
+        ui.text("Строка № 2 · 1 из 3")
+        ui.fill(0, "5")
+        ui.hide_keyboard()
+        ui.text("Без проверки · 2 · расхождений · 1")
+        ui.tap(ui.reveal("Следующая позиция")[0])
+        ui.text("Строка № 3 · 2 из 3")
+        ui.fill(0, "6")
+        ui.hide_keyboard()
+        ui.text("Совпало")
+        ui.tap(ui.reveal("К непроверенной позиции")[0])
+        ui.text("Строка № 5 · 3 из 3")
+        ui.fill(0, "145")
+        ui.hide_keyboard()
+        ui.text("Совпало")
+        ui.tap(ui.reveal("К расхождению")[0])
+        ui.text("Строка № 2 · 1 из 3")
+        ui.text("Без проверки · 0 · расхождений · 1")
+        ui.text("5")
+        adb("shell", "input", "keyevent", "BACK")
+        ui.tap(ui.text("Отменить загрузку"))
+        ui.tap(ui.text("Продолжить сверку"))
+        ui.tap(ui.text("Сверить наличие по строкам"))
+        ui.text("Без проверки · 0 · расхождений · 1")
+        ui.tap(ui.text("К ведомости"))
+        adb("shell", "input", "keyevent", "BACK")
+        ui.tap(ui.text("Закрыть без загрузки"))
+        ui.text("Сверка отменена. Журнал не изменён.")
+    finally:
+        adb("shell", "am", "force-stop", package)
+        adb("shell", "rm", "-f", path)
 
 
 def workshop_path():
@@ -375,6 +455,8 @@ def main():
     if sdk == 36:
         if package in adb("shell", "pm", "list", "packages", package):
             raise RuntimeError("Not a clean target")
+        # Neither the APK nor any handoff file has reached this AVD yet.
+        ui.check_empty_launcher()
         adb("install", "-t", "app/build/outputs/apk/debug/app-debug.apk")
         fresh_finance_check()
         adb("shell", "run-as", package, "mkdir", "-p", "files")
@@ -401,6 +483,11 @@ def main():
     if not series or not extended or "result=PASS-TRANSFER" not in timing:
         print(adb("shell", "logcat", "-d", "-s", "FinStockTest:E")[-1400:])
         raise RuntimeError("Synthetic volume check failed")
+    for rows, key in ((4200, "shortWindows"), (12600, "longWindows")):
+        bounds = re.search(key + r"=([0-9]+,[0-9]+)", timing)
+        if not bounds:
+            raise RuntimeError("Missing repeated period balance timings")
+        print("PASS API", sdk, rows, "movements 12 weekly windows us (full,indexed)", bounds.group(1))
     print("PASS API", sdk, "4200 movements ms (open, full, period, drill, XLSX)", series.group(1))
     print("PASS API", sdk, "12600 movements ms (open, full, period, drill, XLSX)", extended.group(1))
     if sdk == 34:
@@ -429,7 +516,10 @@ def main():
               adb("shell", "am", "instrument", "-w", runner, timeout=100))
     if "result=PASS-TRANSFER" not in result:
         print(result[:800])
-        print(adb("shell", "logcat", "-d", "-s", "FinStockTest:E")[-1400:])
+        # Keep the assertion and its first application frames, not just coroutine internals.
+        errors = adb("shell", "logcat", "-d", "-s", "FinStockTest:E")
+        print("\n".join(line for line in errors.splitlines()
+                         if "Exception" in line or "Error" in line or "io.finstock.pilot." in line)[-2500:])
         raise RuntimeError("Transfer failed")
     if "quota=reopened-once" not in result:
         raise RuntimeError("Missing SQLite capacity test")
@@ -444,12 +534,12 @@ def main():
         (area / "qa-layout.pdf").write_bytes(report)
         examples = area / "stage-reports"
         examples.mkdir(mode=0o700)
-        for i in range(3):
+        for stem in ("stage-0", "stage-1", "stage-2", "balances", "cards", "materials-march", "materials-april"):
             for suffix, signature in (("pdf", b"%PDF-"), ("xlsx", b"PK")):
-                name = f"stage-{i}.{suffix}"
+                name = f"{stem}.{suffix}"
                 data = adb("exec-out", "run-as", package, "cat", "cache/" + name, binary=True)
                 if not data.startswith(signature) or len(data)>3_000_000:
-                    raise RuntimeError("Missing or invalid production sample")
+                    raise RuntimeError("Missing or invalid synthetic report: " + name)
                 (examples / name).write_bytes(data)
         for name in files:
             blob = adb("exec-out", "run-as", package, "cat", "files/" + name, binary=True)

@@ -33,6 +33,62 @@ class TransferDbTest {
         check("xl/styles.xml" !in full && "<autoFilter" !in full.getValue("xl/worksheets/sheet2.xml"))
         check(Exchange.read(Exchange.write(data))==data)
     }
+    @Test fun compareReportChecksNumericTypeTextIdAndBlankWithoutImport() {
+        val values=listOf("2026-03-01","=2+3","-15.30","0011","")
+        val table=TableData("Долги",listOf("Дата","Статья","Сумма, ₽","Документ","Примечание"),listOf(values))
+        val snap=Snapshot(listOf(table),"2026-04-01")
+        val source=Exchange.write(snap,true)
+        fun edit(before:String,after:String):ByteArray {
+            val out=java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(out).use {dest->
+                java.util.zip.ZipInputStream(source.inputStream()).use {src->
+                    while(true) {
+                        val entry=src.nextEntry ?: break
+                        dest.putNextEntry(java.util.zip.ZipEntry(entry.name))
+                        val xml=src.readBytes().decodeToString()
+                        if(entry.name=="xl/worksheets/sheet2.xml") {
+                            check(before in xml)
+                            dest.write(xml.replace(before,after).encodeToByteArray())
+                        } else dest.write(xml.encodeToByteArray())
+                        dest.closeEntry()
+                    }
+                }
+            }
+            return out.toByteArray()
+        }
+        fun reject(bytes:ByteArray,where:String) {
+            val error=runCatching {Exchange.checkReport(bytes,snap)}.exceptionOrNull()
+            check(error is ImportIssue && where in error.detail) {error.toString()}
+        }
+        check(Exchange.checkReport(source,snap.copy(day="2026-04-03")).contains("2026-04-01"))
+        Exchange.checkReport(edit("<v>-15.30</v>","<v>-15.3</v>"),snap)
+        Exchange.checkReport(edit("""<c r="E2" s="2" t="inlineStr"><is><t xml:space="preserve"></t></is></c>""",""),snap)
+        reject(edit("<v>-15.30</v>","<v>-15.31</v>"),"Долги · C2")
+        reject(edit("""t="n"><v>-15.30</v>""","""t="inlineStr"><is><t>-15.30</t></is>"""),"ожидается число")
+        reject(edit(">0011</t>",">11</t>"),"Долги · D2")
+        reject(edit("<v>-15.30</v>","<f>3-18.30</f><v>-15.30</v>"),"формулы")
+        reject(Exchange.write(snap),"нужен отчёт")
+        check(runCatching {Exchange.read(source)}.exceptionOrNull() is ImportIssue)
+        check(Exchange.read(Exchange.write(snap))==snap)
+    }
+
+    @Test fun compareReportChecksMinutesFilterAndColumnOrder() {
+        val sheet=TableData("Журнал работ",listOf("Дата","Минуты","Код записи"),
+            listOf(listOf("2026-03-05","30","0001"),listOf("2026-03-06",null,"0002")))
+        val snap=Snapshot(listOf(sheet))
+        val bytes=Exchange.write(snap,true)
+        check(Exchange.checkReport(bytes,snap).contains("строк 2"))
+        fun mismatch(other:TableData,detail:String) {
+            val error=runCatching {Exchange.checkReport(bytes,Snapshot(listOf(other)))}.exceptionOrNull()
+            check(error is ImportIssue && detail in error.detail)
+        }
+        mismatch(sheet.copy(rows=sheet.rows.take(1)),"в журнале строк 1")
+        mismatch(sheet.copy(rows=sheet.rows.reversed()),"A2")
+        mismatch(sheet.copy(columns=sheet.columns.reversed()),"A1")
+        mismatch(sheet.copy(rows=sheet.rows.map {listOf(it[0],"30",it[2])}),"B3")
+        mismatch(sheet.copy(name="Итоги"),"ожидается Итоги")
+    }
+
     @Test fun plannedTransfersValidateCurrencyDateAndOriginalRevision()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val j=db.journal()
@@ -395,6 +451,33 @@ class TransferDbTest {
         }
         }
     }
+    @Test fun requireTheOriginalInvoiceForLinkedReceiptsAndAcceptIndependentIntake()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val day="2026-03-09"
+            val c=db.catalogDao()
+            c.seed()
+            c.createVariant(Variant("v","tape",1,"Лента","20","шт"),emptyMap())
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Склад"))
+            db.tradeDao().saveParty(Party("p","Поставщик"))
+            stock.receive("manual","v","s",day,"",RECEIPT,listOf(Intake("1",100L)))
+            check(db.inspect(db.exportAll()).same)
+            Purchases(db).receive(Purchase("b",1,"p",null,"s",day,0L),listOf(PurchasePart("v",listOf("2"),200L)))
+            val snapshot=db.exportAll()
+            check(db.inspect(Exchange.read(Exchange.write(snapshot))).same)
+            val orphan=snapshot.copy(sheets=snapshot.sheets.map {
+                if(it.name=="Purchase" || it.name=="PurchaseLine") it.copy(rows=emptyList()) else it
+            })
+            val cause=runCatching {db.inspect(Exchange.read(Exchange.write(orphan)))}.exceptionOrNull()
+            check(cause is ImportIssue && "StockMove · строка 3 · reference" in cause.detail) {cause.toString()}
+            check(db.exportAll().sheets==snapshot.sheets)
+        }
+    }
+
+    @Test fun standaloneReferencesSurviveEncryptedRestoreAndDoNotLinkToStagesOrServices()=runBlocking {
+        verifyIndependentReturn(RuntimeEnvironment.getApplication())
+    }
+
     @Test fun rejectChangedReceiptAndFreightAcrossVersions()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             db.journal().setup(Profile(),legacyWallets[0])
@@ -426,6 +509,44 @@ class TransferDbTest {
         }
     }
 
+    @Test fun linkedStageAndServiceCannotBeReversedIndependentlyOnRestore()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            splitLossExample(db)
+            suspend fun rejectLatest() {
+                val original=db.exportAll()
+                val table=original.table("StockMove")
+                val latest=table.rows.last()
+                fun get(field:String)=requireNotNull(latest[table.columns.indexOf(field)])
+                val action=get("action")
+                check(runCatching {db.stockDao().reverseIssue(action,1)}.exceptionOrNull() is ReversalConflict)
+                val extra=latest.toMutableList()
+                fun put(field:String,value:String) {extra[table.columns.indexOf(field)]=value}
+                put("id","extra")
+                put("action","reverse/"+action)
+                put("reason","Отмена выбытия")
+                put("before",get("after"))
+                put("after",get("before"))
+                put("amount",(-get("amount").toLong()).toString())
+                put("reference",action)
+                val damaged=original.copy(sheets=original.sheets.map {sheet->
+                    if(sheet.name==table.name) table.copy(rows=table.rows+listOf(extra)) else sheet
+                })
+                val failure=runCatching {db.inspect(Exchange.read(Exchange.write(damaged)))}.exceptionOrNull()
+                val expected="StockMove · строка "+(table.rows.size+2)+" · reference"
+                check(failure is ImportIssue && expected in failure.detail) {failure.toString()}
+                check(db.exportAll().sheets==original.sheets && db.inspect(original).same)
+            }
+            rejectLatest()
+            val day="2026-04-05"
+            db.tradeDao().saveParty(Party("client","Клиент",supplier=false,customer=true))
+            val sales=Sales(db)
+            sales.create(Deal("visit","client",day,service="Уход"),listOf(Sold("visit","work","1","100","услуга")))
+            val item=db.stockDao().items().single()
+            sales.deliver(Handover("used","visit",day,"s"),mapOf(item.id to "1"))
+            rejectLatest()
+        }
+    }
+
     @Test fun rejectChangedStockCostAndOrphanReversals()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val date="2026-03-08"
@@ -454,8 +575,19 @@ class TransferDbTest {
             reject(3,"amount","0")
             reject(2,"reason",SHIP)
             reject(2,"after","4")
+            reject(3,"reference","Другое основание")
             reject(4,"reference","missing")
             reject(5,"after","3")
+            // A second issue disguised as a return must not complete a partial reversal.
+            val mixed=valid.copy(sheets=valid.sheets.map {t->if(t.name!="StockMove") t else
+                t.copy(rows=t.rows.mapIndexed {i,row->if(i!=5) row else row.toMutableList().apply {
+                    set(t.columns.indexOf("reason"),USE)
+                    set(t.columns.indexOf("after"),"0")
+                    set(t.columns.indexOf("reference"),"")
+                }})})
+            val mismatch=runCatching {db.inspect(mixed)}.exceptionOrNull()
+            check(mismatch is ImportIssue && "StockMove · строка 6" in mismatch.detail)
+            check(db.exportAll()==snapshot)
             val missing=valid.copy(sheets=valid.sheets.map {t->if(t.name=="StockMove") t.copy(rows=t.rows.dropLast(1)) else t})
             check(runCatching {db.inspect(missing)}.exceptionOrNull() is ImportIssue)
             check(db.exportAll()==snapshot)

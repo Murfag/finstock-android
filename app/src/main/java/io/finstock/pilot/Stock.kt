@@ -59,14 +59,10 @@ data class Stock(val catalog:Catalog,val places:List<Place>,val items:List<Stock
         val count=rows.size
         val total=when {
             price.isBlank()->null
-            t.unit==v.priceUnit->amount
-            v.priceUnit=="рулон" && t.individual->count.toBigDecimal()
-            else-> {
-                val base=catalog.units.first { it.symbol==t.unit }
-                val unit=catalog.units.first { it.symbol==v.priceUnit }
-                if(base.dimension==unit.dimension) base.into(amount.label(),unit) else null
-            }
-        }?.let { (it*number(price,6)).movePointRight(2).setScale(0,RoundingMode.HALF_UP).longValueExact() }
+            v.priceUnit=="рулон" && t.individual && v.priceUnit!=t.unit ->
+                (count.toBigDecimal()*number(price,6)).movePointRight(2).setScale(0,RoundingMode.HALF_UP).longValueExact()
+            else->catalog.priceUnits(v)?.total(amount,price)
+        }
         val text=buildString {
             append(label(v))
             if(price.isNotBlank()) append(" · "+price+" ₽/"+v.priceUnit)
@@ -84,6 +80,24 @@ const val START_STOCK="Начальный остаток"
 const val RECEIPT="Приход"
 const val SHIP="Отгрузка"
 const val USE="На производство"
+
+// Completion and Handover IDs are local to their own tables. Both can debit
+// material using USE, so a reference alone cannot identify the source.
+internal val StockMove.standaloneIssue:Boolean
+    get()=(reason==SHIP || reason==USE) && action.isNotBlank() && '/' !in action
+
+internal fun StockMove.sameIssueAs(other:StockMove):Boolean =
+    standaloneIssue && other.standaloneIssue && action==other.action &&
+        day==other.day && place==other.place && reason==other.reason && reference==other.reference
+
+internal class ReversalConflict:IllegalStateException("Выбытие изменилось или уже есть последующее движение. Откройте историю заново.")
+
+internal val StockMove.stageDebit:Boolean
+    get()=reason==USE && action=="use/"+reference+"/"+place
+internal val StockMove.handoverDebit:Boolean
+    get()=(reason==SHIP || reason==USE) && action=="delivery/"+reference
+internal val StockMove.reasonLabel:String
+    get()=if(reason==USE && handoverDebit) "На услугу" else reason
 
 data class StockDocument(val movement:String,val bill:String?,val production:String?,val sale:String?) {
     val caption get()=when {
@@ -217,12 +231,13 @@ abstract class StockDao {
 
     // Standalone issues only. The caller must reverse the full originating document.
     @Transaction
-    open suspend fun reverseIssue(action:String,expectedCount:Int) {
+    open suspend fun reverseIssue(action:String,expectedCount:Int,reviewed:List<StockMove>?=null) {
         val lines=actionRows(action)
-        check(lines.isNotEmpty() && lines.size==expectedCount && !action.contains("/"))
-        check(places().any { it.id==lines.first().place && !it.archived })
-        check(lines.all { it.reason in listOf(SHIP,USE) && last(it.item)?.id==it.id })
         val reversal="reverse/"+action
+        if(lines.isEmpty() || lines.size!=expectedCount || (reviewed!=null && lines!=reviewed) ||
+            places().none {it.id==lines.first().place && !it.archived} ||
+            lines.any {!it.sameIssueAs(lines.first()) || last(it.item)?.id!=it.id} ||
+            actionRows(reversal).isNotEmpty()) throw ReversalConflict()
         for(line in lines) {
             addMove(StockMove(uid(),reversal,line.item,line.place,line.day,"Отмена выбытия",
                 line.after,line.before,line.amount?.let { -it },action))
@@ -236,6 +251,7 @@ abstract class StockDao {
         require(LocalDate.parse(day).toString()==day && day.length==10)
         val previous=actionRows(action)
         if(previous.isNotEmpty()) {
+            if('/' !in action && actionRows("reverse/"+action).isNotEmpty()) throw ReversalConflict()
             check(previous.size==quantities.size && previous.all { m-> m.place==place && m.day==day &&
                 m.reason==reason && m.reference==reference && (number(m.before)-number(m.after)).compareTo(number(quantities.getValue(m.item)))==0 })
             return

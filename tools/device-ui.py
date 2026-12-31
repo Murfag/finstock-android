@@ -22,11 +22,11 @@ def screen():
     return [n.attrib for n in root.iter("node") if n.get("package") == PACKAGE]
 
 
-def find(description, match, index=0):
+def find(description, match, index=0, ready=None):
     end = time.monotonic() + 55
     while time.monotonic() < end:
         nodes = [n for n in screen() if match(n)]
-        if len(nodes) > index:
+        if len(nodes) > index and (ready is None or ready(nodes[index])):
             return nodes[index]
         time.sleep(0.7)
     window = adb("shell", "dumpsys", "window")
@@ -56,38 +56,181 @@ def hide_keyboard():
         time.sleep(0.45)
 
 
+def confirm_recovery_saved():
+    # Test profile only. A closing IME can still be moving the form after
+    # input text returns. Require two matching, keyboard-free observations.
+    bounds = None
+    attempts = 0
+    retry_at = 0.0
+    end = time.monotonic() + 55
+    while time.monotonic() < end:
+        if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+            hide_keyboard()
+            bounds = None
+            continue
+        toggles = [n for n in screen() if n.get("checkable") == "true"]
+        if len(toggles) != 1 or toggles[0].get("enabled") != "true":
+            bounds = None
+        else:
+            node = toggles[0]
+            if node.get("checked") == "true":
+                return
+            current = node.get("bounds")
+            if (current and current == bounds and node.get("checked") == "false"
+                    and attempts < 3 and time.monotonic() >= retry_at):
+                tap(node)
+                attempts += 1
+                retry_at = time.monotonic() + 3
+                bounds = None
+            else:
+                bounds = current
+        time.sleep(0.45)
+    raise RuntimeError("Recovery confirmation remained unavailable")
+
+
+def setup_state(nodes):
+    """Reduce a transient UI tree to a fixed label and a public control's bounds."""
+    def contains(label):
+        return any(n.get("text") == label for n in nodes)
+
+    if contains("Коды не совпадают") or contains("Не удалось проверить доступ. Откройте приложение заново."):
+        raise RuntimeError("Initial PIN was rejected")
+    if contains("Введите PIN"):
+        raise RuntimeError("Unexpected lock before starting the sample")
+    if contains("Пример M00"):
+        return "sample", None
+    if contains("Начать учёт"):
+        return "welcome", None
+    if not contains("Создайте PIN") and not contains("Сохранить PIN"):
+        return "transition", None
+    if not any(n.get("checkable") == "true" and n.get("checked") == "true" for n in nodes):
+        return "unchecked", None
+    save = next((n for n in nodes if n.get("text") == "Сохранить PIN" and
+                 n.get("enabled") == "true" and n.get("bounds")), None)
+    return ("ready", save["bounds"]) if save else ("not ready", None)
+
+
+def wait_for_first_profile():
+    # Only the disposable, newly installed baseline reaches this step. Never
+    # retry a PIN submission, reset storage, or log a node from this screen.
+    deadline = time.monotonic() + 70
+    submitted = False
+    previous = None
+    state = "initial"
+    while time.monotonic() < deadline:
+        state, bounds = setup_state(screen())
+        if state in ("sample", "welcome"):
+            if not submitted:
+                raise RuntimeError("Setup skipped the PIN action")
+            # Leave the choice to the caller. Transfer tests require empty storage.
+            hide_keyboard()
+            return
+        if not submitted and state == "ready":
+            if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+                hide_keyboard()
+                previous = None
+            elif bounds == previous:
+                tap({"bounds": bounds})
+                submitted = True
+            else:
+                previous = bounds
+        else:
+            previous = None
+        time.sleep(.5)
+    raise RuntimeError("First launch did not reach welcome screen (submitted=%s, state=%s)" % (submitted, state))
+
+
 def credentials(first):
     # Synthetic test only. Never save the screen tree, recovery code or login screen.
     text("Создайте PIN" if first else "Введите PIN")
     for index in range(2 if first else 1):
         field = find("secret field", lambda n: n["class"] == "android.widget.EditText", index)
         tap(field)
+        # Wait for the selected editor to take focus on a cold emulator.
+        # Do not inspect, persist or print a field value.
+        find("focused secret field", lambda n: n["class"] == "android.widget.EditText",
+             index, ready=lambda n: n.get("focused") == "true")
         adb("shell", "input", "text", "184203")
         hide_keyboard()
     if first:
-        tap(find("saved confirmation", lambda n: n.get("checkable") == "true"))
-    tap(text("Сохранить PIN" if first else "Войти"))
+        confirm_recovery_saved()
+        wait_for_first_profile()
+    else:
+        tap(find("enabled PIN action", lambda n: n["text"] == "Войти" and n.get("enabled") == "true"))
 
 
-def wait_for_home():
+class ColdLauncherAnr(RuntimeError):
+    """The test package was absent when the disposable launcher stopped responding."""
+
+
+def reject_dialog(focus, phase):
+    """Log only fixed categories. Never print raw titles or other package names."""
+    for line in focus:
+        title = line.lower()
+        if "application not responding" in title or "anrdialog" in title:
+            kind = "ANR"
+        elif any(tag in title for tag in ("application error", "has stopped", "crashdialog")):
+            kind = "crash"
+        elif "permissioncontroller" in title or "grantpermissionsactivity" in title:
+            kind = "permission"
+        else:
+            continue
+        owner = next((label for token, label in (
+            (PACKAGE.lower(), "FinStock"), ("launcher", "launcher"),
+            ("systemui", "System UI"), ("permissioncontroller", "permissions")
+        ) if token in title), "unknown")
+        message = f"Unexpected window {phase} (dialog, {kind}, {owner})"
+        if phase == "before installation" and kind == "ANR" and owner == "launcher" and len(focus) == 1:
+            raise ColdLauncherAnr(message)
+        raise RuntimeError(message)
+
+
+def wait_for_home(phase="before baseline launch"):
     """Only on the dedicated emulator, before the first activity launch."""
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     adb("shell", "wm", "dismiss-keyguard")
     # The home screen can regain focus after BOOT_COMPLETED.
     settled = 0
+    interruptions = 0
     for _ in range(45):
         focus = [line for line in adb("shell", "dumpsys", "window").splitlines()
                  if "mCurrentFocus" in line]
-        if any("launcher" in line.lower() for line in focus):
+        # A transient boot window can overlap the first launcher frames.
+        # Observe only. Do not tap, dismiss or launch anything until the home
+        # screen alone has held focus for three consecutive samples.
+        reject_dialog(focus, phase)
+        visible = [line.lower() for line in focus if not line.strip().lower().endswith("=null")]
+        if visible and all("launcher" in line for line in visible):
             settled += 1
             if settled == 3:
+                if interruptions:
+                    print("Cold boot settled after transient focus samples:", interruptions)
                 return
-        elif any("null" not in line for line in focus):
-            raise RuntimeError("Unexpected window before baseline launch")
         else:
             settled = 0
+            if visible:
+                interruptions += 1
+                if interruptions >= 15:
+                    raise RuntimeError(f"Unexpected window {phase} (persistent)")
         time.sleep(1)
     raise RuntimeError("Cold emulator never settled on its home screen")
+
+
+def check_empty_launcher():
+    """Run after verifying package absence, before any install or test inputs."""
+    if os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
+        try:
+            wait_for_home("before installation")
+        except ColdLauncherAnr as error:
+            # Reserved for the outer CI supervisor. No installation or UI test
+            # has started yet. Never use this code after adb install.
+            print(error, flush=True)
+            marker = os.environ.get("FINSTOCK_COLD_LAUNCHER_MARKER")
+            if not marker:
+                raise
+            with open(marker, "x", encoding="ascii") as out:
+                out.write("before-install")
+            raise SystemExit(75) from None
 
 
 def check_launch_events():
@@ -121,8 +264,7 @@ def start(first_install=False):
                      if "mCurrentFocus" in line]
             if PACKAGE in adb("shell", "logcat", "-d", "-b", "crash"):
                 raise RuntimeError("Application crash at launch")
-            if any("Application Error" in line or "Application Not Responding" in line for line in focus):
-                raise RuntimeError("System dialog during startup")
+            reject_dialog(focus, "during startup")
             if any(PACKAGE in line for line in focus):
                 return
             if any("launcher" in line.lower() for line in focus):
@@ -237,6 +379,61 @@ def large_text():
             adb("shell", "settings", "put", "system", "font_scale", old)
 
 
+def compact_journal():
+    """Enter an operation on a narrow release device using taps and the system IME."""
+    if (os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or not os.getenv("FINSTOCK_RELEASE_TEST")
+            or adb("shell", "getprop", "ro.kernel.qemu") != "1"
+            or adb("shell", "getprop", "ro.build.version.sdk") != "34"):
+        raise RuntimeError("Compact test requires the disposable release emulator")
+    size = adb("shell", "wm", "size")
+    if "Override" in size:
+        raise RuntimeError("Unexpected existing size override")
+    density = int(re.findall(r"density:\s*(\d+)", adb("shell", "wm", "density"))[-1])
+    override = f"{2*density}x{4*density}"
+    ime = adb("shell", "settings", "get", "secure", "show_ime_with_hard_keyboard")
+    scale = adb("shell", "settings", "get", "system", "font_scale")
+    adb("shell", "am", "force-stop", PACKAGE)
+    try:
+        adb("shell", "wm", "size", override)
+        adb("shell", "settings", "put", "system", "font_scale", "1.5")
+        time.sleep(2)
+        if ("Override size: " + override not in adb("shell", "wm", "size")
+                or float(adb("shell", "settings", "get", "system", "font_scale")) != 1.5):
+            raise RuntimeError("Compact display configuration did not take effect")
+        adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+        start()
+        credentials(False)
+        text("10000,00 ₽")
+        tap(reveal("Расход")[0])
+        fill(0, "123.45")
+        if "mInputShown=true" not in adb("shell", "dumpsys", "input_method"):
+            raise RuntimeError("Keyboard missing on amount entry")
+        hide_keyboard()
+        fill(1, "Compact")
+        hide_keyboard()
+        tap(reveal("Сохранить")[0])
+        text("9876,55 ₽")
+        _, steps = reveal("Отменить")
+        amount, more = reveal("-123,45 ₽")
+        tap(amount)
+        text("История операции")
+        tap(text("К журналу"))
+        text("-123,45 ₽")
+        text("Compact")
+        print("PASS API 34: release 320x640 dp, font 1.5, IME expense 123.45, balance 9876.55, history and back, swipes", steps+more)
+    finally:
+        adb("shell", "am", "force-stop", PACKAGE)
+        adb("shell", "wm", "size", "reset")
+        if ime in ("", "null"):
+            adb("shell", "settings", "delete", "secure", "show_ime_with_hard_keyboard")
+        else:
+            adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", ime)
+        if scale in ("", "null"):
+            adb("shell", "settings", "delete", "system", "font_scale")
+        else:
+            adb("shell", "settings", "put", "system", "font_scale", scale)
+
+
 def main():
     if (os.getenv("GITHUB_ACTIONS") != "true" or adb("shell", "getprop", "ro.kernel.qemu") != "1"
             or adb("shell", "getprop", "ro.build.version.sdk") != "34"):
@@ -250,13 +447,14 @@ def main():
         raise RuntimeError("Only a disposable hosted runner can exercise package replacement")
     apk = os.path.join(trial or os.environ["RUNNER_TEMP"], "finstock-room12.apk") if upgrade else latest
     flags = [] if trial else ["-t"]
+    check_empty_launcher()
     adb("install", "--no-streaming", *flags, apk, timeout=90)
     try:
         if os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
             wait_for_home()
         start(first_install=True)
         credentials(True)
-        tap(text("Пример M00"))
+        tap(reveal("Пример M00")[0])
         text("10000,00 ₽")
         tap(text("Расход"))
         fill(0, "125.50")
@@ -287,6 +485,8 @@ def main():
         text("10000,00 ₽")
         text("Пока записей нет.")
         large_text()
+        if trial:
+            compact_journal()
         if upgrade:
             print("PASS API 34: update from 0.13.1 (Room 12), same PIN, expense, balance, reversal")
         else:

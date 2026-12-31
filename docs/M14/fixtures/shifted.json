@@ -1,0 +1,117 @@
+{
+  "version": 2,
+  "accounts": [
+    {
+      "id": 11,
+      "name": "Дом",
+      "active": 1,
+      "currencyId": 1,
+      "balance": "10000.0"
+    },
+    {
+      "id": 12,
+      "name": "Поездки",
+      "active": 1,
+      "currencyId": 2,
+      "balance": "0.0"
+    }
+  ],
+  "currencies": [
+    {
+      "id": 1,
+      "shortName": "руб.",
+      "point": 0
+    },
+    {
+      "id": 2,
+      "shortName": "USD",
+      "point": 2
+    }
+  ],
+  "categories": [
+    {
+      "id": 2,
+      "type": 2,
+      "name": "Кафе",
+      "parentId": 1
+    },
+    {
+      "id": 1,
+      "type": 2,
+      "name": "Еда",
+      "parentId": 0
+    }
+  ],
+  "transactions": [
+    {
+      "id": "a",
+      "available": 1,
+      "source": 0,
+      "type": 2,
+      "sum": "125.5",
+      "date": "1704067200000",
+      "categoryId": 2,
+      "accountId": 11
+    },
+    {
+      "id": "b",
+      "available": 1,
+      "source": 0,
+      "type": 2,
+      "sum": "125.5",
+      "date": "1704153600000",
+      "categoryId": 2,
+      "accountId": 11
+    },
+    {
+      "id": "c",
+      "available": 1,
+      "source": 1,
+      "type": 2,
+      "sum": "8300.0",
+      "date": "1704067200000",
+      "accountId": 11
+    },
+    {
+      "id": "d",
+      "available": 1,
+      "source": 1,
+      "type": 1,
+      "sum": "100.0",
+      "date": "1704067200000",
+      "accountId": 12
+    },
+    {
+      "id": "x",
+      "available": 1,
+      "source": 1,
+      "type": 2,
+      "sum": "2.30",
+      "date": "1704153600000",
+      "accountId": 12
+    },
+    {
+      "id": "y",
+      "available": 1,
+      "source": 1,
+      "type": 1,
+      "sum": "190.91",
+      "date": "1704153600000",
+      "accountId": 11
+    }
+  ],
+  "transfers": [
+    {
+      "id": "p",
+      "available": 1,
+      "transactionIdFrom": "c",
+      "transactionIdTo": "d"
+    },
+    {
+      "id": "q",
+      "available": 1,
+      "transactionIdFrom": "x",
+      "transactionIdTo": "y"
+    }
+  ]
+}

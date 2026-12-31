@@ -68,6 +68,156 @@ class JournalScreenTest {
         click("Удалить")
     }
 
+    @Test fun expensePickerReturnsToDraftAndPostsOnlyToChosenWallet() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            for(i in 1..18) db.journal().addWallet(Wallet("other-"+i,"Резерв "+i,"RUB",i*100L,"2024-01-01",business=true))
+        }
+        awaitText("Все кошельки · 20")
+        click("Расход")
+        type(0,"10")
+        type(1,"Транспорт")
+        tapBatch("Счёт · Карта · ₽")
+        awaitText("Счёт списания")
+        ui.onNode(hasSetTextAction()).performTextReplacement("usd")
+        awaitText("Найдено · 1 из 20")
+        click("К операции")
+        revealBatch("Счёт · Карта · ₽")
+        ui.onAllNodes(hasSetTextAction())[1].assertTextContains("Транспорт")
+        tapBatch("Счёт · Карта · ₽")
+        awaitText("Найдено · 20 из 20")
+        ui.onNode(hasSetTextAction()).performTextReplacement("резерв 18")
+        tapBatch("Резерв 18   18,00 ₽")
+        revealBatch("Счёт · Резерв 18 · ₽")
+        tapBatch("Сохранить")
+        revealBatch("Все кошельки · 20")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val ledger=db.journal().ledger()
+            val row=ledger.live.single()
+            check(row.wallet=="other-18" && !row.revision.business && row.amount == -1000L)
+            check(ledger.balances["card"]==1000000L && ledger.balances["other-18"]==800L)
+        }
+    }
+
+    @Test fun transferPickerProtectsAmountFeeAndRateWhenSwitchingCurrency() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            for(i in 1..6) db.journal().addWallet(Wallet("usd-"+i,"Доллар "+i,"USD",if(i==6) 2000L else 0L,"2024-01-01",openingRub=if(i==6) 166000L else null))
+        }
+        awaitText("Все кошельки · 8")
+        tapBatch("Перевод")
+        revealBatch("Откуда · Карта · ₽")
+        type(0,"8300")
+        type(2,"83")
+        type(3,"15")
+        tapBatch("Куда · Наличные · USD")
+        awaitText("Счёт зачисления")
+        ui.onNode(hasSetTextAction()).performTextReplacement("RUB")
+        awaitText("Найдено · 0 из 7")
+        ui.onNode(hasSetTextAction()).performTextReplacement("Доллар 6")
+        tapBatch("Доллар 6   20,00 USD")
+        revealBatch("Куда · Доллар 6 · USD")
+        ui.onAllNodes(hasSetTextAction())[2].assertTextContains("83")
+        tapBatch("Откуда · Карта · ₽")
+        awaitText("Счёт списания")
+        ui.onNode(hasSetTextAction()).performTextReplacement("Доллар 6")
+        tapBatch("Доллар 6   20,00 USD")
+        tapBatch("Оставить как есть")
+        revealBatch("Всего к списанию · 8315,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[2].assertTextContains("83")
+        tapBatch("Откуда · Карта · ₽")
+        awaitText("Счёт списания")
+        ui.onNode(hasSetTextAction()).performTextReplacement("Доллар 6")
+        tapBatch("Доллар 6   20,00 USD")
+        tapBatch("Сменить счёт")
+        revealBatch("Откуда · Доллар 6 · USD")
+        revealBatch("Куда · Карта · ₽")
+        for(index in 0..3) {
+            val node=ui.onAllNodes(hasSetTextAction())[index].fetchSemanticsNode()
+            check(node.config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text.isEmpty())
+        }
+        type(0,"10")
+        type(1,"830")
+        tapBatch("Сохранить")
+        revealBatch("Все кошельки · 8")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val row=db.journal().ledger().live.single()
+            check(row.wallet=="usd-6" && row.target=="card" && row.fee==0L && row.received==83000L)
+        }
+    }
+
+    @Test fun recipientCurrencyClearsOnlyCreditAndIncomeSwitchDropsBasis() {
+        val card=legacyWallets.first()
+        val cash=legacyWallets.last()
+        val second=card.copy(id="second")
+        val row=Draft(kind=2,wallet=card.id,target=cash.id,amount="8300",fee="15",received="100")
+        check(row.changeWallet(card,cash,WalletSide.TARGET,cash).next==row)
+        val change=row.changeWallet(card,cash,WalletSide.TARGET,second)
+        check(change.next==row.copy(target=second.id,received="") && change.cleared==listOf("сумму зачисления"))
+        val income=Draft(kind=1,wallet=cash.id,amount="100",incomeRub="8300",note="Тест",business=true)
+        val move=income.changeWallet(cash,null,WalletSide.SOURCE,card)
+        check(move.next==income.copy(wallet=card.id,amount="",incomeRub="") && move.cleared.size==2)
+    }
+
+    @Test fun journalKeepsActionsAboveLongWalletListAndFiltersByNameOrCurrency() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            for(i in 1..18) dao.addWallet(Wallet("other-"+i,"Резерв "+i,"RUB",i*100L,"2024-01-01"))
+        }
+        awaitText("Все кошельки · 20")
+        ui.onNodeWithText("Расход").assertIsDisplayed()
+        ui.onNodeWithText("Резерв 18   18,00 ₽").assertDoesNotExist()
+        click("Все кошельки · 20")
+        awaitText("Найдено · 20 из 20")
+        val input=ui.onNode(hasSetTextAction())
+        input.performTextReplacement("usd")
+        awaitText("Найдено · 1 из 20")
+        awaitText("Наличные   0,00 USD")
+        input.performTextReplacement("резерв 18")
+        awaitText("Резерв 18   18,00 ₽")
+        input.performTextReplacement("поле без совпадений")
+        click("Сбросить поиск")
+        awaitText("Найдено · 20 из 20")
+        click("К журналу")
+        click("Расход")
+        type(0,"10")
+        type(1,"Транспорт")
+        click("Сохранить")
+        awaitText("9990,00 ₽")
+        awaitText("Все кошельки · 20")
+    }
+
+    @Test
+    @Config(sdk=[34],qualifiers="ru-rRU-w360dp-h891dp")
+    fun narrowJournalReturnsToScrolledOperationWithLongAmount() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            check(dao.commit(Draft(kind=1,wallet="card",label="Давнее поступление",amount="123456789012.34",day="2024-03-01")))
+            for(i in 1..20) check(dao.commit(Draft(kind=0,wallet="card",label="Поездка "+i,amount="1",day="2024-03-02")))
+        }
+        awaitText("123456798992,34 ₽")
+        // A lazy list can compose the last entry before the entire amount is visible.
+        // Give StandardTestDispatcher a frame between bounded scroll requests.
+        val list=ui.onNodeWithTag("book-journal")
+        for(step in 0 until 12) {
+            list.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) {
+                it(0f,2000f)
+            }
+            ui.mainClock.advanceTimeBy(240)
+            if(ui.onNodeWithText("123456789012,34 ₽").isDisplayed()) break
+        }
+        ui.onNodeWithText("Давнее поступление").assertIsDisplayed()
+        ui.onNodeWithText("123456789012,34 ₽").assertIsDisplayed()
+        ui.onNodeWithText("Давнее поступление").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        awaitText("История операции")
+        click("К журналу")
+        awaitText("Давнее поступление")
+        ui.onNodeWithText("123456789012,34 ₽").assertIsDisplayed()
+        ui.onNodeWithText("Настройки").assertDoesNotExist()
+    }
+
     @Test fun expenseSurvivesRecreationAndCanBeRemoved() {
         awaitText("10000,00 ₽")
         click("Расход")
@@ -294,6 +444,36 @@ class JournalScreenTest {
         awaitText("Найдено · 1")
         awaitText("Запчасти")
     }
+    @Test fun similarFilmCardConvertsWidthBeforeDuplicateCheck() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.catalogDao()
+            dao.seed()
+            dao.createVariant(Variant("original","film",1,"Лента","295","кг"),
+                mapOf("material" to "ПВД","width" to "23,5","gauge" to "80"))
+            val old=starterTemplates().first {it.type.id=="film"}
+            dao.saveTemplate(Template(old.type.copy(version=2),old.fields.map {
+                it.copy(version=2,unit=if(it.key=="width") "мм" else it.unit)
+            }))
+        }
+        click("Каталог")
+        revealBatch("Найдено · 1")
+        tapBatch("Лента")
+        revealBatch("Ширина · 23,5 см")
+        tapBatch("Создать похожую")
+        revealBatch("Ширина · 23,5 см → 235 мм")
+        tapBatch("Сохранить позицию")
+        revealBatch("Есть позиция с такими свойствами. Сохранить ещё одну?")
+        tapBatch("Создать ещё одну")
+        revealBatch("Найдено · 2")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val book=db.catalogDao().catalog()
+            val copy=book.variants.single {it.version==2}
+            check(book.values[copy.id]?.get("width")=="235")
+            check(book.values["original"]?.get("width")=="23,5")
+        }
+    }
+
     @Test fun customProductWithoutCode() {
         click("Каталог")
         click("+ Тип")
@@ -407,6 +587,47 @@ class JournalScreenTest {
         findChartRow(day.take(7)+" · 2050,00 ₽")
     }
 
+    @Test fun accountPurposeAndTagKeepOneExpenseAndTheFullClosingBalance() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val j=db.journal()
+            j.commit(Draft(kind=0,wallet="card",amount="200",label="Продукты",tags="Дом"))
+            j.commit(Draft(kind=0,wallet="card",amount="350",label="Доставка",business=true,tags="Заказ, Юг"))
+            j.commit(Draft(kind=0,wallet="card",amount="40",label="Тара",business=true,tags="Заказ"))
+            j.commit(Draft(kind=1,wallet="card",amount="90",label="Подарок"))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Деньги")
+        revealBatch("Всего · Расходы · 590,00 ₽")
+        tapBatch("Счёт отчёта · Все счета")
+        tapBatch("Карта · RUB")
+        tapBatch("Назначение · Все операции")
+        tapBatch("ИП")
+        revealBatch("Всего · Расходы · 390,00 ₽")
+        tapBatch("Метка операции · Все метки")
+        tapBatch("«Юг»")
+        revealBatch("Движения по отбору · Карта · -350,00 ₽")
+        revealBatch("На конец · 9500,00 RUB")
+        ui.onNodeWithText("Всего 0,00 USD").assertDoesNotExist()
+        tapBatch("Всего · Расходы · 350,00 ₽")
+        revealBatch("Расшифровка · 350,00 ₽")
+        ui.onNodeWithText("Доставка",substring=true).assertExists()
+        ui.onNodeWithText("Тара",substring=true).assertDoesNotExist()
+        tapBatch("Назад")
+        revealBatch("Счёт отчёта · Карта · RUB")
+        revealBatch("Метка операции · «Юг»")
+        tapBatch("Назначение · ИП")
+        tapBatch("Личные")
+        revealBatch("По этому отбору движений нет.")
+        revealBatch("На конец · 9500,00 RUB")
+        tapBatch("Сбросить отбор денег")
+        revealBatch("Всего · Расходы · 590,00 ₽")
+        revealBatch("Всего 0,00 USD")
+        revealBatch("Всего · Поступления · 90,00 ₽")
+    }
+
     @Test fun walletReportKeepsCurrencyAndTransferLegOnReturn() {
         val db=(ui.activity.application as PilotApplication).db
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
@@ -471,8 +692,21 @@ class JournalScreenTest {
         ui.onNodeWithText("Расшифровка · 0,00 ₽").assertExists()
         tap("Назад")
         ui.onNodeWithText("Сортировка · По сумме").assertExists()
+        tap("Поступления · 1800,00 ₽")
+        val receipt=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.analytics().stockTurnover(day,day,"FIFO").incoming.single()
+        }
+        tap(dateLabel(day)+" · "+receipt.title+" · 1800,00 ₽")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("Движение "+receipt.stockMove).fetchSemanticsNodes().size==1}
+        ui.onNodeWithText("Количество · 0 → 10 кг").assertExists()
+        tap("Назад")
+        tap("Назад")
         val item="Полотно · Ангар · 1800,00 ₽"
         tap(item)
+        tap("Как получилась стоимость FIFO")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("Состав остатка по FIFO").fetchSemanticsNodes().size==1}
+        ui.onNodeWithText(dateLabel(day)+" · 10 кг · 1800,00 ₽").assertExists()
+        tap("Скрыть расчёт FIFO")
         tap("Движения · 1")
         ui.onNodeWithText("0 → 10 кг",substring=true).assertExists()
         tap("Назад")
@@ -484,6 +718,57 @@ class JournalScreenTest {
         ui.waitUntil(15000) {ui.onAllNodesWithText(item).fetchSemanticsNodes().size==1}
         ui.onNodeWithText(item).assertExists()
     }
+    @Test fun warehouseReturnPreviewRestoresTwoRowsAndShowsLaterConflict() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val ids=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val c=db.catalogDao()
+            c.seed()
+            c.createVariant(Variant("v","tape",1,"Скотч","20","шт"),emptyMap())
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Ангар"))
+            val items=dao.receive("a","v","s",day,"",START_STOCK,
+                listOf(Intake("6",600L),Intake("8",800L),Intake("10",1000L),Intake("12",1200L)))
+            dao.issue("first","s",day,SHIP,mapOf(items[0] to "2",items[1] to "3"),"Отправка")
+            dao.issue("second","s",day,USE,mapOf(items[2] to "1",items[3] to "1"))
+            dao.issue("third","s",day,USE,mapOf(items[3] to "1"))
+            items
+        }
+        fun ready(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            ready(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Склад")
+        val product=hasText("Скотч") and hasClickAction()
+        ui.waitUntil(15000) {ui.onAllNodes(product).fetchSemanticsNodes().size==1}
+        ui.onNode(product).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        tap("История · "+ids[2].take(8))
+        tap("Отменить последнее выбытие")
+        ready("Отмена недоступна. Есть последующие движения по позициям · 1")
+        ui.onNodeWithText("Вернуть").assertDoesNotExist()
+        tap("Закрыть")
+        tap("Назад")
+        tap("История · "+ids[0].take(8))
+        tap("Отменить последнее выбытие")
+        ready("К возврату · 5 шт")
+        ready("Стоимость по экземплярам · 5,00 ₽")
+        ready("4 → 6 шт · 2,00 ₽")
+        ready("5 → 8 шт · 3,00 ₽")
+        tap("Вернуть")
+        ready("История · "+ids[1].take(8))
+        tap("История · "+ids[1].take(8))
+        ready(dateLabel(day)+" · Отмена выбытия")
+        ui.onNodeWithText("Отменить последнее выбытие").assertDoesNotExist()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.stockDao().actionRows("reverse/first").size==2)
+            check(db.stockDao().actionRows("reverse/second").isEmpty())
+        }
+    }
+
     @Test fun receiptFromStockReturnsToSameUnitHistory() {
         val db=(ui.activity.application as PilotApplication).db
         val id=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
@@ -657,6 +942,12 @@ class JournalScreenTest {
         }
         click("Настройки")
         tap("Excel, PDF и полная копия")
+        tap("Сверить смену периодов")
+        ui.waitUntil(30000) {ui.onAllNodesWithText("Сверка периодов прошла",substring=true).fetchSemanticsNodes().size==1}
+        ui.onNodeWithText("Полный расчёт ·",substring=true).assertExists()
+        ui.onNodeWithText("По индексу ·",substring=true).assertExists()
+        ui.onNodeWithText("Выгрузить полную книгу").assertIsNotEnabled()
+        check(snapshot()==before)
         tap("Проверить отчёты и восстановление")
         ui.waitUntil(30000) {ui.onAllNodesWithText("Пробное восстановление прошло",substring=true).fetchSemanticsNodes().size==1}
         ui.onNodeWithText("Копия не сохранена",substring=true).assertExists()
@@ -664,7 +955,7 @@ class JournalScreenTest {
         check(snapshot()==before)
     }
 
-    @Test fun inspectProductionRetainsExtrasAfterLossToggleAndBack() {
+    private fun prepareBatch() {
         val db=(ui.activity.application as PilotApplication).db
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
             val cat=db.catalogDao()
@@ -672,56 +963,822 @@ class JournalScreenTest {
             for(id in listOf("raw","done")) cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
             val stock=db.stockDao()
             stock.savePlace(Place("s","Цех"))
-            stock.receive("supply","raw","s",java.time.LocalDate.now().toString(),"",START_STOCK,listOf(Intake("2",1000)))
+            stock.receive("supply","raw","s","2026-03-29","",START_STOCK,listOf(Intake("2",1000)))
             val rules=listOf(Rule(role=STAGE,name="Сборка"),
                 Rule(role=INPUT,name="Сырьё",unit="шт",variant="raw",formula="2"),
                 Rule(role=OUTPUT,name="Изделие",unit="шт",variant="done",formula="1"))
             db.recipeDao().save(ProcessPlan(Recipe("p",0,"Моя сборка"),rules),stock.snapshot(cat.catalog()),"s","1",false)
             Workshop(db).start(Production("batch","p",1,"1","s","s"))
         }
-        fun reveal(label:String) {
-            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
-            // The device path tests physical gestures and keyboard visibility.
-            // This dispatcher drives form state, including off-screen controls.
-            ui.onNodeWithText(label).assertExists()
+    }
+
+    private fun revealBatch(label:String) {
+        ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        // The device path tests physical gestures and keyboard visibility.
+        // This dispatcher drives form state, including off-screen controls.
+        ui.onNodeWithText(label).assertExists()
+    }
+
+    private fun tapBatch(label:String) {
+        revealBatch(label)
+        ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+    }
+
+    private fun toggleBatch(i:Int) {
+        ui.onAllNodes(isToggleable())[i].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+    }
+    private fun reachCompletionForm() {
+        prepareBatch()
+        click("Настройки")
+        tapBatch("Производство")
+        tapBatch("Работы и выпуск")
+        tapBatch("Моя сборка · 1 · batch · В работе")
+        tapBatch("Завершить этап")
+        awaitText("Фактический расход")
+        toggleBatch(1)
+        awaitText("Расход 2 · остаток 0 шт")
+    }
+
+    @Test fun openMaterialDrillDownHidesTheLaterLossAndReturnsToTheSamePeriod() {
+        prepareBatch()
+        val db=(ui.activity.application as PilotApplication).db
+        val source=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val batch=db.workshopDao().batches().single()
+            val raw=db.stockDao().items().single().id
+            val loss=Completion("gap",batch.id,1,"2026-04-04",700,"Апрельский брак",totalLoss=true)
+            Workshop(db).finish(batch,loss,listOf(Usage(loss.id,raw,"2")),emptyList(),"2026-03-31")
+            db.analytics().materialPeriod("2026-03-01","2026-03-31",methods.first()).closing.single()
         }
-        fun tap(label:String) {
-            reveal(label)
-            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        }
-        fun toggle(i:Int) {
-            ui.onAllNodes(isToggleable())[i].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        fun period(first:String,last:String) {
+            listOf(first,last).forEachIndexed {index,value->
+                ui.onAllNodes(hasSetTextAction())[index]
+                    .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
+                        check(enter(androidx.compose.ui.text.AnnotatedString(value)))
+                    }
+                ui.mainClock.advanceTimeBy(100)
+            }
+            tapBatch("Рассчитать")
         }
         click("Настройки")
-        tap("Производство")
-        tap("Работы и выпуск")
-        tap("Моя сборка · 1 · batch · В работе")
-        tap("Завершить этап")
-        awaitText("Фактический расход")
-        toggle(1)
-        awaitText("Расход 2 · остаток 0 шт")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Производство")
+        period("01.03.2026","31.03.2026")
+        tapBatch("Сырьё до закрытия этапа · 10,00 ₽")
+        tapBatch("31.03.2026 · "+source.title+" · 10,00 ₽")
+        revealBatch("Списание 31.03.2026 · 2 → 0 шт")
+        revealBatch("На конец периода этап не закрыт. На прибыль это списание пока не влияет.")
+        ui.onNodeWithText("Апрельский брак").assertDoesNotExist()
+        ui.onNodeWithText("04.04.2026",substring=true).assertDoesNotExist()
+        tapBatch("Назад")
+        revealBatch("Расшифровка · 10,00 ₽")
+        tapBatch("Назад")
+        revealBatch("Списано сырья за период · 10,00 ₽")
+        period("01.04.2026","04.04.2026")
+        revealBatch("Влияние потерь на прибыль · "+rubles(-1700L))
+        tapBatch("Сырьё на начало периода · 10,00 ₽")
+        tapBatch("31.03.2026 · "+source.title.substringBefore(" · без влияния")+" · 10,00 ₽")
+        revealBatch("Апрельский брак")
+        revealBatch("Материалы и прямые затраты · 17,00 ₽")
+        revealBatch("Источник · Начальный остаток · 29.03.2026")
+        repeat(2) {tapBatch("Назад")}
+        tapBatch("Из чего сложилась стоимость")
+        tapBatch("Источник сырья")
+        revealBatch("Источник · Начальный остаток · 29.03.2026")
+        tapBatch("Скрыть источник")
+        revealBatch("Источник сырья")
+        ui.onNodeWithText("Источник · Начальный остаток · 29.03.2026").assertDoesNotExist()
+        tapBatch("Назад")
+        revealBatch("Настройки")
+    }
+
+    @Test fun lossFormChecksEarlierIssueDateBeforePosting() {
+        val db=(ui.activity.application as PilotApplication).db
+        reachCompletionForm()
+        toggleBatch(3)
+        revealBatch("Дата расхода сырья · если раньше")
+        fun enterField(index:Int,value:String) {
+            ui.onAllNodes(hasSetTextAction())[index].assertExists()
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
+                    check(enter(androidx.compose.ui.text.AnnotatedString(value)))
+                }
+        }
+        enterField(0,dateLabel("2026-04-04"))
+        enterField(3,dateLabel("2026-04-05"))
+        enterField(5,"Сверка")
+        tapBatch("Проверить и провести")
+        revealBatch("Дата расхода должна совпадать с датой этапа или предшествовать подтверждению полной потери.")
+        tapBatch("Вернуться")
+        enterField(3,dateLabel("2026-03-31"))
+        tapBatch("Проверить и провести")
+        revealBatch(lossDates("2026-03-31","2026-04-04"))
+        tapBatch("Провести")
+        revealBatch("Исправить последний проведённый этап")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.workshopDao().finished().single().day=="2026-04-04")
+            check(db.stockDao().moves().single {it.reason==USE}.day=="2026-03-31")
+        }
+    }
+
+    @Test fun inspectProductionRetainsExtrasAfterLossToggleAndBack() {
+        val db=(ui.activity.application as PilotApplication).db
+        reachCompletionForm()
         // Set the amount without keeping the keyboard open while the field
         // is hidden and restored. The device test uses keyboard input.
         ui.onAllNodes(hasSetTextAction())[5].assertExists()
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
                 check(enter(androidx.compose.ui.text.AnnotatedString("7,50")))
             }
-        toggle(3)
+        toggleBatch(3)
         ui.onNodeWithText("Доплаты за отдельные изделия",substring=true).assertExists()
-        toggle(3)
-        reveal("7,50")
-        tap("Назад")
-        tap("Продолжить ввод")
-        tap("Проверить и провести")
-        reveal("Себестоимость выпуска · 17,50 ₽")
-        tap("Вернуться")
-        reveal("7,50")
-        tap("Проверить и провести")
-        tap("Провести")
-        reveal("Исправить последний проведённый этап")
+        toggleBatch(3)
+        revealBatch("7,50")
+        tapBatch("Назад")
+        tapBatch("Продолжить ввод")
+        tapBatch("Проверить и провести")
+        revealBatch("Себестоимость выпуска · 17,50 ₽")
+        tapBatch("Вернуться")
+        revealBatch("7,50")
+        tapBatch("Проверить и провести")
+        tapBatch("Провести")
+        revealBatch("Исправить последний проведённый этап")
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
             check(db.workshopDao().finished().size==1)
             check(db.stockDao().snapshot(db.catalogDao().catalog()).active().single().remainingCost==1750L)
         }
+    }
+
+    @Test fun boxedPriceIsConsistentFromQuoteToShipment() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val item=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("buyer","Киоск",city="Город",customer=true))
+            val catalog=db.catalogDao()
+            catalog.seed()
+            catalog.addUnit(Measure("коробка","Количество","100",0))
+            val v=Variant("goods","pack",1,"Упаковка","354","коробка")
+            catalog.createVariant(v,emptyMap())
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Склад"))
+            val id=stock.receive("r",v.id,"s",day,"",START_STOCK,listOf(Intake("249",24900))).single()
+            val book=stock.snapshot(catalog.catalog())
+            check(book.quote(v,book.active()).second==88146L)
+            id
+        }
+        fun reveal(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            val node=ui.onNodeWithText(label)
+            // Advance the Compose test clock between bounded scroll gestures.
+            // A synchronous scroll-to loop can stall on StandardTestDispatcher.
+            for(step in 0 until 16) {
+                if(node.isDisplayed()) break
+                ui.onNode(hasScrollAction() and hasAnyDescendant(hasText(label)))
+                    .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) {
+                        it(0f,320f)
+                    }
+                ui.mainClock.advanceTimeBy(200)
+            }
+            node.assertIsDisplayed()
+        }
+        fun tap(label:String) {
+            reveal(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Продажи и услуги")
+        tap("Киоск · Город")
+        tap("Прямая продажа")
+        tap("Переключить на · коробка")
+        ui.onAllNodes(hasSetTextAction())[3].performTextReplacement("0,5")
+        ui.onNodeWithText("Добавить строку").assertIsNotEnabled()
+        ui.onAllNodes(hasSetTextAction())[3].performTextReplacement("2")
+        reveal("К отгрузке · 200 шт")
+        tap("Переключить на · шт")
+        ui.onAllNodes(hasSetTextAction())[3].assertTextContains("200")
+        tap("Переключить на · коробка")
+        reveal("По каталогу · 354 ₽/коробка · 708,00 ₽")
+        tap("Добавить строку")
+        reveal("Указано строк 1 · 708,00 ₽")
+        tap("Открыть продажу")
+        reveal("Отгрузить")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val s=db.salesState()
+            val d=s.data.deals.single()
+            val line=s.sold(d.id).single()
+            check(line.quantity=="200" && line.unit=="шт" && line.price=="3,54")
+            check(s.result(d).due==70800L)
+            Sales(db).deliver(Handover("shipment",d.id,day,"s"),mapOf(item to line.quantity))
+            val after=db.salesState()
+            check(after.pending(line).signum()==0)
+            check(after.stock.active().single().quantity.label()=="49")
+            check(after.stock.quote(after.trade.item(line.variant),after.stock.active()).second==17346L)
+        }
+    }
+
+    @Test fun maturityDialogSeparatesAccruedInterestFromTheActualReturn() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("card",1,DEPOSIT,"out","2024-01-30","2024-01-31",
+            "30.01.2024 31.01.2024 10",calendar=365,capitalise=true)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("out","Получатель","RUB",0,c.start))
+            dao.saveContract(c)
+            dao.settle("card",1,c.end,c.end,500,0,"Фактические проценты")
+        }
+        click("Настройки")
+        tapBatch("Банковские продукты")
+        tapBatch("Закрыть вклад")
+        revealBatch("Подтверждено процентов к дате возврата · 5,00 RUB")
+        revealBatch("Перевод на счёт «Получатель» · 10005,00 RUB")
+        tapBatch("Закрыть")
+        // Let Compose process the Room invalidation before querying the DAO.
+        // The archived deposit disappears and the next wallet becomes active.
+        revealBatch("Счёт · Наличные")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val ledger=db.journal().ledger()
+            check(ledger.payment("card","CLOSE")?.received==1000500L)
+            check(ledger.balances["out"]==1000500L && ledger.balances["card"]==0L)
+        }
+    }
+
+    @Test fun calendarHidesFutureMoneyAndOpensTheChosenCardAndPeriod() {
+        val db=(ui.activity.application as PilotApplication).db
+        val jan=Contract("extra",1,CREDIT,"card","2024-01-01","2024-01-31",minimumDue=32500,
+            due="2024-02-05",graceAmount=70000,graceDate="2024-02-20")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("extra","Вторая карта","RUB",-100000,jan.start,type=CREDIT))
+            dao.saveContract(jan)
+            dao.settle("extra",1,jan.end,"2024-02-06",32500,100,"")
+            dao.saveContract(jan.copy(version=2,start="2024-02-01",end="2024-02-29",
+                minimumDue=50000,due="2024-03-05",graceDate="2024-03-20"))
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Банковские продукты")
+        tap("Сроки по всем картам")
+        find("Показать сроки")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("05.02.2024")
+        tap("Показать сроки")
+        find("Осталось на выбранную дату · 325,00 RUB")
+        find("На 05.02.2024 не хватало 325,00 RUB")
+        ui.onNodeWithText("Зачислено на 05.02.2024 · 325,00 RUB").assertDoesNotExist()
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("06.02.2024")
+        tap("Показать сроки")
+        find("Зачислено на 06.02.2024 · 325,00 RUB")
+        find("Осталось на выбранную дату · 0,00 RUB")
+        find("На 05.02.2024 не хватало 325,00 RUB")
+        tap("Вся выписка · Вторая карта · 31.01.2024")
+        find("Выписка 2 из 2 · сначала новые")
+        find("Зачислено по выписке · 325,00 RUB")
+    }
+
+    @Test fun switchingCardStatementsKeepsPaymentWithTheChosenMonth() {
+        val db=(ui.activity.application as PilotApplication).db
+        val first=Contract("card",1,CREDIT,"source","2024-01-01","2024-01-31",minimumDue=32500,
+            due="2024-02-05",graceAmount=70000,graceDate="2024-02-20")
+        val second=first.copy(version=2,other="second",start="2024-02-01",end="2024-02-29",
+            minimumDue=55000,due="2024-03-05",graceDate="2024-03-20")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("source","Счёт А","RUB",100000,first.start))
+            dao.addWallet(Wallet("second","Счёт Б","RUB",100000,first.start))
+            dao.saveContract(first)
+            dao.saveContract(second)
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).assertExists()
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Банковские продукты")
+        find("Откуда погашать · Счёт Б")
+        tap("Предыдущая выписка")
+        find("Откуда погашать · Счёт А")
+        tap("Внести платёж")
+        find("Списание со счёта · Счёт А")
+        find("По плану 325,00 RUB")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("06.02.2024")
+        tap("Подтвердить по выписке")
+        find("Зачислено по выписке · 325,00 RUB")
+        find("Разница до обязательной суммы на дату платежа · 325,00")
+        find("Разница до суммы для льготы на её дату · 375,00")
+        tap("Следующая выписка")
+        find("Зачислено по выписке · 0,00 RUB")
+        find("Откуда погашать · Счёт Б")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val ledger=db.journal().ledger()
+            check(ledger.live.single().wallet=="source" && ledger.live.single().target=="card")
+            check(first.cardProgress(ledger).paid()==32500L && second.cardProgress(ledger).paid()==0L)
+        }
+    }
+
+    @Test fun taxDebtReportOpensPersonalPaymentsAndHidesBalancesForOneBuyer() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-31"
+        val bill=TaxBill("personal",1,false,regimes[3],"Сверка вклада","2024-01-01","2024-02-29",
+            day,"Личное",9000L,source="Уведомление",confirmed=true)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("buyer","Заказчик",supplier=false,customer=true))
+            val tax=TaxBook(db)
+            tax.record(bill,emptyList())
+            tax.pay(SettlementInput("","2024-03-05",1250L,"card"),mapOf(bill.id to 1250L))
+            tax.pay(SettlementInput("","2024-04-03",7750L,"card"),mapOf(bill.id to 7750L))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Долги")
+        revealBatch("Покупатель на дату · Все")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("31.03.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("31.03.2024")
+        tapBatch("Рассчитать")
+        revealBatch("Личные · К оплате · 77,50 ₽")
+        tapBatch("Личные · В том числе срок в этот день · 77,50 ₽")
+        tapBatch("31.03.2024 · Сверка вклада · "+bill.regime+" · срок 31.03.2024 · 77,50 ₽")
+        revealBatch("Личное обязательство")
+        revealBatch("Оплачено · 12,50 ₽")
+        revealBatch("К оплате · 77,50 ₽")
+        ui.onNodeWithText("03.04.2024",substring=true).assertDoesNotExist()
+        tapBatch("Назад")
+        revealBatch("Расшифровка · 77,50 ₽")
+        tapBatch("Назад")
+        revealBatch("Налоги и взносы на 31.03.2024")
+        tapBatch("Покупатель на дату · Все")
+        tapBatch("Заказчик")
+        tapBatch("Рассчитать")
+        revealBatch("Покупатели на 31.03.2024")
+        ui.onNodeWithText("Налоги и взносы на 31.03.2024").assertDoesNotExist()
+    }
+
+    @Test fun cardDebtReportOpensOnlyCreditsThroughClosingAndRetainsDate() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("cc",1,CREDIT,"card","2024-01-01","2024-01-31",minimumDue=35000,
+            due="2024-02-01",graceAmount=90000,graceDate="2024-02-20")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("cc","Резерв","RUB",-90000,c.start,type=CREDIT))
+            dao.saveContract(c)
+            dao.settle(c.wallet,1,c.end,c.due,10000,150,"Часть")
+            dao.settle(c.wallet,1,c.end+"/2",c.graceDate,80000,0,"Остаток")
+            db.tradeDao().saveParty(Party("buyer","Заказчик",supplier=false,customer=true))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Долги")
+        revealBatch("Покупатель на дату · Все")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("02.02.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("05.02.2024")
+        tapBatch("Рассчитать")
+        revealBatch("Кредитные карты на 05.02.2024")
+        revealBatch("Остаток обязательного платежа · 250,00 RUB")
+        revealBatch("До суммы для льготы · 800,00 RUB")
+        tapBatch("Резерв · выписка 31.01.2024")
+        revealBatch("Зачислено на 05.02.2024 · 100,00 RUB")
+        ui.onNodeWithText("20.02.2024 · +800,00 RUB").assertDoesNotExist()
+        tapBatch("01.02.2024 · +100,00 RUB")
+        revealBatch("Зачисление от 01.02.2024")
+        revealBatch("Комиссия · 1,50 RUB")
+        tapBatch("Назад")
+        revealBatch("На 01.02.2024 не хватало 250,00 RUB")
+        tapBatch("Назад")
+        revealBatch("Кредитные карты на 05.02.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("20.02.2024")
+        tapBatch("Рассчитать")
+        revealBatch("Кредитные карты на 20.02.2024")
+        revealBatch("До суммы для льготы · 0,00 RUB")
+        tapBatch("Резерв · выписка 31.01.2024")
+        revealBatch("Зачислено на 20.02.2024 · 900,00 RUB")
+        revealBatch("На 01.02.2024 не хватало 250,00 RUB")
+        revealBatch("К 20.02.2024 сумма внесена")
+        tapBatch("Назад")
+        tapBatch("Покупатель на дату · Все")
+        tapBatch("Заказчик")
+        tapBatch("Рассчитать")
+        revealBatch("Покупатели на 20.02.2024")
+        ui.onNodeWithText("Кредитные карты на 20.02.2024").assertDoesNotExist()
+    }
+
+    @Test fun importedLoanReportUsesTheSelectedClosingDayOnScreenAndInExcel() {
+        val app=ui.activity.application as PilotApplication
+        val db=app.db
+        val name=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val clean=androidx.room.Room.inMemoryDatabaseBuilder(app,PilotDb::class.java).build()
+            try {
+                val options=Cutover("2026-12-30",2026,"Склад","Europe/Moscow",emptyMap())
+                val review=clean.migrate(app,financeLoanSample,true,options)
+                val loans=review.archive.filter {it.type==LOAN_REVIEW}.map {it.line}.toSet()
+                check(loans.size==2)
+                val trial=clean.migrate(app,financeLoanSample,true,options.copy(loans=loans))
+                db.replace(db.inspect(trial.trial.next))
+            } finally {clean.close()}
+            val a=db.analytics()
+            val from="2024-01-01"
+            val before=statementRows(a,from,from,methods.first())
+            val after=statementRows(a,from,"2024-01-02",methods.first())
+            check(before.table("Займы · я должен").rows.single()[2]=="700.00")
+            check(after.table("Займы · я должен").rows.isEmpty())
+            a.book.wallets.first {it.id=="loan-in"}.name
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Долги")
+        find("Мне должны · 300,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("01.01.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("01.01.2024")
+        tap("Рассчитать")
+        tap("Я должен · 700,00 ₽")
+        tap("01.01.2024 · "+name+" · 700,00 ₽")
+        find("Расчёты с даты открытия. Плюс увеличивает сумму к получению или уменьшает долг.")
+        tap("Назад")
+        find("Расшифровка · 700,00 ₽")
+        tap("Назад")
+        find("Займы из FinancePM на 01.01.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("02.01.2024")
+        tap("Рассчитать")
+        find("Займы из FinancePM на 02.01.2024")
+        find("Я должен · 0,00 ₽")
+        find("Мне должны · 300,00 ₽")
+        find("Закрыто или без остатка · 1")
+        tap("Назад")
+        find("Настройки")
+        ui.waitForIdle()
+    }
+
+    @Test fun hourlyRateOpensProfitAndMissingWorkShowsItsSource() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.journal().commit(Draft(kind=0,wallet="card",label="Аренда",business=true,amount="300",day=day))
+            db.workshopDao().record(WorkLog("one","Маршрут",day,"Поездка",90))
+            db.workshopDao().record(WorkLog("two","Заказ 12",day,"Звонок",null,"Уточнение"))
+        }
+        fun reveal(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            val node=ui.onNodeWithText(label)
+            if(!node.isDisplayed()) {
+                // The sheet restores its previous scroll position after detail navigation.
+                // Start at the top, then advance the Compose clock between bounded scrolls.
+                val panel=ui.onNode(hasScrollAction() and hasAnyDescendant(hasText(label)))
+                for(step in 0..24) {
+                    if(node.isDisplayed()) break
+                    panel.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) {
+                        it(0f,if(step==0) -12000f else 280f)
+                    }
+                    ui.mainClock.advanceTimeBy(200)
+                }
+            }
+            node.assertIsDisplayed()
+        }
+        fun tap(label:String) {
+            reveal(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Время по датам работ · 1 ч 30 мин")
+        reveal("Поездка · 90 мин")
+        reveal("Только без длительности · 1")
+        ui.onAllNodes(isToggleable()).onLast()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        tap("Звонок · без длительности · 1")
+        reveal("Основание · Заказ 12")
+        ui.onNodeWithText("Поездка · 90 мин").assertDoesNotExist()
+        tap("После налогов за час · -200,00 ₽")
+        reveal("Расшифровка · -300,00 ₽")
+        tap("Назад")
+        reveal("После налогов за час · -200,00 ₽")
+        reveal("Основание · Заказ 12")
+        tap("Назад")
+        awaitText("Настройки")
+        ui.waitForIdle()
+    }
+
+    @Test fun citySummaryKeepsCutoffOnDrillDownAndSeparatesUnappliedMoney() {
+        val db=(ui.activity.application as PilotApplication).db
+        val first="2024-01-10"
+        val end="2024-01-31"
+        val next="2024-02-04"
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("person","Покупатель",city="Город",customer=true))
+            val sales=Sales(db)
+            sales.receipt("person",SettlementInput("",first,13500L,"card"),emptyMap())
+            val deal=Deal("visit","person",first,service="Консультация")
+            sales.create(deal,listOf(Sold(deal.id,"service","1","900","услуга")))
+            sales.deliver(Handover("completed",deal.id,first),emptyMap())
+            sales.receipt("person",SettlementInput("",first,20000L,"card"),mapOf(deal.id to 20000L))
+            sales.receipt("person",SettlementInput("",next,70000L,"card"),mapOf(deal.id to 70000L))
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Клиенты")
+        tap("Сгруппировать по · Клиент")
+        tap("Город")
+        find("Осталось по сделкам на дату · 0,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement(dateLabel(end))
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(end))
+        tap("Рассчитать")
+        find("Свободные авансы на дату · 135,00 ₽")
+        tap("Осталось по сделкам на дату · 700,00 ₽")
+        tap(dateLabel(first)+" · Покупатель · Консультация · visit · 700,00 ₽")
+        find("Зачтено · 200,00 ₽ · остаток · 700,00 ₽")
+        find("На "+dateLabel(end))
+        ui.onNodeWithText(dateLabel(next),substring=true).assertDoesNotExist()
+        tap("Назад")
+        find("Расшифровка · 700,00 ₽")
+        tap("Назад")
+        find("Сгруппировать по · Город")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(next))
+        tap("Рассчитать")
+        find("Поступило с авансами · 700,00 ₽")
+        find("Осталось по сделкам на дату · 0,00 ₽")
+        tap("Назад")
+        find("Настройки")
+        ui.waitForIdle()
+    }
+
+    @Test fun closingCustomerDebtOpensOnlyReceiptsThroughTheSelectedDay() {
+        val db=(ui.activity.application as PilotApplication).db
+        val first="2024-01-10"
+        val end="2024-01-31"
+        val next="2024-02-04"
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("person","Покупатель",customer=true))
+            val sales=Sales(db)
+            val deal=Deal("visit","person",first,service="Консультация")
+            sales.create(deal,listOf(Sold(deal.id,"service","1","900","услуга")))
+            sales.deliver(Handover("completed",deal.id,first),emptyMap())
+            sales.receipt("person",SettlementInput("",first,20000L,"card"),mapOf(deal.id to 20000L))
+            sales.receipt("person",SettlementInput("",next,70000L,"card"),mapOf(deal.id to 70000L))
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Долги")
+        find("Осталось по сделкам на дату · 0,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement(dateLabel(end))
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(end))
+        tap("Рассчитать")
+        tap("Осталось по сделкам на дату · 700,00 ₽")
+        tap(dateLabel(first)+" · Покупатель · Консультация · visit · 700,00 ₽")
+        find("Зачтено · 200,00 ₽ · остаток · 700,00 ₽")
+        find("На "+dateLabel(end))
+        ui.onNodeWithText(dateLabel(next),substring=true).assertDoesNotExist()
+        tap("Назад")
+        find("Расшифровка · 700,00 ₽")
+        tap("Назад")
+        find("Покупатели на "+dateLabel(end))
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(next))
+        tap("Рассчитать")
+        find("Покупатели на "+dateLabel(next))
+        find("Осталось по сделкам на дату · 0,00 ₽")
+        tap("Назад")
+        find("Настройки")
+        ui.waitForIdle()
+    }
+
+    @Test fun supplierDebtDetailsRespectTheLastDayOfTheReport() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-01-10"
+        val end="2024-01-31"
+        val after="2024-02-08"
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("p","Оптовик"))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Лента","200","шт"),emptyMap())
+            db.stockDao().savePlace(Place("s","Ангар"))
+            val p=Purchases(db)
+            p.receive(Purchase("bill",1,"p",null,"s",day,0L),listOf(PurchasePart("v",listOf("4"),80000L)))
+            val credit=db.supplierAdvance("p",SettlementInput(SUPPLIER_CASH,day,10000L,"card"))
+            db.distributeSupplierPayment(credit,emptyList(),listOf(SupplierShare(credit,"bill","Товар",10000L)))
+            p.pay("bill",SettlementInput("Товар",after,70000L,"card"))
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Долги")
+        find("Долг по закупкам на дату · 0,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement(dateLabel(end))
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(end))
+        tap("Рассчитать")
+        tap("Долг по закупкам на дату · 700,00 ₽")
+        tap(dateLabel(day)+" · Оптовик · Товар · bill · 700,00 ₽")
+        find("На "+dateLabel(end)+" · остаток 700,00 ₽")
+        ui.onNodeWithText("зачтено из аванса",substring=true).assertExists()
+        ui.onNodeWithText(dateLabel(after),substring=true).assertDoesNotExist()
+        tap("Назад")
+        find("Расшифровка · 700,00 ₽")
+        tap("Назад")
+        find("Закупки на "+dateLabel(end))
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(after))
+        tap("Рассчитать")
+        find("Закупки на "+dateLabel(after))
+        find("Долг по закупкам на дату · 0,00 ₽")
+        tap("Назад")
+        find("Настройки")
+        ui.waitForIdle()
+    }
+
+    @Test fun paidTripOpensReceiptAndOriginalPostingWithoutCreatingAnotherExpense() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val fuel=Draft(kind=0,wallet="card",amount="3500",day=day,business=true,label="Поездка за плёнкой")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","film",1,"Рукав","295","кг"),
+                mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            db.stockDao().savePlace(Place("s","Ангар"))
+            db.tradeDao().saveParty(Party("p","Поставщик"))
+            db.tradeDao().saveParty(Party("c","Заправка"))
+            db.journal().commit(fuel)
+            Purchases(db).receive(Purchase("trip",1,"p","c","s",day,350000L),
+                listOf(PurchasePart("v",listOf("90","110"),3600000L)),
+                listOf(SettlementInput("Доставка",day,350000L,"card",fuel.document)))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Долги")
+        revealBatch("К оплате за доставку до склада · 0,00 ₽")
+        revealBatch("Зачтено за доставку до склада · 3500,00 ₽")
+        tapBatch("По принятым накладным · 3500,00 ₽")
+        tapBatch(dateLabel(day)+" · Заправка · до склада · trip · 3500,00 ₽")
+        revealBatch("Масса · 200 кг · доставка 17,50 ₽/кг")
+        revealBatch("200 кг · с доставкой 39500,00 ₽")
+        revealBatch("Себестоимость по строке · 197,50 ₽/кг")
+        revealBatch("На "+dateLabel(day)+" · остаток 0,00 ₽")
+        tapBatch("Открыть платёж · Поездка за плёнкой · 3500,00 ₽")
+        revealBatch("Документ "+fuel.document)
+        revealBatch("Карта · -3500,00 RUB")
+        tapBatch("Назад")
+        revealBatch("Закупка trip · версия 1")
+        tapBatch("Назад")
+        revealBatch("Расшифровка · 3500,00 ₽")
+        tapBatch("Назад")
+        revealBatch("Доставка до склада на "+dateLabel(day))
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val ledger=db.journal().ledger()
+            check(ledger.live.single().revision.document==fuel.document && ledger.balances["card"]==650000L)
+            check(db.analytics().report(day,day,methods.first()).common.isEmpty())
+            check(db.stockDao().items().sumOf {requireNotNull(it.cost)}==3950000L)
+        }
+    }
+
+    @Test fun carrierBalanceOpensDealWithOnlyThePaymentsMadeByMonthEnd() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-01-10"
+        val end="2024-01-31"
+        val next="2024-02-10"
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("u","Магазин",customer=true))
+            val sales=Sales(db)
+            val d=Deal("visit","u",day,service="Выезд",freight=40000L,compensation=15000L,carrier="Курьер",kg="130")
+            sales.create(d,listOf(Sold(d.id,"work","1","1000","услуга")))
+            sales.payFreight(d.id,SettlementInput(OUTBOUND_FREIGHT,day,12500L,"card"))
+            sales.payFreight(d.id,SettlementInput(OUTBOUND_FREIGHT,next,27500L,"card"))
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Долги")
+        find("Осталось перевозчикам · 0,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement(dateLabel(end))
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(end))
+        tap("Рассчитать")
+        find("Затраты ИП после согласованного возмещения · 250,00 ₽")
+        tap("Осталось перевозчикам · 275,00 ₽")
+        tap(dateLabel(day)+" · Курьер · Магазин · visit · 275,00 ₽")
+        find("Перевозчику уплачено · 125,00 ₽ · осталось 275,00 ₽")
+        find("Затраты ИП с учётом договорённости · 250,00 ₽")
+        ui.onNodeWithText(dateLabel(next),substring=true).assertDoesNotExist()
+        tap("Назад")
+        find("Расшифровка · 275,00 ₽")
+        tap("Назад")
+        find("Отправки клиентам на "+dateLabel(end))
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(dateLabel(next))
+        tap("Рассчитать")
+        find("Отправки клиентам на "+dateLabel(next))
+        find("Осталось перевозчикам · 0,00 ₽")
+        tap("Назад")
+        find("Настройки")
+        ui.waitForIdle()
+    }
+
+    @Test fun compareTaxDecisionsUsesRecordedAmountsAndFiltersLaterChanges() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-01"
+        val h=TaxBill("review",1,true,regimes[0],"Тест сверки",day,day,"2024-03-31","Торговля",1000,source="Документ")
+        val cost=Draft(kind=0,wallet="card",day=day,business=true,amount="900",label="Поставка")
+        val cash=Draft(kind=1,wallet="card",day=day,business=true,amount="1200",label="Покупатель")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val j=db.journal()
+            val t=TaxBook(db)
+            check(j.commit(cost))
+            check(j.commit(cash))
+            val expense=TaxBasis(h.id,1,cost.document,1,40000,true,"Часть расхода")
+            val income=TaxBasis(h.id,1,cash.document,1,120000,true,"Выписка")
+            t.record(h,listOf(expense,income))
+            check(j.commit(j.history(cash.document).first().edit().copy(amount="1500")))
+            t.record(h.copy(version=2,adjustment=850,reason="Повторная сверка"),listOf(
+                expense.copy(version=2),income.copy(version=2,revision=2,amount=140000,reason="По документу")))
+            check(j.commit(j.history(cash.document).first().edit().copy(amount="1600")))
+        }
+        click("Настройки")
+        tapBatch("Налоги")
+        tapBatch("31.03.2024 · ИП · Тест сверки · Осталось 8,50 ₽")
+        tapBatch("Сравнить версии 1 и 2")
+        revealBatch("Изменение начисления · -1,50 ₽")
+        revealBatch("Изменение разницы доходов и расходов · 200,00 ₽")
+        revealBatch("Итог версии 1 · 10,00 ₽")
+        revealBatch("Итог версии 2 · 8,50 ₽")
+        revealBatch("После версии 2 изменено или отменено в журнале · 1")
+        revealBatch("Показано · 2 из 2")
+        tapBatch("Показать · Все строки")
+        tapBatch("Изменено в журнале")
+        revealBatch("Показано · 1 из 2")
+        revealBatch("Поступление · 1200,00 ₽")
+        revealBatch("Поступление · 1500,00 ₽")
+        revealBatch("Включено · 1400,00 ₽ · По документу")
+        revealBatch("Сейчас в журнале · версия 3 · 01.03.2024")
+        ui.onNodeWithText("Поставка",substring=true).assertDoesNotExist()
+        tapBatch("Назад")
+        tapBatch("Исходные операции версии 1")
+        revealBatch("Итог версии 1 · 10,00 ₽")
+        ui.onNodeWithText("Итог версии 2 · 8,50 ₽").assertDoesNotExist()
+        tapBatch("Назад")
+        revealBatch("Уточнить начисление")
+    }
+
+    @Test fun reviewArchiveOnlySettingsOpensPlansAndPhotoWarnings() {
+        val db=(ui.activity.application as PilotApplication).db
+        val a=SourceRow("pm-demo",1,"",REVIEW,"""{"id":"31","name":"Связь"}""","plan_operations · Только архив, без движений")
+        val b=SourceRow("pm-demo",2,"",REVIEW,"""{"id":"32"}""","transaction_photos · Только архив, без движений")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.sourceDao().store(listOf(a,b))
+        }
+        click("Настройки")
+        tapBatch("Excel, PDF и полная копия")
+        tapBatch("Архив и спорные строки")
+        revealBatch("Только в архиве FinancePM · строк 2")
+        revealBatch("Сохраните оригиналы фотографий отдельно.")
+        tapBatch("Что проверить после переноса")
+        tapBatch("Планы без проводки · 1")
+        revealBatch("План · ID 31 · Связь")
+        revealBatch("Строк 1 · страница 1 из 1")
+        tapBatch("Ссылки на фотографии · 1")
+        revealBatch("Запись о фотографии · ID 32")
+        ui.onNodeWithText("План · ID 31 · Связь").assertDoesNotExist()
+        tapBatch("Снять отбор по замечанию")
+        revealBatch("Строк 2 · страница 1 из 1")
+        tapBatch("Закрыть архив")
+        revealBatch("Проверить financePM.data")
     }
 }

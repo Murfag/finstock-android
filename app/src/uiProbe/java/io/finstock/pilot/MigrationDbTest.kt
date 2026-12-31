@@ -87,22 +87,7 @@ class MigrationDbTest {
     }
 
     @Test fun optInLoansRequireCompleteLinksAndNeverEnterIncome()=runBlocking {
-        val raw="""{"version":2,
-            "accounts":[{"id":11,"name":"Дом","active":1,"currencyId":1,"balance":"10000.0"}],
-            "currencies":[{"id":1,"shortName":"руб.","point":0}],
-            "categories":[],"transfers":[],
-            "arrears":[{"id":"out","available":1,"accountId":11,"name":"Выданный"},
-                {"id":"in","available":1,"accountId":11,"name":"Полученный"}],
-            "transactions":[
-                {"id":"a","available":1,"source":2,"type":2,"sum":"500","date":"1704067200000","accountId":11},
-                {"id":"b","available":1,"source":3,"type":1,"sum":"200","date":"1704067300000","accountId":11},
-                {"id":"c","available":1,"source":2,"type":1,"sum":"700","date":"1704067400000","accountId":11},
-                {"id":"d","available":1,"source":3,"type":2,"sum":"700","date":"1704153900000","accountId":11}],
-            "arrear_transaction_relations":[
-                {"id":1,"arrearId":"out","transactionId":"a"},
-                {"id":2,"arrearId":"out","transactionId":"b"},
-                {"id":3,"arrearId":"in","transactionId":"c"},
-                {"id":4,"arrearId":"in","transactionId":"d"}]}"""
+        val raw=financeLoanSample
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {
             val review=db.migrate(context,raw,true,opts)
@@ -121,6 +106,19 @@ class MigrationDbTest {
             check(loanFlow.incoming.pmMoney()=="900,00" && loanFlow.outgoing.pmMoney()=="1200,00")
             check(transfer.statements.single().closing==970000L)
             db.replace(transfer.trial)
+            val source=db.exportAll()
+            val crossed=source.copy(sheets=source.sheets.map {table->
+                if(table.name!="SourceRow") table else table.copy(rows=table.rows.map {row->
+                    val index=table.columns.indexOf("raw")
+                    row.toMutableList().apply {
+                        set(index,row[index]?.replace("\"arrearId\":\"out\"","\"arrearId\":\"in\""))
+                    }
+                })
+            })
+            check(crossed!=source)
+            val rejected=runCatching {db.inspect(crossed)}.exceptionOrNull()
+            check(rejected is ImportIssue && "SourceRow" in rejected.detail)
+            check(db.exportAll().sheets==source.sheets)
             val book=db.journal().ledger()
             check(book.balances==mapOf("pm-11" to 970000L,"loan-out" to 30000L,"loan-in" to 0L))
             check(book.wallets.single {it.archived}.id=="loan-in")
@@ -193,6 +191,55 @@ class MigrationDbTest {
             check(db.exportAll()==empty)
         } finally {db.close()}
     }
+    @Test fun archiveSizesPreserveMixedLengthsAndCorrectionsWithoutDoublingWeight()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="""05.08
+24,5см70мк
+3кг(100шт.20см;20шт.35см;15шт.20,0см)
+2кг(-30шт.20см)
+24.50см 70мкм 1,5кг(10шт.35см)
+24,5см80мк 1кг(5шт.40см)
+06.08
+3кг(50шт.20см)
+07.08.26
+24,5см70мк 4кг(10шт.20см)
+01.09
+24,5см70мк 5кг(15шт.35см)
+24,5см70мк 6кг"""
+            val preview=db.migrate(context,raw,false,opts)
+            check(preview.archive.single {it.line==10}.type==REVIEW)
+            check(archiveSizes(preview.archive).groups.sumOf {it.pieces}==165L)
+            val changes=opts.copy(edits=mapOf(4 to "2кг(30шт.20см)",9 to "07.08.2026"),massLines=setOf(13))
+            val ready=db.migrate(context,raw,false,changes)
+            check(ready.archive.single {it.line==8}.type==REVIEW)
+            check(ready.archive.single {it.line==13}.type==MASS_ARCHIVE)
+            val view=archiveSizes(ready.archive)
+            check(view.omitted==0 && view.groups.size==3 && view.groups.first().month=="2026-09")
+            val group=view.groups[1]
+            check(group.size==MaterialSize("24,5","70") && group.month=="2026-08")
+            check(group.kg.label()=="10,5" && group.pieces==185L && group.metres.label()=="41,5")
+            check(group.lengths.map {it.count}==listOf(155L,30L))
+            check(group.lengths.first().rows.map {it.line}==listOf(3,4,10))
+            check(group.lengths.last().rows.map {it.line}==listOf(3,5))
+            check(group.lengths.first().rows[1].raw.contains("-30шт"))
+            check(group.lengths.sumOf {it.metres}.compareTo(group.metres)==0)
+            check(view.groups.sumOf {it.kg}.label()=="16,5")
+            db.replace(ready.trial)
+            check(db.stockDao().items().isEmpty() && db.journal().ledger().live.isEmpty())
+            check(archiveSizes(db.sourceDao().rows())==view)
+            val restored=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+            try {
+                restored.replace(restored.inspect(Exchange.read(Exchange.write(db.exportAll()))))
+                check(archiveSizes(restored.sourceDao().rows())==view)
+            } finally {restored.close()}
+            check(db.migrate(context,raw,false,opts).trial.same)
+            val old=ready.archive.first {it.type==ARCHIVE}.copy(note="Неизвестные размеры")
+            check(archiveSizes(listOf(old)).omitted==1)
+        } finally {db.close()}
+    }
+
     @Test fun explicitChoiceForArchiveRemaindersDoesNotCreateStock()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {
@@ -551,6 +598,108 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+    @Test fun financeArchiveChecklistSurvivesExcelWithoutPostingExtraRows()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        val restored=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val raw=sample.replace("Поездки","Дом")
+                .replace("\"id\":\"a\"","\"id\":\"a\",\"name\":\""+"Х".repeat(257)+"\",\"customTag\":\"A\"")
+                .replace("\"id\":\"d\"","\"id\":\"d\",\"description\":\"Только на входящей стороне\"")
+                .dropLast(1)+""","plans":[{"id":91,"title":"Проверить бюджет"}]}"""
+            val trial=db.migrate(context,raw,true,opts)
+            fun signature(rows:List<SourceRow>)=financeChecks(rows).associate {group->
+                group.check to group.items.entries.associate {it.key.line to it.value}
+            }
+            val first=signature(trial.archive)
+            check(first.getValue(PmCheck.LABEL).size==1)
+            check(first.getValue(PmCheck.TEXT).size==2)
+            check("customTag" in first.getValue(PmCheck.EXTRA).values.single())
+            check(first.getValue(PmCheck.ARCHIVE).size==1 && first.getValue(PmCheck.LOAN).size==1)
+            check(db.journal().wallets().isEmpty())
+            db.replace(trial.trial)
+            val original=db.exportAll()
+            check(db.journal().ledger().live.size==3)
+            restored.replace(restored.inspect(Exchange.read(Exchange.write(original))))
+            val archived=restored.sourceDao().rows()
+            check(signature(archived)==first)
+            check(signature(archived+SourceRow("note-test",1,"",REVIEW,"Плёнка","text"))==first)
+            check(restored.migrate(context,raw,true,opts).trial.same)
+            check(restored.journal().ledger().live.size==3)
+            check(db.exportAll().sheets==original.sheets)
+        } finally {db.close();restored.close()}
+    }
+
+    @Test fun financeChecksSeparateManualReviewFromInactiveHistory()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            suspend fun types(raw:String)=financeChecks(db.migrate(context,raw,true,opts).archive).map {it.check}
+            check(PmCheck.MONEY in types(sample.replaceFirst("125.5","125.501")))
+            check(PmCheck.STATUS in types(sample.replaceFirst("\"available\":1,","")))
+            check(PmCheck.CATEGORY in types(sample.replaceFirst("\"categoryId\":2","\"categoryId\":9")))
+            check(PmCheck.LATER in types(sample.replaceFirst("1704067200000","1893456000000")))
+            val inactive=types(sample.replaceFirst("\"available\":1","\"available\":0"))
+            check(PmCheck.STATUS !in inactive && PmCheck.ARCHIVE !in inactive)
+            val currency=sample.replace("\"balance\":\"0.0\"","\"balance\":\"10.0\"")
+            check(PmCheck.BASIS in types(currency))
+            check(financeChecks(listOf(SourceRow("pm-sample",1,"",REVIEW,"broken","transactions"))).single().check==PmCheck.UNKNOWN)
+            check(db.journal().wallets().isEmpty())
+        } finally {db.close()}
+    }
+
+    @Test fun pmDayCutoffKeepsBothSidesOfMidnightAndOpposingMovements()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val archive=db.migrate(context,sample,true,opts).archive
+            val day=java.time.LocalDate.parse("2024-01-01")
+            val moscow=java.time.ZoneId.of(opts.zone)
+            val midnight=day.plusDays(1).atStartOfDay(moscow).toInstant().toEpochMilli()
+            val shift=sample.replaceFirst("1704067200000",midnight.toString())
+            val report=compareFinanceSource(archive,shift)
+            check(report.wallets.first().endsWith("движений 0,00 руб."))
+            val changed=report.cutoff.onDay(day,moscow).first()
+            check(changed.delta?.pmMoney()=="125,50")
+            check(changed.old?.closing?.pmMoney()=="1449,00" && changed.new?.closing?.pmMoney()=="1574,50")
+            check(changed.new?.later==1 && changed.new?.flow?.count==2)
+            check("Операция ID a" in changed.details.single() && "нет в срезе" in changed.details.single())
+            val utc=report.cutoff.onDay(day,java.time.ZoneOffset.UTC).first()
+            check(utc.delta?.pmMoney()=="0,00" && utc.different && utc.new?.later==0)
+            val lastInstant=compareFinanceSource(archive,sample.replaceFirst("1704067200000",(midnight-1).toString()))
+                .cutoff.onDay(day,moscow).first()
+            check(lastInstant.new?.later==0 && lastInstant.new?.closing==changed.old?.closing)
+            val offset=sample.replaceFirst("125.5","130.50").replaceFirst("125.5","120.50")
+            val opposite=compareFinanceSource(archive,offset).cutoff.onDay(day,moscow).first()
+            check(opposite.delta?.pmMoney()=="0,00" && opposite.different && opposite.details.size==2)
+            val same=compareFinanceSource(archive,sample.replace("125.5","125.50")).cutoff.onDay(day,moscow)
+            check(same.none {it.different} && same.last().new?.closing?.pmMoney()=="110,00")
+            val opening=compareFinanceSource(archive,sample.replace("10000.0","9999.50")).cutoff.onDay(day.minusDays(1),moscow).first()
+            check(opening.delta?.pmMoney()=="-0,50" && opening.different && opening.details.isEmpty())
+            check(db.journal().wallets().isEmpty())
+        } finally {db.close()}
+    }
+
+    @Test fun pmDayCutoffSeparatesAccountChangesFromMissingOrDisputedData()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val archive=db.migrate(context,sample,true,opts).archive
+            fun review(raw:String)=compareFinanceSource(archive,raw).cutoff.onDay(
+                java.time.LocalDate.parse("2024-01-02"),java.time.ZoneId.of(opts.zone))
+            val changed=review(sample.replaceFirst("\"accountId\":11","\"accountId\":12"))
+            check(changed.map {it.delta?.pmMoney()}==listOf("125,50","-125,50"))
+            check(changed.all {"Операция ID a" in it.details.single()})
+            val badDate=review(sample.replaceFirst("1704067200000","нет"))
+            check(badDate.first().delta==null && "дата" in badDate.first().problem)
+            check(!badDate.last().different)
+            val broken=sample.substringBefore("\"transfers\"")+"\"transfers\":[]}"
+            check(review(broken).all {it.delta==null && "перевода" in it.problem})
+            check(review(sample.replaceFirst("125.5","125.501")).first().delta==null)
+            check(review(sample.replaceFirst("\"available\":1","\"available\":2")).first().delta==null)
+            check(review(sample.replace("USD","EUR")).first().delta==null)
+            val inactive=review(sample.replaceFirst("\"available\":1","\"available\":0"))
+            check(inactive.first().delta?.pmMoney()=="125,50")
+            check(db.journal().wallets().isEmpty())
+        } finally {db.close()}
+    }
+
     @Test fun sourceComparisonIsIndependentOfLaterFinStockOperations()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {
@@ -791,6 +940,51 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+    @Test fun filmPropertiesSurvivePreviewCorrectionAndRepeat()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val raw="""ПНД ПОЛУПРОЗРАЧНАЯ вторичка полурукав
+14см45мк 300р/кг 4кг;4кг
+ПВД Непрозрачный белый рукав 14см45мк 300р/кг 5кг
+ПВД полотно первичное зелёное прозрачное 14см45мк 300р/кг 6кг
+ПВД прозрачная / непрозрачная
+14см45мк 300р/кг 7кг"""
+            val trial=db.migrate(context,raw,false,opts)
+            check(trial.counts.keys==setOf(2,3,4))
+            val disputed=trial.archive.single {it.line==6}
+            check(disputed.type==REVIEW && "Непрозрачная" in disputed.note)
+            val edit=opts.copy(edits=mapOf(5 to "ПВД не прозрачная"))
+            val accepted=db.migrate(context,raw,false,edit)
+            check(accepted.counts.keys==setOf(2,3,4,6))
+            check(accepted.archive.single {it.line==5}.raw==raw.lines()[4])
+            check(db.exportAll()==before)
+            db.replace(accepted.trial)
+            val catalog=db.catalogDao().catalog()
+            check(catalog.variants.size==4)
+            fun fields(prefix:String)=catalog.values.getValue(catalog.variants.single {it.name.startsWith(prefix)}.id)
+            val half=fields("ПНД")
+            check(half["clarity"]=="Полупрозрачная" && half["shape"]=="Полурукав" && half["grade"]=="Вторичное")
+            val white=fields("ПВД Непрозрачный")
+            check(white["clarity"]=="Непрозрачная" && white["shape"]=="Рукав" && white["colour"]=="Белая")
+            val green=fields("ПВД полотно")
+            check(green["colour"]=="Зелёная" && green["grade"]=="Первичное" && green["shape"]=="Полотно")
+            check(green["clarity"]=="Прозрачная" && fields("ПВД не ")["clarity"]=="Непрозрачная")
+            check(db.stockDao().items().size==5 && db.journal().ledger().live.isEmpty())
+            check(db.migrate(context,raw,false,edit).counts.isEmpty())
+        } finally {db.close()}
+    }
+
+    @Test fun incompatibleFilmLabelsNeverCreateStock() {
+        for(label in listOf("первичка вторичка","белая и зеленая","полурукав/рукав","полу-прозрачная непрозрачная")) {
+            val line=notebook("ПВД $label 14см45мк 300р/кг 4кг",2026).single()
+            check(line.type==REVIEW && line.rolls.isEmpty() && "Уточните характеристику" in line.issue)
+        }
+        check(filmLabel("ПНД полурукав Полу рукав").fields==mapOf("shape" to "Полурукав"))
+        check(filmLabel("ПНД Белгород").fields.isEmpty())
+    }
+
     @Test fun mixedFilmHeadingRequiresExplicitMaterialBeforeCounting()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {
@@ -805,4 +999,293 @@ class MigrationDbTest {
             check(db.stockDao().items().isEmpty())
         } finally {db.close()}
     }
+
+    @Test fun stockNavigationWrapsAndSkipsCheckedAndExcludedRows() {
+        val lines=listOf(2,3,5,8)
+        val entered=setOf(2,3,8,11)
+        check(nextCountLine(lines,3) {it !in entered}==2)
+        check(nextCountLine(lines,0) {it==2}==0)
+        check(nextCountLine(lines,2) {it==11}==null)
+        check(nextCountLine(lines,0) {it in entered}==1)
+        check(nextCountLine(listOf(12),0) {it==12}==0)
+        check(nextCountLine(listOf(12),0) {false}==null)
+    }
+
+    @Test fun rehearseFinanceThenRollsAndReturnWithoutTouchingLiveTables()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val original=db.exportAll()
+            val money=db.migrate(context,sample,true,opts)
+            val first=db.checkMigration(context,money,sample,true,opts)
+            check(first.before==original.size() && first.after==money.trial.next.size())
+            check(first.tables==original.sheets.size && first.archived==money.archive.size)
+            check(db.exportAll().sheets==original.sheets)
+            db.replace(money.trial)
+            val before=db.exportAll()
+            val raw="ПНД / ПВД\n11см45мк 305р/кг 4кг;4кг\n18см60мк 300р/кг 3кг"
+            val choices=opts.copy(edits=mapOf(1 to "ПНД"),ignored=setOf(3))
+            val stock=db.migrate(context,raw,false,choices)
+            check(stock.counts.getValue(2).amounts==listOf("4","4"))
+            val second=db.checkMigration(context,stock,raw,false,choices)
+            check(second.before==first.after && second.after>second.before)
+            check("Повтор и возврат проверены" in second.summary())
+            check("ПНД" !in second.summary() && "Поездки" !in second.summary())
+            check(db.exportAll().sheets==before.sheets)
+            check(db.journal().ledger().balances==mapOf("pm-11" to 144900L,"pm-12" to 10000L))
+            check(db.stockDao().items().isEmpty())
+            db.replace(stock.trial)
+            check(db.stockDao().items().size==2)
+            check(db.migrate(context,raw,false,opts).trial.same)
+        } finally {db.close()}
+    }
+
+    @Test fun rehearseRejectsDifferentSourceAndMismatchingControlTotals()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val before=db.exportAll()
+            val migration=db.migrate(context,sample,true,opts)
+            val other=sample.replace("125.5","125.6")
+            check(runCatching {db.checkMigration(context,migration,other,true,opts)}.exceptionOrNull() is ImportIssue)
+            val inconsistent=migration.copy(totals=migration.totals.dropLast(1))
+            check(runCatching {db.checkMigration(context,inconsistent,sample,true,opts)}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll().sheets==before.sheets)
+        } finally {db.close()}
+    }
+
+    @Test fun rehearsalNeverRestoresOverNewLiveEntries()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val migration=db.migrate(context,sample,true,opts)
+            db.journal().setup(Profile(),legacyWallets[0])
+            val changed=db.exportAll()
+            val error=runCatching {db.checkMigration(context,migration,sample,true,opts)}.exceptionOrNull()
+            check(error is ImportIssue && "Журнал изменился" in error.detail)
+            check(db.exportAll().sheets==changed.sheets && db.sourceDao().rows().isEmpty())
+        } finally {db.close()}
+    }
+
+    @Test fun replayChecksUnpostedValuesAndOriginalFinanceRevisions()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val initial=db.migrate(context,sample,true,opts)
+            db.replace(initial.trial)
+            val dao=db.journal()
+            val a=dao.ledger().live.single {it.revision.document=="pm-t-a"}
+            check(dao.commit(a.edit().copy(amount="129",note="Уточнение")))
+            val b=dao.ledger().live.single {it.revision.document=="pm-t-b"}
+            check(dao.commit(b.edit(),true))
+            val original=db.exportAll()
+            check(db.migrate(context,sample,true,opts).trial.same)
+            check(db.inspect(Exchange.read(Exchange.write(original))).same)
+            suspend fun reject(table:String,column:String,old:String,value:String) {
+                val altered=original.copy(sheets=original.sheets.map {t->
+                    if(t.name!=table) t else t.copy(rows=t.rows.map {row->
+                        val i=t.columns.indexOf(column)
+                        if(row[i]!=old) row else row.toMutableList().apply {set(i,value)}
+                    })
+                })
+                check(altered!=original)
+                val issue=runCatching {db.inspect(altered)}.exceptionOrNull()
+                check(issue is ImportIssue && "SourceRow" in issue.detail)
+                check(db.exportAll().sheets==original.sheets)
+            }
+            reject("Movement","amount","-12550","-12549")
+            reject("Movement","amount","10000","10001")
+            reject("Wallet","opening","1000000","1000001")
+            val archive=initial.archive
+            val gap=archive.filterNot {it.line==3}
+            check(runCatching {verifyReplaySource(sample,true,gap)}.exceptionOrNull() is ImportIssue)
+            val edited=archive.map {if(it.line==11) it.copy(raw=it.raw.replace("10.0","10.1")) else it}
+            check(edited!=archive)
+            check(runCatching {verifyReplaySource(sample,true,edited)}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll().sheets==original.sheets)
+        } finally {db.close()}
+    }
+
+    @Test fun restoreChecksEveryNotebookRollAndReplayKeepsCorrections()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПНД / ПВД\n\n14см45мк 280р/кг 4кг(200м);4кг(200м)\n18см60мк 300р/кг 3кг"
+            val trial=db.migrate(context,raw,false,opts.copy(edits=mapOf(1 to "ПНД"),ignored=setOf(4)))
+            db.replace(trial.trial)
+            val items=db.stockDao().items()
+            check(items.size==2)
+            db.completeOpeningCost(items.first().id,40000L,"Восстановлена стоимость")
+            val before=db.exportAll()
+            check(db.migrate(context,raw,false,opts).trial.same)
+            check(db.inspect(Exchange.read(Exchange.write(before))).same)
+            val source=trial.archive
+            check(runCatching {verifyReplaySource(raw,false,source.dropLast(1))}.exceptionOrNull() is ImportIssue)
+            check(runCatching {verifyReplaySource(raw.replace("ПНД","ПВД"),false,source)}.exceptionOrNull() is ImportIssue)
+            val lost=items.last().id
+            suspend fun reject(transform:(TableData)->TableData) {
+                val changed=before.copy(sheets=before.sheets.map(transform))
+                check(changed!=before)
+                val issue=runCatching {db.inspect(changed)}.exceptionOrNull()
+                check(issue is ImportIssue && "SourceRow" in issue.detail) {issue.toString()}
+                check(db.exportAll().sheets==before.sheets)
+            }
+            reject {t->when(t.name) {
+                "StockItem" -> t.copy(rows=t.rows.filterNot {it[t.columns.indexOf("id")]==lost})
+                "StockMove" -> t.copy(rows=t.rows.filterNot {it[t.columns.indexOf("item")]==lost})
+                else -> t
+            }}
+            reject {t->if(t.name!="SourceRow") t else t.copy(rows=t.rows.filterNot {it[t.columns.indexOf("line")]=="3"})}
+            reject {t->if(t.name!="StockItem") t else t.copy(rows=t.rows.map {row->
+                row.toMutableList().apply {set(t.columns.indexOf("measured"),"201")}
+            })}
+        } finally {db.close()}
+    }
+
+    @Test fun archivedPlansLimitsPatternsAndPhotosAreCountedWithoutCreatingPayments()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        val db=fresh()
+        val target=fresh()
+        val raw=sample.dropLast(1)+""",
+            "plan_operations":[{"id":31,"sum":"125.5","accountId":11,"name":"Связь","available":1},
+                               {"id":32,"sum":"125.5","accountId":11,"name":"Связь","available":0}],
+            "limits":[{"id":60}],"limit_parameters":[{"id":61},{"id":62}],
+            "patterns":[{"id":71,"name":"Доход"}],
+            "transaction_photos":[{"id":81,"transactionId":"a"}],
+            "other_section":[{"id":91}]}"""
+        try {
+            val trial=db.migrate(context,raw,true,opts)
+            fun verify(rows:List<SourceRow>) {
+                val expected=mapOf(PmCheck.PLAN to 2,PmCheck.LIMIT to 3,PmCheck.TEMPLATE to 1,PmCheck.PHOTO to 1)
+                check(archivedSettings(rows)==expected)
+                val groups=financeChecks(rows).associate {it.check to it.items}
+                for((type,n) in expected) check(groups.getValue(type).size==n)
+                check(groups.getValue(PmCheck.PLAN).values.toSet()==setOf("План · ID 31 · Связь","План · ID 32 · Связь"))
+                check(groups.getValue(PmCheck.LIMIT).values.count {it.startsWith("Параметры лимита")}==2)
+                check(groups.getValue(PmCheck.ARCHIVE).size==1)
+                check(filterSources(groups.getValue(PmCheck.PLAN).keys.toList(),"Все","Связь").size==2)
+            }
+            verify(trial.archive)
+            check(db.journal().wallets().isEmpty())
+            db.replace(trial.trial)
+            val snapshot=db.exportAll()
+            target.replace(target.inspect(Exchange.read(Exchange.write(snapshot))))
+            for(source in listOf(db,target)) {
+                verify(source.sourceDao().rows())
+                val again=source.migrate(context,raw,true,opts)
+                check(again.trial.same)
+                verify(again.archive)
+                val book=source.journal().ledger()
+                check(book.live.size==3 && book.balances==mapOf("pm-11" to 144900L,"pm-12" to 10000L))
+                check(book.plans==Plans())
+            }
+        } finally {target.close();db.close()}
+    }
+
+    @Test fun emptyFinanceProfileCannotReplaceAccounts()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        val raw="""{"version":2,"accounts":[],"currencies":[],"categories":[],"transactions":[],"transfers":[]}"""
+        try {
+            val before=db.exportAll()
+            val error=runCatching {db.migrate(context,raw,true,opts)}.exceptionOrNull()
+            check(error is ImportIssue && error.message=="Не найден активный кошелёк")
+            check(db.exportAll().sheets==before.sheets && db.sourceDao().rows().isEmpty())
+            val trial=db.migrate(context,sample,true,opts)
+            check(trial.statements.size==2)
+        } finally {db.close()}
+    }
+
+    @Test fun restoreDetectsChangedCurrencyCategoryAndFirstRevisionText()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val raw=sample.replace("\"id\":\"a\"","\"id\":\"a\",\"name\":\"  Обед  \",\"description\":\"  Заказ  \"")
+            db.replace(db.migrate(context,raw,true,opts).trial)
+            val original=db.exportAll()
+            check(db.inspect(Exchange.read(Exchange.write(original))).same)
+            suspend fun reject(table:String,column:String,old:String,value:String) {
+                val altered=original.copy(sheets=original.sheets.map {t->
+                    if(t.name!=table) t else t.copy(rows=t.rows.map {row->
+                        val i=t.columns.indexOf(column)
+                        val key=if(table=="Wallet") "id" else "document"
+                        val match=if(table=="Wallet") "pm-12" else "pm-t-a"
+                        if(row[t.columns.indexOf(key)]!=match) row else row.toMutableList().apply {
+                            check(get(i)==old)
+                            set(i,value)
+                        }
+                    })
+                })
+                check(altered!=original)
+                val issue=runCatching {db.inspect(altered)}.exceptionOrNull()
+                check(issue is ImportIssue && "SourceRow" in issue.detail) {issue.toString()}
+                check(db.exportAll().sheets==original.sheets)
+            }
+            reject("Wallet","currency","USD","EUR")
+            reject("Revision","categoryId","pm-2","pm-1")
+            reject("Revision","title","Обед","Иное")
+            reject("Revision","note","Заказ","Иное")
+            reject("Revision","business","0","1")
+        } finally {db.close()}
+    }
+
+    @Test fun restorePreservesSelectedCurrencyRenamesAndLaterCategoryChanges()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        val db=fresh()
+        val target=fresh()
+        try {
+            val selected=opts.copy(currencies=mapOf("2" to "EUR"))
+            db.replace(db.migrate(context,sample,true,selected).trial)
+            val dao=db.journal()
+            dao.changeWallet("pm-12","Переименован",false)
+            dao.saveCategory(dao.categories().single {it.id=="pm-2"}.copy(name="Новое имя"))
+            val a=dao.ledger().live.single {it.revision.document=="pm-t-a"}
+            check(dao.commit(a.edit().copy(categoryId="pm-1",title="Позже",note="Исправлено",business=true)))
+            val snapshot=db.exportAll()
+            target.replace(target.inspect(Exchange.read(Exchange.write(snapshot))))
+            val book=target.journal().ledger()
+            val w=book.wallets.single {it.id=="pm-12"}
+            check(w.name=="Переименован" && w.currency=="EUR")
+            check(book.categories.single {it.id=="pm-2"}.name=="Новое имя")
+            val now=book.live.single {it.revision.document=="pm-t-a"}.revision
+            check(now.categoryId=="pm-1" && now.business && now.title=="Позже" && now.note=="Исправлено")
+            check(target.migrate(context,sample,true,selected).trial.same)
+        } finally {target.close();db.close()}
+    }
+    @Test fun fractionalReelsRequireCorrectionAndSurviveReplayWithoutRoundingUp()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПВД белая\n17см 60мк 240р/кг 0,5кг; .5кг\n18.06\n17см 60мк .5кг(24шт.30см)"
+            val before=db.exportAll()
+            val preview=db.migrate(context,raw,false,opts)
+            check(preview.counts.isEmpty())
+            check(preview.archive.filter {it.type==REVIEW}.map {it.line}==listOf(2,4))
+            check(db.exportAll()==before)
+            val corrected=opts.copy(edits=mapOf(
+                2 to "17см 60мк 240р/кг 0,5кг; 0.5кг",
+                4 to "17см 60мк 0,5кг(24шт.30см)"))
+            val accepted=db.migrate(context,raw,false,corrected)
+            check(accepted.counts.keys==setOf(2))
+            check(historyTotals(accepted.archive).single().contains("0,5 кг · 24 шт"))
+            db.replace(accepted.trial)
+            val items=db.stockDao().items()
+            check(items.size==2 && items.all {number(it.initial).compareTo(number("0,5"))==0})
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+            check(db.migrate(context,raw,false,opts).trial.same)
+        } finally {db.close()}
+    }
+
 }
+
+// Shared with the report UI test. Includes a repayment on the following day.
+internal val financeLoanSample="""{"version":2,
+            "accounts":[{"id":11,"name":"Дом","active":1,"currencyId":1,"balance":"10000.0"}],
+            "currencies":[{"id":1,"shortName":"руб.","point":0}],
+            "categories":[],"transfers":[],
+            "arrears":[{"id":"out","available":1,"accountId":11,"name":"Выданный"},
+                {"id":"in","available":1,"accountId":11,"name":"Полученный"}],
+            "transactions":[
+                {"id":"a","available":1,"source":2,"type":2,"sum":"500","date":"1704067200000","accountId":11},
+                {"id":"b","available":1,"source":3,"type":1,"sum":"200","date":"1704067300000","accountId":11},
+                {"id":"c","available":1,"source":2,"type":1,"sum":"700","date":"1704067400000","accountId":11},
+                {"id":"d","available":1,"source":3,"type":2,"sum":"700","date":"1704153900000","accountId":11}],
+            "arrear_transaction_relations":[
+                {"id":1,"arrearId":"out","transactionId":"a"},
+                {"id":2,"arrearId":"out","transactionId":"b"},
+                {"id":3,"arrearId":"in","transactionId":"c"},
+                {"id":4,"arrearId":"in","transactionId":"d"}]}"""

@@ -7,7 +7,8 @@ import java.time.LocalDate
 
 internal class StageIssue(message:String):IllegalArgumentException(message)
 internal data class StageChange(val day:String,val quantities:Map<String,String>,val span:String,
-    val estimated:Boolean,val reason:String,val basis:Map<String,String> = emptyMap())
+    val estimated:Boolean,val reason:String,val basis:Map<String,String> = emptyMap(),
+    val consumptionDay:String?=null)
 internal data class StageReview(val previous:Completion,val change:StageChange,val revised:Completion,
     val movements:List<StockMove>,val items:List<StockItem>,val outputs:List<YieldRow>,val inputs:List<Usage>,
     val effects:List<String>)
@@ -20,7 +21,10 @@ internal fun reviewStage(s:Stock,d:ShopData,c:Completion,used:List<Usage>,change
     val batch=d.batches.single {it.id==c.batch}
     val history=d.stages.filter {it.batch==batch.id}
     guard(history.lastOrNull()==c,"Завершение изменено или есть следующий этап. Обновите задание.")
-    guard(history.dropLast(1).all {it.day<=day},"Нельзя перенести раньше предыдущего этапа")
+    val oldDay=s.moves.first {it.reference==c.id && it.stageDebit}.day
+    val consumed=change.consumptionDay ?: if(oldDay==c.day) day else oldDay
+    guard(c.copy(day=day).validConsumptionDay(consumed),"Проверьте даты расхода и подтверждения потери")
+    guard(history.dropLast(1).all {it.day<=consumed},"Нельзя перенести раньше предыдущего этапа")
     val items=s.items.associateBy {it.id}
     val events=s.moves.groupBy {it.item}
     val variants=s.catalog.variants.associateBy {it.id}
@@ -37,9 +41,9 @@ internal fun reviewStage(s:Stock,d:ShopData,c:Completion,used:List<Usage>,change
         guard(qty.signum()>0,"Количество должно быть положительным")
         val prefix=(if(input) "Расход" else "Выпуск")+" · "+v.name+" · "+id.take(8)
         val rows=events.getValue(id)
-        guard(rows.last().reference==c.id && rows.last().reason==(if(input) USE else "Выпуск"),
+        guard(rows.last().reference==c.id && (if(input) rows.last().stageDebit else rows.last().reason=="Выпуск"),
             prefix+". Есть последующее движение. Исправление заблокировано.")
-        guard(rows.dropLast(1).all {it.day<=day},prefix+". Дата раньше поступления или списания.")
+        guard(rows.dropLast(1).all {it.day<=consumed},prefix+". Дата раньше поступления или списания.")
         guard(s.places.any {it.id==x.place && !it.archived},prefix+". Склад в архиве.")
         if(input) {
             val available=number(rows.last().before)
@@ -62,7 +66,7 @@ internal fun reviewStage(s:Stock,d:ShopData,c:Completion,used:List<Usage>,change
             left(before)-left(after)
         }
         if(old.amount!=cost) effects.add("Затраты "+x.id.take(8)+" · "+rubles(old.amount)+" → "+rubles(cost))
-        movements+=old.copy(day=day,after=after.label(),amount=cost)
+        movements+=old.copy(day=consumed,after=after.label(),amount=cost)
         u.copy(quantity=q.label())
     }
     val parts=products.map {out->
@@ -81,7 +85,8 @@ internal fun reviewStage(s:Stock,d:ShopData,c:Completion,used:List<Usage>,change
     val span=if(measured) length.label() else change.span
     val estimated=!measured && span.isNotBlank() && change.estimated
     val loss=try {lengthLoss(span,parts)} catch(_:Exception){throw StageIssue("Проверьте длину, припуск и фактический расход")}
-    if(day!=c.day) effects.add("Дата · "+c.day+" → "+day)
+    if(c.totalLoss && consumed!=oldDay) effects.add("Дата расхода · "+oldDay+" → "+consumed)
+    if(day!=c.day) effects.add((if(c.totalLoss) "Дата подтверждения" else "Дата")+" · "+c.day+" → "+day)
     if(span!=c.span || estimated!=c.estimated || loss!=c.loss) {
         fun metres(n:String,estimate:Boolean)=if(n.isBlank()) "неизвестно" else (if(estimate) "≈ " else "")+n+" м"
         effects.add("Метраж · "+metres(c.span,c.estimated)+" → "+metres(span,estimated))

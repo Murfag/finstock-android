@@ -146,7 +146,8 @@ data class Catalog(val units:List<Measure>,val types:List<ItemType>,val fields:L
     fun template(type:ItemType)=Template(type,fields.filter { it.type==type.id && it.version==type.version }.sortedBy { it.position })
     fun typeOf(v:Variant)=types.first { it.id==v.type && it.version==v.version }
     fun search(id:String,query:String,filters:Map<String,String>,sort:String,archived:Boolean=false):List<Variant> {
-        val properties=fields.filter {it.type==id}.groupBy {it.key}.mapValues {(_,versions)->versions.maxBy {it.version}.format}
+        val view=CatalogFields(this,id)
+        val properties=view.current.mapValues {it.value.format}
         val numeric=properties.filterValues {it=="Число" || it=="Расчёт"}.keys
         val term=query.trim()
         val terms=filters.filterValues {it.isNotBlank()}.mapValues {it.value.trim()}
@@ -161,7 +162,7 @@ data class Catalog(val units:List<Measure>,val types:List<ItemType>,val fields:L
             val row=values[v.id].orEmpty()
             (term.isEmpty() || v.name.contains(term,true) || row.values.any {it.contains(term,true)}) &&
                 terms.all { (key,expected)->
-                    val actual=row[key].orEmpty()
+                    val actual=view.value(v,key).orEmpty()
                     when(properties[key]) {
                         "Число","Расчёт" -> decimal(actual)?.compareTo(decimals.getValue(key))==0
                         "Выбор","Признак" -> actual.equals(expected,true)
@@ -170,12 +171,43 @@ data class Catalog(val units:List<Measure>,val types:List<ItemType>,val fields:L
                 }
         }
         // Sorting used to parse the same value on both sides of every comparison.
-        if(sort in numeric) return rows.map {it to decimal(values[it.id]?.get(sort).orEmpty())}
+        if(sort in numeric) return rows.map {it to decimal(view.value(it,sort).orEmpty())}
             .sortedBy {it.second}.map {it.first}
         if(properties[sort]=="Дата") return rows.map {v->
-            v to values[v.id]?.get(sort)?.takeIf {it.isNotBlank()}?.let {raw->runCatching {parseDate(raw)}.getOrNull()}
+            v to view.value(v,sort)?.let {raw->runCatching {parseDate(raw)}.getOrNull()}
         }.sortedBy {it.second}.map {it.first}
-        return rows.map {it to (if(sort.isEmpty()) it.name else values[it.id]?.get(sort))?.lowercase()}
+        return rows.map {it to (if(sort.isEmpty()) it.name else view.value(it,sort))?.lowercase()}
             .sortedBy {it.second}.map {it.first}
     }
+}
+
+// A price is a ratio. Rounding the number of priced units before multiplying
+// would turn, for example, a single item from a 100-piece box into a free item.
+internal class PriceUnits(val stock:Measure,val priced:Measure) {
+    init { require(stock.dimension==priced.dimension) }
+    private val from=number(stock.factor,12).positive()
+    private val to=number(priced.factor,12).positive()
+
+    fun total(quantity:BigDecimal,price:String):Long =
+        (quantity*from*number(price,6)).movePointRight(2)
+            .divide(to,0,RoundingMode.HALF_UP).longValueExact()
+
+    // Persisted sale rows use the stock unit, with at most six decimal places
+    // in the price. Never approximate a repeating rate or a fractional piece.
+    fun stockPrice(price:String):String? = runCatching {
+        val converted=(number(price,6)*from).divide(to,6,RoundingMode.UNNECESSARY)
+        number(converted.label(),6).label()
+    }.getOrNull()
+
+    fun quantity(input:String):String? = runCatching {
+        val converted=(priced.read(input).positive()*to).divide(from,stock.digits,RoundingMode.UNNECESSARY)
+        stock.read(converted.label()).label()
+    }.getOrNull()
+}
+
+internal fun Catalog.priceUnits(v:Variant):PriceUnits? {
+    val symbol=typeOf(v).unit
+    val stock=units.first {it.symbol==symbol}
+    val priced=units.first {it.symbol==v.priceUnit}
+    return if(stock.dimension==priced.dimension) PriceUnits(stock,priced) else null
 }

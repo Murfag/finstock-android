@@ -181,29 +181,29 @@ class Workshop(val db:PilotDb) {
         dao.addTargets(target)
     }
 
-    suspend fun finish(batch:Production,c:Completion,inputs:List<Usage>,parts:List<OutputPart>)=
-        post(batch,c,inputs,parts,null)
+    suspend fun finish(batch:Production,c:Completion,inputs:List<Usage>,parts:List<OutputPart>,consumptionDay:String=c.day)=
+        post(batch,c,inputs,parts,null,consumptionDay)
 
     internal suspend fun confirm(review:ProductionReview)=
-        post(review.batch,review.record,review.inputs,review.parts,review)
+        post(review.batch,review.record,review.inputs,review.parts,review,review.consumptionDay)
 
     private suspend fun post(batch:Production,c:Completion,inputs:List<Usage>,parts:List<OutputPart>,
-                             checked:ProductionReview?)=db.withTransaction {
+                             checked:ProductionReview?,consumptionDay:String)=db.withTransaction {
         val previous=dao.finished().filter {it.batch==batch.id}
-        check(previous.all {it.day<=c.day})
+        if(previous.any {it.day>consumptionDay}) throw ProductionIssue("Дата расхода раньше завершения предыдущего этапа.")
         val actual=dao.batches().single {it.id==batch.id}
         require(actual==batch && batch.state==RUNNING)
         val plan=dao.plan(batch.id)
         val stage=plan.filter {it.stage==batch.stage}
         val snapshot=stock.snapshot(db.catalogDao().catalog())
-        val current=reviewProduction(batch,c,inputs,parts,stage,snapshot)
+        val current=reviewProduction(batch,c,inputs,parts,stage,snapshot,consumptionDay)
         if(checked!=null && checked!=current) throw ProductionIssue("Остатки или стоимость изменились. Откройте задание заново и проверьте расход.")
         dao.complete(current.record)
         dao.inputs(inputs)
         val events=mutableListOf<StockMove>()
         for((site,lines) in current.raw.groupBy {it.item.place}) {
             val action="use/"+c.id+"/"+site
-            stock.issue(action,site,c.day,USE,lines.associate {it.item.id to it.quantity},c.id)
+            stock.issue(action,site,consumptionDay,USE,lines.associate {it.item.id to it.quantity},c.id)
             events+=stock.actionRows(action)
         }
         check(events.associate {it.item to it.amount}==current.raw.associate {it.item.id to it.cost})
@@ -222,7 +222,7 @@ class Workshop(val db:PilotDb) {
     suspend fun reprice()=db.withTransaction {
         for(c in dao.finished().filterNot {it.totalLoss}) {
             val out=dao.output(c.id)
-            val events=stock.moves().filter {it.reference==c.id && it.reason==USE}
+            val events=stock.moves().filter {it.reference==c.id && it.stageDebit}
             val costs=costsByOutput(c.direct,dao.used(c.id),events,out.map {number(it.weight,12)},out.map {it.direct})
             out.forEachIndexed {i,p->stock.revalue(p.item,costs[i])}
         }
@@ -233,13 +233,15 @@ fun Production.ref()="work/"+id+"/"+stage
 fun Completion.ref()="work/"+batch+"/"+stage
 data class ShopData(val batches:List<Production>,val stages:List<Completion>,val plans:List<Target>,
     val times:List<WorkLog>,val goal:Long?,val outputs:List<YieldRow>) {
-    fun minutesByItem(stock:Stock):Map<String,BigDecimal> {
+    fun minutesByItem(stock:Stock,end:String="9999-12-31"):Map<String,BigDecimal> {
         val result=mutableMapOf<String,BigDecimal>()
         val items=stock.items.associateBy {it.id}
-        val events=stock.moves.filter {it.reason==USE}.groupBy {it.reference}
-        val logs=times.groupBy {it.reference}
+        val events=stock.moves.filter {it.stageDebit}.groupBy {it.reference}
+        // Filter before carrying work through intermediate products and splitting between outputs.
+        val logs=times.asSequence().filter {it.day<=end}.groupBy {it.reference}
         val made=outputs.groupBy {it.action}
         for(c in stages) {
+            if(c.day>end) continue
             var minutes=logs[c.ref()].orEmpty().sumOf {it.minutes?.toLong() ?: 0L}.toBigDecimal()
             for(event in events[c.id].orEmpty()) {
                 val inherited=result[event.item] ?: continue

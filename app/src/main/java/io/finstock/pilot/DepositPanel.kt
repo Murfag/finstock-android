@@ -1,12 +1,44 @@
 package io.finstock.pilot
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+@Composable
+internal fun DepositCloseDialog(quote:DepositClosure,dismiss:()->Unit,submit:()->Unit) {
+    val currency=quote.source.currency
+    val missing=quote.unsettled
+    AlertDialog(onDismissRequest=dismiss,
+        title={Text(if(quote.ready) "Закрыть вклад и отправить счёт в архив?" else "Сначала проверьте вклад")},
+        text={
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(quote.source.name+" · "+dateLabel(quote.day))
+                if(quote.periods.isEmpty()) Text("Ставки не указаны. Сверьте проценты самостоятельно.")
+                else {
+                    val received=quote.periods.filter {it.paidDay!=null && it.paidDay<=quote.day}
+                    Text("Подтверждено процентов к дате возврата · "+display(received.sumOf {it.actual ?: 0L})+" "+currency)
+                    Text("Уже зачисленные проценты повторно не начисляются.")
+                }
+                if(quote.draftPending) Text("Сохраните или отмените черновик операции.")
+                quote.later?.let {Text("Есть движение или выплата процентов после даты возврата · "+dateLabel(it))}
+                if(missing.isNotEmpty()) {
+                    Text("Осталось сверить выплат · "+missing.size)
+                    missing.take(3).forEach {Text(dateLabel(it.date)+" · план "+display(it.expected)+" "+currency)}
+                    if(missing.size>3) Text("Все периоды доступны в карточке вклада.")
+                }
+                if(quote.ready) Text("Перевод на счёт «"+quote.target.name+"» · "+display(quote.amount)+" "+currency)
+            }
+        },
+        confirmButton={if(quote.ready) TextButton(submit) {Text("Закрыть")}},
+        dismissButton={TextButton(dismiss) {Text("Назад")}})
+}
 
 @Composable
 fun DepositPanel(c:Contract,book:Ledger,account:Wallet,target:Wallet,busy:Boolean,finish:(Contract,Long)->Unit) {

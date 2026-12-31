@@ -11,17 +11,23 @@ from pathlib import Path
 
 PKG = "com.finperssaver"
 report = []
+input_counts = dict(tap=0, text=0, keyevent=0, swipe=0)
 
 
 def shell(*args):
-    return subprocess.check_output(["adb", "shell", *map(str, args)], timeout=25).decode().strip()
+    if len(args)>1 and args[0]=='input' and args[1] in input_counts:
+        input_counts[args[1]] += 1
+    # The cold start after clearing the disposable profile can exceed 25s.
+    # Only wait longer for Android's launch acknowledgement, never repeat a write.
+    timeout = 75 if args[:3] == ('am','start','-W') else 25
+    return subprocess.check_output(["adb", "shell", *map(str, args)], timeout=timeout).decode().strip()
 
 
 def snapshot(label):
     time.sleep(.55)
     for _ in range(6):
         raw = ''
-        if os.getenv('SCENARIO') in ('settings','reports','search','archive') and label in {'search-tools','search-filter','search-ready','search-text','search-value','archive-wallet','commit-archive','calendar','calendar-day','budget-types','budget-wallet','periods','operation-kinds','budget-monthly',
+        if os.getenv('SCENARIO') in ('settings','reports','search','archive') and label in {'wallet-filter','wallet-options','wallet-pick','wallet-checked','wallet-toggle','search-tools','search-filter','search-ready','search-text','search-value','archive-wallet','commit-archive','calendar','calendar-day','budget-types','budget-wallet','periods','operation-kinds','budget-monthly',
                      'monthly','budget-selected','limit','pilot','budget-save','partial-limit','over-limit','budget-detail'}:
             output = shell('am','instrument','-w','io.finstock.windowprobe/.WindowProbe')
             hit = re.search(r'tree64=([A-Za-z0-9+/=]+)',output)
@@ -417,7 +423,13 @@ def open_export(first):
     if not home(nodes):
         return nodes
     shell('input','swipe',550,1500,550,200,380)
-    nodes = action(snapshot('menu-export'),'Настройки','open-settings')
+    menu=snapshot('menu-export')
+    if not find(menu,'Настройки') and any(x['tap'] for x in menu):
+        # A swipe can end before the last command on a busy emulator.
+        # Retry only the scroll. Never repeat a write or an import.
+        shell('input','swipe',550,1550,550,260,570)
+        menu=snapshot('menu-export-retry')
+    nodes = action(menu,'Настройки','open-settings')
     nodes = action(nodes,'Экспорт & Импорт','storage')
     if not first or not find(nodes,'Выберите или создайте папку.*'):
         return nodes
@@ -443,6 +455,8 @@ def read_files(stage):
     files=shell('find',folder,'-type','f').splitlines()
     result=[]
     newest = -1
+    reports=[]
+    sources=[]
     for f in sorted(files[:12]):
         if not re.fullmatch(re.escape(folder)+r'/[\w/ .()_-]+',f) or '..' in f:
             continue
@@ -459,6 +473,8 @@ def read_files(stage):
         kind='other'
         if raw.startswith(bytes.fromhex('d0cf11e0a1b11ae1')):
             kind='OLE'
+            if stage=='crosscheck':
+                reports.append(raw)
             if stage=='xls':
                 from workbook import describe
                 describe(raw)
@@ -478,6 +494,13 @@ def read_files(stage):
             data=json.loads(raw)
             kind='JSON'
             if data.get('version')==2:
+                if stage=='crosscheck':
+                    # FinancePM also leaves an extensionless JSON snapshot
+                    # which can represent an empty profile after a reset.
+                    if Path(f).suffix.lower()=='.data':
+                        sources.append(data)
+                    else:
+                        print('Excluded auxiliary JSON from XLS comparison',flush=True)
                 counts={k:len(data[k]) for k in ('accounts','transactions','transfers') if k in data}
                 print('Snapshot', stage, counts,flush=True)
                 if stage in ('debt','exchange'):
@@ -494,6 +517,32 @@ def read_files(stage):
                     Path(os.environ['RUNNER_TEMP'],'fixture-'+stage+'.data').write_bytes(raw)
         result.append((Path(f).suffix,kind,len(raw)))
     print('Local export files', stage,result,flush=True)
+    if stage=='crosscheck':
+        from workbook import reconcile
+        if len(reports)!=1 or not sources:
+            raise RuntimeError('Expected one XLS and a JSON export from this test')
+        # The restore case also leaves sample.data (same original snapshot).
+        if os.environ['SCENARIO']=='conflict':
+            # Pin to exactly the original validated fixture that was imported.
+            original=json.loads(Path(os.environ['RUNNER_TEMP'],'fixture-after.data').read_bytes())
+            if sources[0]!=original:
+                raise RuntimeError('The selected file differs from the original fixture')
+        for source in sources[1:]:
+            if source!=sources[0]:
+                raise RuntimeError('Restoration sources differ')
+        reconcile(reports[0],sources[0],os.environ['SCENARIO'])
+
+
+def check_expense_export(case):
+    # After replay compare the actual report with the original backup.
+    if case!='conflict':
+        save_export(open_export(True),'comparison')
+    nodes=action(open_export(False),'Экспорт в XLS','check-xls-panel')
+    if not find(nodes,'Экспорт в XLS'):
+        raise RuntimeError('No XLS panel')
+    action(nodes,'Экспорт','check-create-xls')
+    time.sleep(2)
+    read_files('crosscheck')
 
 
 def save_export(nodes, stage):
@@ -818,10 +867,86 @@ def growth(nodes):
         expect_amount(nodes,amount,'expense comparison')
 
 
+def measured_expense(account, amount, route, description=None):
+    # Start on the main screen. Don't mix taps, text input and closing the IME.
+    nodes=restart()
+    if not home(nodes):
+        raise RuntimeError("Unexpected start for "+route)
+    first=len(report)
+    before=input_counts.copy()
+    result=record(nodes,'Расходы',amount,'Другое',account=account,description=description)
+    steps=[v['step'] for v in report[first:]]
+    if not home(result) or not steps or steps[-1]!='save-Расходы':
+        raise RuntimeError("Unconfirmed return to home for "+route)
+    counts={k:v-before[k] for k,v in input_counts.items()}
+    print('ROUTE',route,json.dumps(counts,sort_keys=True),'steps',','.join(steps),flush=True)
+    return result
+
+
+def wallet_filter_trial():
+    journal=action(restart(),'Денежные перемещения','filter-before')
+    expect_amount(journal,r'125[.,]50 ₽','first payment')
+    expect_amount(journal,r'800[.,]00 ₽','second payment')
+    tool=next((x for x in journal if x['tap'] and x['widget']=='Button'
+               and x['point'][1]<270 and x['point'][0]>950),None)
+    if not tool:
+        raise RuntimeError("No filter menu")
+    def observe(items, label):
+        print("FILTER",label,[(x['label'][:60],x['id']) for x in items if x['label'] or x['id']=='btn_check'][:24],flush=True)
+        return items
+    nodes=observe(tap(tool,'wallet-filter'),'menu')
+    by_wallet=find(nodes,'По кошельку|По кошелькам')
+    if not by_wallet:
+        print('FILTER unavailable, no wallet control')
+        return
+    nodes=observe(tap(by_wallet,'wallet-toggle'),'toggle')
+    if not find(nodes,'Pilot'):
+        selector=find(nodes,'Выбрать кошел[её]к|Кошел[её]к|Все кошельки|Выбрать')
+        if selector:
+            nodes=observe(tap(selector,'wallet-options'),'options')
+    account=find(nodes,'Pilot')
+    if not account:
+        print('FILTER unavailable, no wallet choice')
+        return
+    nodes=observe(tap(account,'wallet-pick'),'pick')
+    submit=next((x for x in nodes if x['id']=='btn_check' and x['tap']),None)
+    if submit:
+        nodes=observe(tap(submit,'wallet-checked'),'checked')
+    final=observe(snapshot('wallet-result'),'result')
+    if find(final,r'125[.,]50 ₽') and not find(final,r'800[.,]00 ₽'):
+        print('FILTER verified Pilot only')
+    else:
+        print('FILTER single-wallet result unconfirmed')
+        return
+    # Reopen without explicitly saving a default. The observation distinguishes
+    # a temporary selection from a persistent setting, without presuming either.
+    after=observe(action(restart(),'Денежные перемещения','wallet-reopen'),'reopened')
+    if find(after,r'125[.,]50 ₽') and find(after,r'800[.,]00 ₽'):
+        print('FILTER reopened with both amounts',flush=True)
+    elif find(after,r'125[.,]50 ₽') and not find(after,r'800[.,]00 ₽'):
+        print('FILTER reopened with Pilot only',flush=True)
+    else:
+        print('FILTER reopen unconfirmed',flush=True)
+    balances=action(restart(),'Кошельки','wallet-after-filter')
+    expect_amount(balances,r'9\s*874[.,]50 ₽','Pilot after wallet filter')
+    expect_amount(balances,r'200[.,]00 ₽','Spare after wallet filter')
+    print('FILTER balances unchanged 9874.50 and 200.00',flush=True)
+    measured_expense('Pilot','10','two-no-description')
+    accounts=action(restart(),'Кошельки','wallet-after-quick-entry')
+    expect_amount(accounts,r'9\s*864[.,]50 ₽','Pilot short entry')
+    expect_amount(accounts,r'200[.,]00 ₽','Spare short entry')
+    print('ROUTE quick entry verified 9864.50 and 200.00',flush=True)
+
+
 def search_trial(nodes):
     wallet(nodes)
-    record(restart(),'Расходы','125.50','Другое',description='Metro')
-    record(restart(),'Расходы','800','Другое',description='Taxi')
+    wallet(restart(),'Spare','1000')
+    measured_expense('Pilot','125.50','two-first','Metro')
+    measured_expense('Spare','800','two-second','Taxi')
+    accounts=action(restart(),'Кошельки','filter-wallets')
+    expect_amount(accounts,r'9\s*874[.,]50 ₽','Pilot after two entries')
+    expect_amount(accounts,r'200[.,]00 ₽','Spare after two entries')
+    print('ROUTE balances verified 9874.50 and 200.00',flush=True)
     journal=action(restart(),'Денежные перемещения','search-journal')
     expect_amount(journal,r'125[.,]50 ₽','journal')
     expect_amount(journal,r'800[.,]00 ₽','journal')
@@ -840,7 +965,11 @@ def search_trial(nodes):
     nodes=snapshot('search-value')
     submit=next((x for x in nodes if x['id']=='btn_check' and x['tap']),None)
     if not submit or not find(nodes,'.*Metro.*'):
-        raise RuntimeError('Unconfirmed search term')
+        if not find(nodes,r'.*(недоступ|интернет|повторить|полн[а-я]+ версии).*'):
+            raise RuntimeError('Unconfirmed search term')
+        print('TEXT input unavailable. No subscription or network enabled.',flush=True)
+        wallet_filter_trial()
+        return
     tap(submit,'search-apply')
     nodes=snapshot('search-filtered')
     if find(nodes,r'125[.,]50 ₽') and not find(nodes,r'800[.,]00 ₽'):
@@ -848,38 +977,46 @@ def search_trial(nodes):
     else:
         print('Description-only result unconfirmed, see search-filtered')
     action(restart(),'Кошельки','balance-after-filter')
+    wallet_filter_trial()
 
 
 def archive_trial(nodes):
     wallet(nodes)
-    record(restart(),'Расходы','125.50','Другое')
+    measured_expense('Pilot','125.50','one-first','Metro')
     wallet(restart(),'Spare','50')
     nodes=action(restart(),'Кошельки','original-wallets')
     expect_amount(nodes,r'9\s*874[.,]50 ₽','before rename')
     nodes=action(nodes,'Pilot','wallet-details')
     nodes=action(nodes,'Изменить|Редактировать','wallet-edit')
     field=next((n for n in nodes if n['widget']=='EditText' and n['label']=='Pilot'),None)
-    if field:
-        shell('input','tap',*field['point'])
-        shell('input','keyevent',123)
-        type_slowly('Two')
-        keyboard()
-        nodes=snapshot('wallet-new-name')
-        name=next((p['label'] for p in nodes if p['widget']=='EditText' and p['label'] in ('PilotTwo','Two')), None)
-        if name:
-            action(nodes,'Сохранить|Готово','wallet-renamed')
-            nodes=action(restart(),'Кошельки','after-rename')
-            if not find(nodes,name):
-                raise RuntimeError('Missing renamed wallet')
-            expect_amount(nodes,r'9\s*874[.,]50 ₽','after rename')
-            nodes=action(nodes,name,'rename-details')
-            nodes=action(nodes,'Редактировать','edit-renamed')
-            if find(nodes,'Отметить как не активный'):
-                nodes=action(nodes,'Отметить как не активный','archive-wallet')
-                action(nodes,'Сохранить','commit-archive')
-        else:
-            raise RuntimeError('Rename input not verified')
-    action(restart(),'Кошельки','after-archive')
+    if not field:
+        raise RuntimeError('Expected the original wallet name before editing')
+    # A focused field can select the whole current name or put the
+    # cursor at the end. Write a complete, deterministic test name.
+    shell('input','tap',*field['point'])
+    shell('input','keyevent','KEYCODE_MOVE_END')
+    shell('input','keyevent',*['KEYCODE_DEL']*8)
+    type_slowly('PilotTwo')
+    keyboard()
+    nodes=snapshot('wallet-new-name')
+    name=next((p['label'] for p in nodes if p['widget']=='EditText' and p['label']=='PilotTwo'), None)
+    if name:
+        action(nodes,'Сохранить|Готово','wallet-renamed')
+        nodes=action(restart(),'Кошельки','after-rename')
+        if not find(nodes,name):
+            raise RuntimeError('Missing renamed wallet')
+        expect_amount(nodes,r'9\s*874[.,]50 ₽','after rename')
+        nodes=action(nodes,name,'rename-details')
+        nodes=action(nodes,'Редактировать','edit-renamed')
+        if find(nodes,'Отметить как не активный'):
+            nodes=action(nodes,'Отметить как не активный','archive-wallet')
+            action(nodes,'Сохранить','commit-archive')
+    else:
+        raise RuntimeError('Rename input not verified')
+    current=action(restart(),'Кошельки','after-archive')
+    if not find(current,'PilotTwo') or not find(current,'Spare'):
+        raise RuntimeError('Expected both synthetic wallet names before export')
+    print('RENAME verified PilotTwo and Spare before export', flush=True)
     action(restart(),'Денежные перемещения','after-archive-journal')
 
 
@@ -934,13 +1071,15 @@ def restore_trial(nodes, conflict=False):
         balance=action(restart(),'Кошельки',i+'-wallets')
         journal=action(restart(),'Денежные перемещения',i+'-journal')
         if conflict and i=='again':
-            if not find(journal,r'125[.,]50 ₽'):
-                raise RuntimeError('Missing original expense')
-            return
+            print('REPLAY ending amounts', [v['label'] for v in balance if '₽' in v['label']],
+                  [v['label'] for v in journal if '₽' in v['label']],flush=True)
+            if find(journal,r'.*800[.,]00 ₽.*'):
+                raise RuntimeError('Intermediate income is still visible')
         expect_amount(balance,r'9\s*874[.,]50 ₽',i+' wallet')
         amounts=[p['label'] for p in journal if p['label'].endswith('₽')]
         if len(amounts)!=1 or not find(journal,r'125[.,]50 ₽'):
             raise RuntimeError('Expected exactly one expense after '+i+' import')
+        print('REPLAY verified',i,'balance 9874.50, one expense 125.50',flush=True)
 
 
 def calculator(nodes):
@@ -1012,6 +1151,8 @@ if __name__ == '__main__':
             'income_series':income_series,'transfer_series':transfer_series,
             'combined':forms,'report_matrix':reports,'expense':expense_cycle,'panels':panels}
     suites[os.environ['SCENARIO']](initial)
+    if os.environ['SCENARIO'] in ('search','archive','conflict'):
+        check_expense_export(os.environ['SCENARIO'])
     from evidence import observed
     checks = observed(report)
     print("Recorded views",len(report),checks)

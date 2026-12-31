@@ -72,10 +72,10 @@ internal data class PhysicalCount(val title:String,val rolls:Boolean,val value:S
 }
 
 @Composable
-internal fun NotebookCountField(form:MigrationForm,line:Int,proposed:NotebookCount) {
+internal fun NotebookCountField(form:MigrationForm,line:Int,proposed:NotebookCount,direct:Boolean=false) {
     val entered=form.counts[line]
     var open by remember(proposed) {mutableStateOf(false)}
-    if(entered==null && !open) {
+    if(!direct && entered==null && !open) {
         TextButton({open=true}) {Text("Сверить наличие · "+proposed.summary())}
         return
     }
@@ -88,5 +88,48 @@ internal fun NotebookCountField(form:MigrationForm,line:Int,proposed:NotebookCou
         if(issue==null) Text("Совпало")
         else Text(issue,color=MaterialTheme.colorScheme.error)
     }
-    TextButton({form.clearCount(line);open=false}) {Text("Убрать контрольное значение")}
+    if(!direct || entered!=null) TextButton({form.clearCount(line);open=false}) {Text("Убрать контрольное значение")}
+}
+
+// Scan forward, then wrap. A single unmatched line should stay selected.
+internal fun nextCountLine(lines:List<Int>,index:Int,accept:(Int)->Boolean):Int? {
+    require(index in lines.indices)
+    for(offset in 1..lines.size) {
+        val candidate=(index+offset)%lines.size
+        if(accept(lines[candidate])) return candidate
+    }
+    return null
+}
+
+@Composable
+internal fun NotebookCounting(form:MigrationForm,migration:MigrationTrial,back:()->Unit) {
+    val counts=migration.counts
+    val lines=remember(migration) {counts.keys.sorted()}
+    val original=remember(migration) {migration.archive.associateBy {it.line}}
+    var index by remember(migration) {mutableIntStateOf(0)}
+    val entered=form.counts
+    val issues=remember(migration,entered) {form.countProblems()}
+    val line=lines[index]
+    val pending=nextCountLine(lines,index) {it !in entered}
+    val problem=nextCountLine(lines,index) {it in issues}
+    key(line) {
+        Sheet {
+            TextButton(back) {Text("К ведомости")}
+            Text("Сверка наличия",style=MaterialTheme.typography.headlineSmall)
+            Text("Строка № "+line+" · "+(index+1)+" из "+lines.size)
+            Text("Без проверки · "+lines.count {it !in entered}+" · расхождений · "+issues.size)
+            NotebookCountField(form,line,counts.getValue(line),direct=true)
+            if(index<lines.lastIndex) Button({index++}) {Text("Следующая позиция")}
+            if(index>0) OutlinedButton({index--}) {Text("Предыдущая позиция")}
+            if(pending!=null && pending!=index) TextButton({index=pending}) {Text("К непроверенной позиции")}
+            if(problem!=null && problem!=index) TextButton({index=problem}) {Text("К расхождению")}
+            if(issues.keys.any {it !in counts})
+                Text("Есть сверки исключённых строк. Проверьте их в ведомости.",color=MaterialTheme.colorScheme.error)
+            HorizontalDivider()
+            Text("Запись в блокноте",style=MaterialTheme.typography.titleMedium)
+            Text(original.getValue(line).raw)
+            Text(original.getValue(line).note)
+            Text("Пустое поле пропускает сверку. Ноль означает отсутствие товара. Введённые значения не меняют склад.")
+        }
+    }
 }

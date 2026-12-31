@@ -118,4 +118,90 @@ class AsyncStateTest {
         ui.onNodeWithText("К первому расхождению").assertDoesNotExist()
         ui.onNodeWithText("Свернуть счета · совпало 2 из 2").assertExists()
     }
+
+    // This suite checks state, not keyboard focus. Keep IME events off the
+    // simulated clock when a filter removes or replaces the results below it.
+    private fun setField(index:Int,value:String) {
+        ui.onAllNodes(hasSetTextAction())[index]
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
+                check(enter(androidx.compose.ui.text.AnnotatedString(value)))
+            }
+        ui.mainClock.advanceTimeBy(100)
+    }
+
+    @Test fun archiveChecksNarrowToSourceRowsAndClearThePreviousSearch() {
+        val form=MigrationForm().apply {
+            archive=listOf(
+                SourceRow("pm-test",1,"",REVIEW,"""{"id":"a","sum":"0.001"}""","transactions · Сумма или точность"),
+                SourceRow("pm-test",2,"",REVIEW,"""{"id":"b","categoryId":"9"}""","transactions · Не разрешена категория"),
+                SourceRow("note-test",3,"",REVIEW,"Блокнот","Другой источник"))
+        }
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        ui.setContent {androidx.compose.foundation.layout.Column {ReviewSources(form,{},{})}}
+        tap("Что проверить после переноса")
+        tap("Сумма или точность · 1")
+        find(form.archive[0].raw)
+        ui.onNodeWithText(form.archive[1].raw).assertDoesNotExist()
+        ui.onNodeWithText("Блокнот").assertDoesNotExist()
+        setField(0,"0.001")
+        tap("Категория не определена · 1")
+        find(form.archive[1].raw)
+        ui.onNodeWithText(form.archive[0].raw).assertDoesNotExist()
+        tap("Снять отбор по замечанию")
+        find("Блокнот")
+        find(form.archive[0].raw)
+    }
+
+    @Test fun sourceCutoffClearsStaleTotalsAndOpensMovementChanges() {
+        fun account(ms:Long)=PmAuditAccount("Карта","1","1","2","RUB","RUB",100000L,
+            false,listOf(PmAuditEvent("a",1,ms,-12550L)))
+        val pairs=listOf(PmAccountPair("11",account(1704067200000L),account(1704153600000L)))
+        fun find(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label,substring=true).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            find(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        ui.setContent {androidx.compose.foundation.layout.Column {FinanceDayReview(pairs)}}
+        setField(0,"01.01.2024")
+        tap("Сравнить остатки")
+        find("Карта · ID 11 · RUB · разница 125,50")
+        tap("Отличия движений по ID")
+        find("Операция ID a")
+        setField(1,"wrong/zone")
+        ui.onNodeWithText("Операция ID a",substring=true).assertDoesNotExist()
+        ui.onNodeWithText("Сравнить остатки").assertIsNotEnabled()
+        setField(1,"UTC")
+        setField(0,"02.01.2024")
+        tap("Сравнить остатки")
+        find("Карта · ID 11 · RUB · разница 0,00 · отличий движений 1")
+        tap("Только различия и спорные счета")
+        find("Карта · ID 11 · RUB · разница 0,00")
+    }
+
+    @Test fun drillIntoOneBagLengthShowsOnlyMatchingSourceLines() {
+        val raw="05.08\n23см70мк\n3кг(100шт.20см;20шт.35см)\n2кг(30шт.20см)"
+        val rows=notebook(raw,2026).map {r->SourceRow("note-test",r.line,r.day,r.type,r.raw,r.issue)}
+        fun tap(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        ui.setContent {androidx.compose.foundation.layout.Column {ProductionSizes(rows)}}
+        tap("Выпуск по размерам")
+        tap("2026-08 · 23 см · 70 мкм · 150 шт · 5 кг · 33 м")
+        tap("35 см · 20 шт · 7 м")
+        ui.onNodeWithText("№ 3 ·",substring=true).assertExists()
+        ui.onNodeWithText("№ 4 ·",substring=true).assertDoesNotExist()
+        tap("20 см · 130 шт · 26 м")
+        ui.onNodeWithText("№ 4 ·",substring=true).assertExists()
+        tap("Свернуть размеры")
+        ui.onNodeWithText("№ 3 ·",substring=true).assertDoesNotExist()
+    }
 }

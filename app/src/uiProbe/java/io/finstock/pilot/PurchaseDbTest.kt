@@ -42,6 +42,8 @@ class PurchaseDbTest {
             db.distributeSupplierPayment(doc,emptyList(),listOf(SupplierShare(doc,"b","Товар",80000)))
             val report=db.analytics()
             check(report.supplierDues.isEmpty() && report.supplierAdvances.sumKnown()==8000L)
+            val closing=report.supplierClosing(day)
+            check(closing.due.isEmpty() && closing.advances.single().value==8000L)
             check(report.book.live.size==3 && report.book.balances.getValue("usd")==7800L)
             check(report.book.valuation.state.getValue("usd").rub==647400L)
             check(report.report(day,day,methods.first()).common.isEmpty())
@@ -142,6 +144,14 @@ class PurchaseDbTest {
             val trip=SettlementInput("Доставка",day,10001L,"card",fuel.document)
             p.receive(h,lines,listOf(trip))
             check(dao.items().all {it.cost==null})
+            val pending=db.analytics().supplierClosing(day).inbound
+            check(pending.pendingWeight.single().value==10001L && pending.due.isEmpty())
+            check(pending.applied.single().document==fuel.document)
+            val before=statementRows(db.analytics(),day,day,methods.first())
+            check(before.table("Доставка до склада на дату").rows.last()[2]=="100.01")
+            check(before.table("Доставка по строкам").rows.all {it[2]=="Нет полной оценки"})
+            check(before.table("Зачтено до склада").rows.single()[3]==fuel.document)
+            check(trade.trading().invoice(h).freightBasis().contains("массу"))
             check(db.analytics().report(day,day,methods.first()).common.isEmpty())
             check(runCatching {p.receive(h.copy(id="again"),lines,listOf(trip))}.isFailure)
             val prices=lines.map {it.total}
@@ -152,6 +162,13 @@ class PurchaseDbTest {
             p.revise("b",2,prices,listOf("15","5"),10001L,"c","Уточнили массу упаковки")
             val corrected=trade.trading().invoice(h.copy(version=3))
             check(corrected.lines.map {it.shipping}==listOf(7501L,2500L))
+            val assigned=db.analytics().supplierClosing(day).inbound
+            check(assigned.pendingWeight.isEmpty() && assigned.charges.single().value==10001L)
+            check(assigned.applied.sumKnown()==10001L && assigned.due.isEmpty())
+            val updated=statementRows(db.analytics(),day,day,methods.first())
+            check(updated.table("Доставка до склада на дату").rows.last()[2]=="0.00")
+            check(updated.table("Доставка по строкам").rows.map {it[2]}==listOf("75.01","25.00"))
+            check(corrected.freightBasis()=="Масса · 20 кг · доставка 5,00 ₽/кг")
             check(dao.items().sumOf {requireNotNull(it.cost)}==70001L)
             check(j.ledger().live.size==1 && j.ledger().balances.getValue("card")==989999L)
             check(runCatching {p.revise("b",3,prices,listOf("15","6"),10001L,"c","Несовпадение")}.isFailure)
@@ -228,5 +245,89 @@ class PurchaseDbTest {
             val incomplete=splitPurchase(listOf(PurchasePart("a",listOf("2"),10,"10"),PurchasePart("b",listOf("1"),5)),50)
             check(incomplete.all { it.total(0)==null })
         } finally {db.close()}
+    }
+
+    @Test fun deliveryCutoffCountsOnlyAllocatedFreightOnReceivedInvoices()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val jan="2026-01-25"
+            val feb="2026-02-14"
+            val mar="2026-03-10"
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.tradeDao().saveParty(Party("p","Поставщик"))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Лента","20","шт"),emptyMap())
+            db.stockDao().savePlace(Place("s","Ангар"))
+            val doc=db.supplierAdvance("p",SettlementInput(SUPPLIER_CASH,jan,30000L,"card"))
+            val orders=Purchases(db)
+            val bill=Purchase("one",1,"p","p","s",feb,15000L)
+            val row=PurchasePart("v",listOf("5"),10000L,weightKg="2")
+            orders.receive(bill,listOf(row))
+            orders.receive(bill.copy(id="two",day=mar,freight=8000L),listOf(row))
+            db.distributeSupplierPayment(doc,emptyList(),listOf(SupplierShare(doc,"one","Товар",10000L),
+                SupplierShare(doc,"one","Доставка",12000L),SupplierShare(doc,"two","Доставка",8000L)))
+            orders.pay("one",SettlementInput("Доставка",mar,3000L,"card"))
+            val a=db.analytics()
+            val before=a.supplierClosing(jan)
+            check(before.inbound.charges.isEmpty() && before.inbound.applied.isEmpty())
+            check(before.advances.single().value==30000L)
+            val middle=a.supplierClosing(feb)
+            check(middle.inbound.charges.single().value==15000L)
+            check(middle.inbound.applied.single().document==doc && middle.inbound.applied.single().value==12000L)
+            check(middle.inbound.due.single().value==3000L && middle.advances.single().value==8000L)
+            val part=a.invoiceCredits("one","Доставка",feb).single()
+            check(part.shared && part.amount==12000L && part.row.amount == -30000L)
+            val last=a.supplierClosing(mar).inbound
+            check(last.charges.sumKnown()==23000L && last.applied.sumKnown()==23000L && last.due.isEmpty())
+            check(last.applied.count {it.document==doc}==2)
+            val allocations=statementRows(a,mar,mar,methods.first()).table("Зачтено до склада").rows.filter {it[3]==doc}
+            check(allocations.size==2 && allocations.all {it[0]==jan})
+            check(allocations.any {it[2]=="120.00" && "накладная one" in it[1].orEmpty()})
+            check(allocations.any {it[2]=="80.00" && "накладная two" in it[1].orEmpty()})
+            check(a.invoiceCredits("one","Доставка",mar).map {it.amount}==listOf(12000L,3000L))
+            check(a.invoiceCredits("one","Товар",mar).single().amount==10000L)
+            check(db.journal().ledger().live.size==2)
+        }
+    }
+
+    @Test fun supplierCutoffSeparatesLinkedAndSharedPrepaymentsFromLateFreight()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            val feb="2026-02-12"
+            val mar="2026-03-04"
+            val apr="2026-04-02"
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.tradeDao().saveParty(Party("p","Поставщик"))
+            db.tradeDao().saveParty(Party("c","Перевозчик"))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Лента","200","шт"),emptyMap())
+            db.stockDao().savePlace(Place("s","Ангар"))
+            val deposit=db.supplierAdvance("p",SettlementInput(SUPPLIER_CASH,feb,70000L,"card"))
+            val p=Purchases(db)
+            val first=Purchase("first",1,"p","c","s",mar,8000L)
+            val goods=PurchasePart("v",listOf("5"),80000L,weightKg="2")
+            p.receive(first,listOf(goods),listOf(SettlementInput("Товар",feb,30000L,"card")))
+            p.receive(first.copy(id="second",day=apr,freight=0),listOf(goods.copy(total=20000L)))
+            db.distributeSupplierPayment(deposit,emptyList(),listOf(SupplierShare(deposit,"first","Товар",50000L),
+                SupplierShare(deposit,"second","Товар",20000L)))
+            p.pay("first",SettlementInput("Доставка",apr,8000L,"card"))
+            val a=db.analytics()
+            check(!a.supplierClosing("2026-02-11").hasSources)
+            val early=a.supplierClosing(feb)
+            check(early.due.isEmpty() && early.advances.map {it.value!!}.sorted()==listOf(30000L,70000L))
+            val cut=a.supplierClosing(mar)
+            check(cut.advances.single().document==deposit && cut.advances.single().value==20000L)
+            val freight=cut.due.single()
+            check(freight.purchaseThrough==mar && freight.purchaseRole=="Доставка" && freight.document=="first")
+            check(freight.value==8000L && "Перевозчик" in freight.title)
+            val end="2026-03-31"
+            val report=statementRows(a,end,end,methods.first())
+            check(report.table("Закупки на дату").rows.map {it[2]}==listOf("80.00","200.00"))
+            check(report.table("Долги по закупкам на дату").rows.single()[3]=="first")
+            check(report.table("Предоплаты по закупкам на дату").rows.single()[3]==deposit)
+            check(Exchange.write(report,report=true).size>500)
+            val settled=a.supplierClosing(apr)
+            check(settled.hasSources && settled.due.isEmpty() && settled.advances.isEmpty())
+            check(a.supplierDues.isEmpty() && a.supplierAdvances.isEmpty())
+            check(a.book.live.size==3 && a.book.balances.getValue("card")==892000L)
+        }
     }
 }

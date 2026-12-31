@@ -147,6 +147,12 @@ class WorkshopDbTest {
                 val two=snapshot.stageAudit(pack,method,pack.day)
                 check(two.inputs.single().item==one.outputs.single().item && two.work.isEmpty())
                 check(two.total==300000L && two.outputs.single().cost==two.total)
+                val previous=snapshot.issueTrace(IssueKey(pack.id,two.inputs.single().movement),method,pack.day)
+                check(previous.made==cut && previous.purchased==null)
+                val firstMove=IssueKey(cut.id,one.inputs.single().movement)
+                val source=snapshot.issueTrace(firstMove,method,pack.day)
+                check(source.made==null && source.purchased==null && source.move.item==raw)
+                check(source.history.first().reason==START_STOCK && source.selected==300000L)
             }
             val minutes=dao.data().minutesByItem(stock.snapshot(catalog.catalog())).getValue(dao.output("d").single().item)
             check(workHours(minutes,"200","500").label()=="3,6")
@@ -188,6 +194,189 @@ class WorkshopDbTest {
         } finally {db.close()}
     }
 
+    @Test fun earlierMaterialIssueKeepsProfitOnLossConfirmationAndSurvivesCorrection()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
+            splitLossExample(db)
+            val dao=db.workshopDao()
+            val c=dao.finished().single()
+            val day="2026-03-29"
+            val confirmed=c.day
+            val raw=dao.used(c.id).single().item
+            suspend fun snapshot()=db.stockDao().snapshot(db.catalogDao().catalog())
+            val saved=db.exportAll()
+            check(db.inspect(Exchange.read(Exchange.write(saved))).same)
+            val damaged=saved.copy(sheets=saved.sheets.map {sheet->
+                if(sheet.name!="Completion") sheet else sheet.copy(rows=sheet.rows.map {row->
+                    row.toMutableList().apply {set(sheet.columns.indexOf("day"),day)}
+                })
+            })
+            check(runCatching {db.inspect(Exchange.read(Exchange.write(damaged)))}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll().sheets==saved.sheets)
+            suspend fun revise(whenIssued:String?,whenClosed:String=confirmed)=
+                reviewStage(snapshot(),dao.data(),dao.finished().single(),dao.used(c.id),
+                    StageChange(whenClosed,mapOf(raw to "1"),"",false,"Сверка дат",consumptionDay=whenIssued))
+            check(runCatching {revise("2026-03-28")}.exceptionOrNull() is StageIssue)
+            check(runCatching {revise("2026-04-05")}.exceptionOrNull() is StageIssue)
+            val first=revise("2026-03-30")
+            db.applyStageReview(first)
+            check(snapshot().on("2026-03-30").single().quantity.label()=="1")
+            check(runCatching {db.applyStageReview(first)}.exceptionOrNull() is StageIssue)
+            db.applyStageReview(revise(null,"2026-04-06"))
+            check(snapshot().moves.single {it.reason==USE}.day=="2026-03-30")
+            check(db.analytics().report(confirmed,confirmed,methods.first()).common.isEmpty())
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun materialPeriodFollowsExactIssueAndClosesAmountsWithoutCountingTheNextUse()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            splitLossExample(db)
+            val raw=db.stockDao().items().single().id
+            val work=Workshop(db)
+            val batch=Production("new","p",1,"1","s","s")
+            work.start(batch)
+            work.finish(batch,Completion("second","new",1,"2026-04-09",300,"Поздний брак",totalLoss=true),
+                listOf(Usage("second",raw,"1")),emptyList(),"2026-03-31")
+            val a=db.analytics()
+            for(method in methods) {
+                val march=a.materialPeriod("2026-03-01","2026-03-31",method)
+                check(march.closing.sumKnown()==10000L && march.issued.size==2 && march.impact.isEmpty())
+                val traced=march.closing.associate {it.document to a.issueTrace(it,method,"2026-03-31")}
+                check(traced.getValue("zero").history.size==2)
+                check(traced.getValue("second").history.size==3)
+                check(traced.values.all {it.selected==5000L && it.physical==5000L && it.history.last()==it.move})
+                val mid=a.materialPeriod("2026-04-01","2026-04-08",method)
+                check(mid.sections().map {it.second.sumKnown()}==listOf(10000L,0L,5000L,5000L,700L,-5700L))
+                check(mid.closing.single().document=="second" && mid.confirmed.single().document=="zero")
+                check(mid.impact.sumKnown()==a.report("2026-04-01","2026-04-08",method).net)
+                val all=a.materialPeriod("2026-03-31","2026-04-09",method)
+                check(all.sections().map {it.second.sumKnown()}==listOf(0L,10000L,10000L,0L,1000L,-11000L))
+                check(!a.materialPeriod("2026-04-10","2026-05-31",method).visible)
+                val printed=statementRows(a,"2026-04-01","2026-04-08",method)
+                check(printed.table("Строки сверки сырья").rows.none {line->line.any {it?.contains("Поздний брак")==true}})
+            }
+            check(db.journal().ledger().live.isEmpty())
+        }
+    }
+
+    @Test fun materialSourceKeepsPhysicalInvoiceLineWhenValuationChanges()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Цех"))
+            for(id in listOf("raw","item")) cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
+            val trade=db.tradeDao()
+            trade.saveParty(Party("supplier","Тестовый поставщик"))
+            trade.saveParty(Party("carrier","Доставка"))
+            trade.saveParty(Party("client","Покупатель",customer=true))
+            val purchases=Purchases(db)
+            val first=PurchasePart("raw",listOf("1"),900L,weightKg="1",batch="A")
+            purchases.receive(Purchase("bill",1,"supplier","carrier","s","2026-03-28",400L),
+                listOf(first,first.copy(total=2700L,weightKg="3",batch="B")))
+            val item=stock.items().single {it.batch=="B"}
+            val rules=listOf(Rule(role=STAGE,name="Этап"),
+                Rule(role=INPUT,name="Сырьё",variant="raw",unit="шт",formula="1"),
+                Rule(role=OUTPUT,name="Продукт",variant="item",unit="шт",formula="1"))
+            db.recipeDao().save(ProcessPlan(Recipe("p",0,"Процесс"),rules),stock.snapshot(cat.catalog()),"s","1",false)
+            val batch=Production("b","p",1,"1","s","s")
+            val work=Workshop(db)
+            work.start(batch)
+            work.finish(batch,Completion("w","b",1,"2026-04-04",700,"Брак",totalLoss=true),
+                listOf(Usage("w",item.id,"1")),emptyList(),"2026-03-31")
+            suspend fun verify(version:Int,total:Long,expected:List<Long>) {
+                val a=db.analytics()
+                for((i,method) in methods.withIndex()) {
+                    val march=a.materialPeriod("2026-03-01","2026-03-31",method)
+                    val april=a.materialPeriod("2026-04-01","2026-04-30",method)
+                    val row=march.closing.single()
+                    check(row.materialMove==april.opening.single().materialMove)
+                    val trail=a.issueTrace(row,method,"2026-03-31")
+                    check(trail.batch=="B" && trail.made==null && trail.move.item==item.id)
+                    check(trail.purchased==PurchaseOrigin("bill",version,"Тестовый поставщик",1,total,300L,"1"))
+                    check(trail.physical==total+300 && trail.selected==expected[i])
+                    val movement=a.stockTurnover("2026-03-31","2026-03-31",method).outgoing.single()
+                    val stock=a.stockProof(movement,method)
+                    check(stock.bill==trail.purchased && movement.value== -expected[i])
+                    if(method=="FIFO") {
+                        check(stock.fifo.single().bill==PurchaseOrigin("bill",version,"Тестовый поставщик",0,900L,100L,"1"))
+                        val left=a.report("2026-03-01","2026-03-31",method).inventory.single()
+                        check(a.stockProof(left,method).fifo.single().bill==trail.purchased)
+                    }
+                    check(row.value==expected[i] && april.confirmed.single().value==expected[i])
+                    check(april.impact.sumKnown()==-expected[i]-700L)
+                    check(april.impact.sumKnown()==a.report("2026-04-01","2026-04-30",method).net)
+                    val customer=statementRows(a,"2026-04-01","2026-04-30",method,"client")
+                    check(customer.sheets.none {it.name in setOf("Сверка сырья без выпуска","Строки сверки сырья")})
+                }
+            }
+            verify(1,2700L,listOf(3000L,2000L,1000L))
+            purchases.revise("bill",1,listOf(900L,3100L),listOf("1","3"),400L,"carrier","Уточнена цена")
+            verify(2,3100L,listOf(3400L,2200L,1000L))
+            check(db.journal().ledger().live.isEmpty())
+        }
+    }
+
+    @Test fun matchingStageAndServiceNumbersKeepSeparateCostsThroughWorkbookRestore()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val issue="2026-03-31"
+        val visit="2026-04-02"
+        val close="2026-04-04"
+        suspend fun verify(db:PilotDb) {
+            val a=db.analytics()
+            val source=a.sales.stock.items.single()
+            val stage=a.sales.shop.stages.single()
+            val service=a.sales.data.deals.single()
+            val charges=a.dealMoves(service.id,close)
+            check(charges.single().action=="delivery/zero" && charges.single().reasonLabel=="На услугу")
+            check(a.results.getValue(service.id).earned==5000L)
+            for(method in methods) {
+                val cost=a.materialPeriod(issue,close,method)
+                check(cost.issued.single().day==issue && cost.impact.sumKnown()==-5700L)
+                check(a.stageAudit(stage,method,close).total==5700L)
+                check(a.dealDetail(service.id,close,method).inventory==5000L)
+                check(a.report(visit,visit,method).net==5000L)
+                check(a.report(visit,close,method).net== -700L)
+                val flow=a.stockTurnover(issue,close,method)
+                check(flow.outgoing.sumKnown()==-10000L && flow.outgoing.size==2)
+                check(flow.outgoing.map {it.document}.toSet()==setOf("zero"))
+                check(flow.outgoing.map {it.stockMove}.toSet().size==2)
+                check(flow.outgoing.last().title.contains("На услугу"))
+                val statement=statementRows(a,issue,close,method)
+                check(statement.table("Этапы производства").rows.single()[2]=="57.00")
+                check(statement.table("Расчёт сделок").rows.size==2)
+            }
+            val change=StageChange(close,mapOf(source.id to "1"),"",false,"Недопустимая правка",consumptionDay=issue)
+            val failure=runCatching {reviewStage(a.sales.stock,a.sales.shop,stage,db.workshopDao().used(stage.id),change)}
+            check(failure.exceptionOrNull() is StageIssue && failure.exceptionOrNull()?.message.orEmpty().contains("последующее движение"))
+        }
+        fresh().withDatabase {db->
+            splitLossExample(db)
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.tradeDao().saveParty(Party("client","Клиент",supplier=false,customer=true))
+            val sales=Sales(db)
+            val item=db.stockDao().items().single()
+            sales.create(Deal("visit","client",visit,service="Уход"),listOf(Sold("visit","work","1","100","услуга")))
+            sales.deliver(Handover("zero","visit",visit,"s"),mapOf(item.id to "1"))
+            sales.receipt("client",SettlementInput("",visit,10000L,"card"),mapOf("visit" to 10000L))
+            verify(db)
+            val saved=Exchange.read(Exchange.write(db.exportAll()))
+            fresh().withDatabase {copy->
+                copy.replace(copy.inspect(saved))
+                verify(copy)
+                check(copy.inspect(saved).same)
+                val bad=saved.copy(sheets=saved.sheets.map {sheet->
+                    if(sheet.name!="StockMove") sheet else sheet.copy(rows=sheet.rows.map {row->
+                        val col=sheet.columns.indexOf("action")
+                        if(row[col]=="delivery/zero") row.toMutableList().apply {set(col,"delivery/unrelated")} else row
+                    })
+                })
+                check(runCatching {copy.inspect(bad)}.exceptionOrNull() is ImportIssue)
+                check(copy.inspect(saved).same)
+            }
+        }
+    }
+
     @Test fun confirmedTotalLossIsExpensedOnce()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val day="2026-04-04"
@@ -218,6 +407,8 @@ class WorkshopDbTest {
                 val period=stats.report(day,day,method)
                 val lost=stats.stageAudit(stats.sales.shop.stages.single(),method,day)
                 check(lost.total==5700L && lost.extra==700L && lost.produced==null)
+                val sameDay=stats.materialPeriod(day,day,method)
+                check(sameDay.sections().map {it.second.sumKnown()}==listOf(0L,5000L,5000L,0L,700L,-5700L))
                 val export=statementRows(stats,day,day,method)
                 check(export.table("Этапы производства").rows.single()[2]=="57.00")
                 check(export.table("Прибыль по месяцам").rows.map {it[2]}==listOf("-57.00","-57.00"))

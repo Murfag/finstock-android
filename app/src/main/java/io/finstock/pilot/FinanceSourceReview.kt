@@ -2,6 +2,11 @@ package io.finstock.pilot
 
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalFocusManager
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun FinanceSourceReview(report:PmComparison) {
@@ -14,6 +19,14 @@ internal fun FinanceSourceReview(report:PmComparison) {
     if(report.anonymous>0)
         Text("Записи без ID сопоставлены только по полному совпадению полей с учётом повторов.")
     Text("Данные не меняются. Загрузки и объединения записей здесь нет.")
+    var dated by remember(report) {mutableStateOf(false)}
+    if(report.cutoff.isNotEmpty()) {
+        OutlinedButton({dated=!dated}) {Text(if(dated) "К сравнению всего файла" else "Сверить счета на дату")}
+        if(dated) {
+            FinanceDayReview(report.cutoff)
+            return
+        }
+    }
     val before=report.originalTransfers
     val after=report.selectedTransfers
     Text("Проверка переводов",style=MaterialTheme.typography.titleMedium)
@@ -53,6 +66,53 @@ internal fun FinanceSourceReview(report:PmComparison) {
     else if(lines.isEmpty() && selected.startsWith("Пары ")) Text("Проверенных пар нет")
     else if(lines.isEmpty() && selected.startsWith("Переводы по счетам")) Text("Нет проверенных активных переводов")
     else key(selected) {ControlLines(lines)}
+}
+
+@Composable
+internal fun FinanceDayReview(pairs:List<PmAccountPair>) {
+    var date by remember {mutableStateOf(dateLabel(LocalDate.now().toString()))}
+    var zone by remember {mutableStateOf("Europe/Moscow")}
+    val focus=LocalFocusManager.current
+    var applied by remember(pairs) {mutableStateOf<Pair<LocalDate,ZoneId>?>(null)}
+    Text("Укажите день включительно и часовой пояс исходного журнала. Проверьте их перед расчётом.")
+    Field(date,"Дата среза ДД.ММ.ГГГГ") {date=it;applied=null}
+    Field(zone,"Часовой пояс FinancePM") {zone=it;applied=null}
+    val day=runCatching {LocalDate.parse(parseDate(date))}.getOrNull()
+    val tz=runCatching {ZoneId.of(zone.trim())}.getOrNull()
+    if(day==null || tz==null) Text("Проверьте дату и часовой пояс.",color=MaterialTheme.colorScheme.error)
+    Button({focus.clearFocus();applied=requireNotNull(day) to requireNotNull(tz)},enabled=day!=null && tz!=null) {
+        Text("Сравнить остатки")
+    }
+    val selection=applied ?: return
+    key(selection) {
+        val result by rememberLoad<List<PmDayReview>>(pairs,selection) {
+            withContext(Dispatchers.Default) {pairs.onDay(selection.first,selection.second)}
+        }
+        val rows=result
+        if(rows==null) LinearProgressIndicator()
+        else {
+            Text("По "+dateLabel(selection.first.toString())+" · "+selection.second.id+
+                " · счетов "+rows.size+" · требуют сверки "+rows.count {it.problem.isNotEmpty()})
+            Text("Разница между выбранным и исходным файлом. Учтены начальные остатки и активные движения, включая переводы и займы, даже если они остались в архиве. У каждого счёта своя валюта.")
+            if(rows.any {it.problem.isNotEmpty()})
+                Text("Сомнительные итоги скрыты. Спорная пара перевода в любой части файла требует проверки обоих счетов.",color=MaterialTheme.colorScheme.error)
+            var changes by remember {mutableStateOf(false)}
+            var events by remember {mutableStateOf(false)}
+            TextButton({events=!events}) {Text(if(events) "К итогам по счетам" else "Отличия движений по ID")}
+            if(events) {
+                Text("Сравниваются суммы со знаком и время по ID внутри каждого счёта. «Нет в срезе» также возможно при смене счёта, статуса или даты. Для остальных полей откройте сравнение всего файла.")
+                val details=remember(rows) {rows.flatMap {row->row.details.map {row.title+"\n"+it}}}
+                if(details.isEmpty()) Text("У проверенных счетов отличий движений нет")
+                else ControlLines(details)
+            } else {
+                TextButton({changes=!changes}) {Text(if(changes) "Все счета" else "Только различия и спорные счета")}
+                val summaries=remember(rows,changes) {
+                    rows.filter {!changes || it.different}.map {it.summary()}
+                }
+                key(changes) {ControlLines(summaries)}
+            }
+        }
+    }
 }
 
 @Composable

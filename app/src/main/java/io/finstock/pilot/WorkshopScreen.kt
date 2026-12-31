@@ -47,6 +47,8 @@ fun TimeForm(ref:String,logs:List<WorkLog>,save:(WorkLog)->Unit) {
     if(error) Text("Укажите основание, дату, вид работы и корректное время или оставьте длительность пустой.")
 }
 
+private data class PendingStage(val record:Completion,val inputs:List<Usage>,val outputs:List<OutputPart>,val consumedOn:String)
+
 @Composable
 private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,busy:Boolean,changed:(Boolean)->Unit,submit:(ProductionReview)->Unit) {
     val outputs=targets.filter {it.role==OUTPUT}
@@ -65,16 +67,17 @@ private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,busy:Boolea
     var fromRolls by remember {mutableStateOf(false)}
     var totalLoss by remember {mutableStateOf(false)}
     var error by remember {mutableStateOf("")}
-    var pending by remember {mutableStateOf<Triple<Completion,List<Usage>,List<OutputPart>>?>(null)}
+    var consumedOn by remember {mutableStateOf("")}
+    var pending by remember {mutableStateOf<PendingStage?>(null)}
     val initialDate=remember {day}
     val dirty=day!=initialDate || consumed.isNotEmpty() || parts!=initial || extras.any {it.isNotEmpty()} ||
-        span.isNotEmpty() || direct.isNotEmpty() || note.isNotEmpty() || totalLoss
+        span.isNotEmpty() || direct.isNotEmpty() || note.isNotEmpty() || totalLoss || consumedOn.isNotEmpty()
     SideEffect {changed(dirty)}
     var search by remember {mutableStateOf("")}
     var showExtras by remember {mutableStateOf(false)}
     fun name(id:String)=s.catalog.variants.first {it.id==id}.name
     Text("Фактический расход",style=MaterialTheme.typography.titleLarge)
-    Field(day,"Дата этапа") {day=it}
+    Field(day,if(totalLoss) "Дата подтверждения потери" else "Дата этапа") {day=it}
     Field(search,"Поиск по названию или партии") {search=it}
     ToggleLabel("Показать дополнительные материалы",showExtras) {showExtras=it}
     val lines=active.filter {x->consumed.containsKey(x.item.id) || ((x.item.variant in planned || showExtras) &&
@@ -106,6 +109,10 @@ private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,busy:Boolea
     HorizontalDivider()
     Text("Результат",style=MaterialTheme.typography.titleLarge)
     ToggleLabel("Списать всё в потери без выпуска",totalLoss) {totalLoss=it}
+    if(totalLoss) {
+        Field(consumedOn,"Дата расхода сырья · если раньше") {consumedOn=it}
+        Text("Оставьте поле пустым, если даты совпадают. Остатки уменьшатся в день расхода, прибыль — в день подтверждения.")
+    }
     if(totalLoss && extras.any {it.isNotBlank()}) Text("Доплаты за отдельные изделия не войдут в потери. Если эти расходы уже понесены, укажите их один раз в затратах этапа.")
     if(!totalLoss) parts.forEachIndexed { i,p->
         fun edit(v:OutputPart) {parts=parts.toMutableList().apply { set(i,v) }}
@@ -152,13 +159,14 @@ private fun CompletionForm(b:Production,targets:List<Target>,s:Stock,busy:Boolea
         try {
             val c=Completion(uid(),b.id,b.stage,parseDate(day),moneyOrZero(direct),note,actual,approximate,totalLoss=totalLoss)
             val used=consumed.map { (id,q)->Usage(c.id,id,q,if(totalLoss) -1 else destination[id] ?: -1) }
-            pending=Triple(c,used,if(totalLoss) emptyList() else parts)
+            pending=PendingStage(c,used,if(totalLoss) emptyList() else parts,
+                if(totalLoss && consumedOn.isNotBlank()) parseDate(consumedOn) else c.day)
             error=""
         } catch(_:Exception) {error="Проверьте дату и затраты"}
     },enabled=!busy && !invalid && consumed.isNotEmpty()) {Text("Проверить и провести")}
-    pending?.let {request->key(request.first.id) {
-        val result by rememberLoad<Result<ProductionReview>>(b,request.first.id) {
-            withContext(Dispatchers.Default) {runCatching {reviewProduction(b,request.first,request.second,request.third,targets,s)}}
+    pending?.let {request->key(request.record.id) {
+        val result by rememberLoad<Result<ProductionReview>>(b,request.record.id) {
+            withContext(Dispatchers.Default) {runCatching {reviewProduction(b,request.record,request.inputs,request.outputs,targets,s,request.consumedOn)}}
         }
         val checked=result?.getOrNull()
         val failure=result?.exceptionOrNull()
@@ -182,6 +190,7 @@ private fun ProductionSummary(r:ProductionReview) {
     Column(Modifier.verticalScroll(rememberScrollState())) {
         val c=r.record
         Text(dateLabel(c.day)+" · этап "+c.stage)
+        if(c.totalLoss) Text(lossDates(r.consumptionDay,c.day))
         Text("Цены по экземплярам. Денежного списания не будет.")
         HorizontalDivider()
         for(x in r.raw) {
@@ -306,8 +315,11 @@ fun WorkshopScreen(db:PilotDb,initial:String,close:()->Unit) {
                 for(c in history) {
                     HorizontalDivider()
                     Text(dateLabel(c.day)+" · Этап "+c.stage+" · "+c.note,style=MaterialTheme.typography.titleMedium)
-                    if(c.totalLoss) Text("Полная потеря")
-                    val movements=s.moves.filter {it.reference==c.id}
+                    val movements=s.moves.filter {it.reference==c.id && (it.stageDebit || it.reason=="Выпуск")}
+                    if(c.totalLoss) {
+                        Text("Полная потеря")
+                        movements.firstOrNull {it.reason==USE}?.let {Text(lossDates(it.day,c.day))}
+                    }
                     for(m in movements) {
                         val item=s.items.first { it.id==m.item }
                         val q=(number(m.before)-number(m.after)).abs()
@@ -344,6 +356,9 @@ private fun StageEditor(dao:WorkshopDao,s:Stock,d:ShopData,c:Completion,submit:(
     val items=remember(s) {s.items.associateBy {it.id}}
     val main=d.plans.first {it.batch==c.batch && it.stage==c.stage && it.role==INPUT}
     var day by remember(c) {mutableStateOf(dateLabel(c.day))}
+    var consumedOn by remember(c,s) {mutableStateOf(
+        s.moves.firstOrNull {it.reference==c.id && it.stageDebit && it.day!=c.day}?.let {dateLabel(it.day)}.orEmpty()
+    )}
     var span by remember(c) {mutableStateOf(c.span)}
     var estimated by remember(c) {mutableStateOf(c.estimated)}
     var basis by remember(c) {mutableStateOf(outputs.filter {it.length.isBlank()}.associate {it.item to it.weight})}
@@ -354,7 +369,11 @@ private fun StageEditor(dao:WorkshopDao,s:Stock,d:ShopData,c:Completion,submit:(
         outputs.associate {it.item to items.getValue(it.item).initial})}
     Text("Исправление этапа "+c.stage,style=MaterialTheme.typography.titleLarge)
     Text("Сохраняются состав, параметры, распределение времени и прямые затраты. Отдельные записи рабочего времени не переносятся.")
-    Field(day,"Дата расхода и выпуска") {day=it;reviewed=null}
+    Field(day,if(c.totalLoss) "Дата подтверждения потери" else "Дата расхода и выпуска") {day=it;reviewed=null}
+    if(c.totalLoss) {
+        Field(consumedOn,"Дата расхода сырья · если раньше") {consumedOn=it;reviewed=null}
+        Text("Пустая дата расхода означает списание в день подтверждения.")
+    }
     for((id,q) in quantities) {
         val x=items.getValue(id)
         val v=s.catalog.variants.single {it.id==x.variant}
@@ -380,7 +399,8 @@ private fun StageEditor(dao:WorkshopDao,s:Stock,d:ShopData,c:Completion,submit:(
     OutlinedButton({
         reviewed=null
         try {
-            reviewed=reviewStage(s,d,c,used,StageChange(parseDate(day),quantities,span,estimated,reason,if(basis.size>1) basis else emptyMap()))
+            reviewed=reviewStage(s,d,c,used,StageChange(parseDate(day),quantities,span,estimated,reason,if(basis.size>1) basis else emptyMap(),
+                if(c.totalLoss && consumedOn.isNotBlank()) parseDate(consumedOn) else parseDate(day)))
             error=""
         } catch(e:StageIssue) {error=e.message.orEmpty()}
           catch(_:Exception) {error="Проверьте дату и точность количества"}

@@ -6,7 +6,7 @@ import java.math.RoundingMode
 
 val methods=listOf("По экземпляру","Средняя","FIFO")
 
-private class CostLayer(var quantity:BigDecimal,var cost:Long?) {
+internal class CostLayer(var quantity:BigDecimal,var cost:Long?,val source:StockMove) {
     fun take(units:BigDecimal):Long? {
         require(units<=quantity && units.signum()>0)
         val amount=cost?.let {(it.toBigDecimal()*units).divide(quantity,0,RoundingMode.HALF_UP).longValueExact()}
@@ -16,6 +16,30 @@ private class CostLayer(var quantity:BigDecimal,var cost:Long?) {
     }
 }
 private fun plusKnown(a:Long?,b:Long?)=if(a==null || b==null) null else Math.addExact(a,b)
+
+// Reporting and drill-down take the same rounded amounts from the same queue.
+// Keep provenance only for the one movement a user is inspecting.
+internal fun ArrayDeque<CostLayer>.addReceipt(method:String,m:StockMove,delta:BigDecimal,price:Long?) {
+    if(method==methods[1] && isNotEmpty()) {
+        first().quantity+=delta
+        first().cost=plusKnown(first().cost,price)
+    } else addLast(CostLayer(delta,price,m))
+}
+
+internal fun ArrayDeque<CostLayer>.issueCost(qty:BigDecimal,details:MutableList<CostLayer>?=null):Long? {
+    var remaining=qty
+    var used:Long?=0L
+    while(remaining.signum()>0) {
+        val layer=first()
+        val units=minOf(layer.quantity,remaining)
+        val part=layer.take(units)
+        details?.add(CostLayer(units,part,layer.source))
+        used=plusKnown(used,part)
+        if(layer.quantity.signum()==0) removeFirst()
+        remaining-=units
+    }
+    return used
+}
 
 data class Evaluation(val movements:Map<String,Long?>,val stockValues:Map<Pair<String,String>,Long?>)
 fun SalesState.replay(method:String,end:String,usage:Map<String,List<Usage>>):Evaluation {
@@ -45,27 +69,13 @@ fun SalesState.replay(method:String,end:String,usage:Map<String,List<Usage>>):Ev
                     products.forEachIndexed {i,r->newCosts[r.item]=result[i]}
                 }
                 val price=if(row.id in newCosts) newCosts[row.id] else m.amount
-                if(method==methods[1] && queue.isNotEmpty()) {
-                    queue.first().quantity+=delta
-                    queue.first().cost=plusKnown(queue.first().cost,price)
-                } else queue.addLast(CostLayer(delta,price))
+                queue.addReceipt(method,m,delta,price)
                 price
             }
-            else->{
-                var remaining=-delta
-                var used:Long?=0L
-                while(remaining.signum()>0) {
-                    val layer=queue.first()
-                    val units=minOf(layer.quantity,remaining)
-                    used=plusKnown(used,layer.take(units))
-                    if(layer.quantity.signum()==0) queue.removeFirst()
-                    remaining-=units
-                }
-                used
-            }
+            else->queue.issueCost(-delta)
         }
         costs[m.id]=charge
-        if(m.reason==USE) inputs.getOrPut(m.reference) {mutableListOf()}.add(m.copy(amount=charge))
+        if(m.stageDebit) inputs.getOrPut(m.reference) {mutableListOf()}.add(m.copy(amount=charge))
     }
     // A report only needs the closing value. Folding all open layers after every
     // receipt would visit n*(n+1)/2 entries for n rolls on the same shelf.
@@ -85,7 +95,8 @@ enum class ReportOrigin { MONEY, SALE, CURRENT_SALE, TAX, LOSS }
 
 data class Figure(val day:String,val title:String,val value:Long?,val document:String="",val lot:Pair<String,String>?=null,
     val purchaseRole:String="",val settlement:String="",val origin:ReportOrigin=ReportOrigin.MONEY,
-    val hours:BigDecimal?=null,val taxBill:String="",val valuation:ValuationPair?=null)
+    val hours:BigDecimal?=null,val taxBill:String="",val valuation:ValuationPair?=null,val purchaseThrough:String="",
+    val materialMove:String="",val stockMove:String="")
 fun List<Figure>.sumKnown():Long?=fold<Figure,Long?>(0L) {a,r->plusKnown(a,r.value)}
 data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val common:List<Figure>,
     val taxes:List<Figure>,val privateIncome:List<Figure>,val revenue:List<Figure>,val hours:BigDecimal,
@@ -109,7 +120,8 @@ data class PeriodResult(val earned:List<Figure>,val expected:List<Figure>,val co
 }
 
 // Time here is recorded on work dates, independently of the recognition date of each deal.
-data class PeriodWork(val minutes:Long,val untimed:Int,val before:Long?,val net:Long?,val goal:Long?) {
+data class PeriodWork(val minutes:Long,val untimed:Int,val before:Long?,val net:Long?,val goal:Long?,
+                      val entries:List<WorkLog> = emptyList()) {
     val duration get()=(minutes/60).toString()+" ч "+(minutes%60)+" мин"
     val difference:Long? get() {
         val actual=net ?: return null
@@ -123,7 +135,7 @@ fun Analytics.periodWork(first:String,last:String,result:PeriodResult):PeriodWor
     val minutes=logs.sumOf {it.minutes?.toLong() ?: 0L}
     fun perHour(value:Long?)=if(value==null || minutes==0L) null else
         runCatching {(value.toBigDecimal()*60.toBigDecimal()).divide(minutes.toBigDecimal(),0,RoundingMode.HALF_UP).longValueExact()}.getOrNull()
-    return PeriodWork(minutes,logs.count {it.minutes==null},perHour(result.before),perHour(result.net),sales.shop.goal)
+    return PeriodWork(minutes,logs.count {it.minutes==null},perHour(result.before),perHour(result.net),sales.shop.goal,logs)
 }
 
 data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,List<Usage>>) {
@@ -131,20 +143,14 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
     val allocated=sales.trade.data.links.map {it.document}.toSet()+tax.payments.map {it.document}
     internal val places by lazy {sales.stock.places.associateBy {it.id}}
     val carrierDues by lazy {
-        val paid=mutableMapOf<String,Long>()
-        for(link in sales.trade.data.links) if(link.role==OUTBOUND_FREIGHT) {
-            paid[link.bill]=Math.subtractExact(paid[link.bill] ?: 0L,sales.cash.getValue(link.document).amount)
-        }
-        sales.data.deals.mapNotNull {d->
-            val due=Math.subtractExact(d.shipping,paid[d.id] ?: 0L)
-            if(due==0L) null else Figure(d.day,
-                d.carrier.ifBlank {"Перевозчик"}+" · "+sales.trade.name(d.customer)+" · "+d.id.take(8),due,d.id,origin=ReportOrigin.CURRENT_SALE)
-        }
+        carrierClosing("9999-12-31").due.map {it.copy(origin=ReportOrigin.CURRENT_SALE)}
     }
     val buyerAdvances by lazy {
+        val applied=sales.data.credits.groupingBy {it.document}.fold(0L) {sum,part->Math.addExact(sum,part.amount)}
         sales.receipts.values.mapNotNull {receipt->
-            val value=sales.advance(receipt.document)
-            if(value==0L) null else Figure(sales.cash.getValue(receipt.document).revision.day,
+            val payment=sales.cash.getValue(receipt.document)
+            val value=Math.subtractExact(payment.amount,applied[receipt.document] ?: 0L)
+            if(value==0L) null else Figure(payment.revision.day,
                 sales.trade.name(receipt.party),value,receipt.document)
         }
     }
@@ -176,6 +182,11 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         }
     }
     val results by lazy {sales.data.deals.associate {it.id to sales.result(it)}}
+    internal val purchaseIndex by lazy {sales.trade.data.latest.associateBy {it.id}}
+    internal val receiptLines by lazy {
+        sales.trade.data.lines.asSequence().filter {purchaseIndex[it.bill]?.version==it.version}
+            .associateBy {it.bill+"/"+it.position}
+    }
     internal val stageReceipts by lazy {sales.stock.moves.filter {it.reason=="Выпуск"}.groupBy {it.reference}}
     internal val primaryInputs by lazy {
         sales.shop.plans.filter {it.role==INPUT}.groupBy {it.batch to it.stage}
@@ -183,7 +194,7 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
     }
     internal val stageProducts by lazy {sales.shop.outputs.groupBy {it.action}}
     internal val stageHours by lazy {sales.shop.times.groupBy {it.reference}}
-    val events by lazy {sales.stock.moves.filter {it.reason in listOf(SHIP,USE)}.groupBy {it.reference}}
+    internal val stageDebits by lazy {sales.stock.moves.filter {it.stageDebit}.groupBy {it.reference}}
     val shipments by lazy {sales.data.transfers.groupBy {it.deal}}
     // An Analytics value is an immutable database snapshot. Keep only the last
     // closing date and at most one replay per method. A new snapshot (or copy)
@@ -209,6 +220,8 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         val expected=mutableListOf<Figure>()
         val common=mutableListOf<Figure>()
         val personal=mutableListOf<Figure>()
+        // All recognized sales in the same period share the same production snapshot.
+        val productionTime by lazy(LazyThreadSafetyMode.NONE) {sales.minutesThrough(last)}
         var hours=BigDecimal.ZERO
         for(d in sales.data.deals.filter {client.isBlank() || it.customer==client}) {
             val r=results.getValue(d.id)
@@ -221,15 +234,16 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
             if(whenPaid==null || whenPaid>last) {
                 if(date in range) expected.add(Figure(date,title,profit,d.id,origin=ReportOrigin.SALE))
             } else if(whenPaid in range) {
-                val effort=sales.hoursThrough(d.id,last)
+                val effort=sales.hoursThrough(d.id,last,productionTime)
                 val figure=Figure(whenPaid,title,profit,d.id,origin=ReportOrigin.SALE,hours=effort)
                 earned.add(figure)
                 revenue.add(figure.copy(value=r.total))
                 if(effort!=null) {timed.add(figure);hours+=effort}
             }
         }
-        if(client.isBlank()) for(row in book.live.filter {it.revision.day in range && it.revision.document !in allocated}) {
+        if(client.isBlank()) for(row in book.inPeriod(range)) {
             val rev=row.revision
+            if(rev.document in allocated) continue
             val cost=book.valuation.costs.getValue(rev.document)
             val figure=Figure(rev.day,rev.label+" · "+rev.title,cost.rub,rev.document)
             if(rev.business && rev.kind==0) common.add(figure)
@@ -239,11 +253,7 @@ data class Analytics(val sales:SalesState,val tax:Taxes,val usage:Map<String,Lis
         // Only a confirmed zero-output stage is a separate expense. Ordinary
         // scrap is already in the cost carried forward by the usable outputs.
         if(client.isBlank()) for(c in sales.shop.stages.filter {it.totalLoss && it.day in range}) {
-            val inputs=events[c.id].orEmpty().filter {it.reason==USE}
-            val amount=if(inputs.isEmpty()) null else inputs.fold<StockMove,Long?>(c.direct) {total,m->
-                plusKnown(total,e.movements[m.id])
-            }
-            common.add(Figure(c.day,"Полная потеря · "+c.batch.take(6)+" · этап "+c.stage,amount,c.id,origin=ReportOrigin.LOSS))
+            common.add(confirmedLoss(c,e))
         }
         val bills=tax.latest.filter {client.isBlank() && it.business && it.end in range}
         val obligations=bills.map {Figure(it.end,it.name,it.total,it.id,origin=ReportOrigin.TAX)}
@@ -260,11 +270,17 @@ suspend fun PilotDb.analytics()=withTransaction {
 }
 
 data class ClientFigures(val name:String,val quantities:Map<String,BigDecimal>,val delivered:List<Figure>,
-    val received:List<Figure>,val open:List<Figure>,val recognized:List<Figure>)
+    val received:List<Figure>,val open:List<Figure>,val recognized:List<Figure>,val advances:List<Figure>)
+
+internal data class CustomerActivity(val party:Party,val figures:ClientFigures)
+
+fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,revenue:List<Figure>):List<ClientFigures> =
+    clientActivity(range,client,revenue).summarizeCustomers(group)
 
 // Valuation follows the quantity dispatched, regardless of payment. Take the
 // difference of cumulative rounded totals so partial dispatches conserve cents.
-fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,revenue:List<Figure>):List<ClientFigures> {
+internal fun Analytics.clientActivity(range:ClosedRange<String>,client:String,revenue:List<Figure>,
+                                      closing:CustomerClosing=customerClosing(range.endInclusive,client)):List<CustomerActivity> {
     val accounts=sales.clients.filter {client.isBlank() || it.id==client}
     val details=accounts.associateBy {it.id}
     val deals=sales.data.deals.filter {it.customer in details}.associateBy {it.id}
@@ -274,7 +290,9 @@ fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,re
     val dispatch=mutableMapOf<String,MutableList<Figure>>()
     val counts=mutableMapOf<String,MutableMap<String,BigDecimal>>()
     val income=mutableMapOf<String,MutableList<Figure>>()
-    val debt=mutableMapOf<String,MutableList<Figure>>()
+    // Group by immutable identifiers. Deal and cash document IDs belong to different tables.
+    val debt=closing.due.groupBy {deals.getValue(it.document).customer}
+    val credit=closing.advances.groupBy {sales.receipts.getValue(it.document).party}
     val recognized=revenue.groupBy {deals[it.document]?.customer}
     for(h in sales.data.transfers.asReversed().sortedBy {it.day}) {
         if(h.day>range.endInclusive) break
@@ -305,21 +323,26 @@ fun Analytics.clientsFor(range:ClosedRange<String>,client:String,group:String,re
         if(cash.revision.day in range) income.getOrPut(party.id) {mutableListOf()}.add(
             Figure(cash.revision.day,party.name,cash.amount,link.document))
     }
-    for(d in deals.values) {
-        val due=results.getValue(d.id).due
-        if(due>0) debt.getOrPut(d.customer) {mutableListOf()}.add(
-            Figure(d.day,details.getValue(d.customer).name+" · "+d.id.take(6),due,d.id,origin=ReportOrigin.CURRENT_SALE))
+    return accounts.map {p->
+        val name=listOf(p.name,p.city,p.channel).filter {it.isNotBlank()}.joinToString(" · ")
+        CustomerActivity(p,ClientFigures(name,counts[p.id].orEmpty(),dispatch[p.id].orEmpty(),income[p.id].orEmpty(),
+            debt[p.id].orEmpty(),recognized[p.id].orEmpty(),credit[p.id].orEmpty()))
     }
-    return accounts.groupBy {when(group) {
-        "Город"->it.city.trim().ifBlank {"Без города"}
-        "Канал"->it.channel.trim().ifBlank {"Без канала"}
-        else->it.id
-    }}.map { (key,members)->
+}
+
+// Reuse the same as-of balances and cumulative shipment rounding across all three sheets.
+internal fun List<CustomerActivity>.summarizeCustomers(group:String):List<ClientFigures> {
+    if(group=="Клиент") return map {it.figures}
+    require(group=="Город" || group=="Канал")
+    return groupBy {
+        if(group=="Город") it.party.city.trim().ifBlank {"Без города"}
+        else it.party.channel.trim().ifBlank {"Без канала"}
+    }.map { (key,members)->
         val unitTotals=mutableMapOf<String,BigDecimal>()
-        for(p in members) for((unit,q) in counts[p.id].orEmpty()) unitTotals[unit]=(unitTotals[unit] ?: BigDecimal.ZERO)+q
-        val name=if(group=="Клиент") members.single().let {listOf(it.name,it.city,it.channel).filter {v->v.isNotBlank()}.joinToString(" · ")} else key
-        ClientFigures(name,unitTotals,members.flatMap {dispatch[it.id].orEmpty()},members.flatMap {income[it.id].orEmpty()},
-            members.flatMap {debt[it.id].orEmpty()},members.flatMap {recognized[it.id].orEmpty()})
+        for(m in members) for((unit,q) in m.figures.quantities)
+            unitTotals[unit]=(unitTotals[unit] ?: BigDecimal.ZERO)+q
+        ClientFigures(key,unitTotals,members.flatMap {it.figures.delivered},members.flatMap {it.figures.received},
+            members.flatMap {it.figures.open},members.flatMap {it.figures.recognized},members.flatMap {it.figures.advances})
     }
 }
 
@@ -333,7 +356,7 @@ fun Analytics.compareWork(result:PeriodResult,by:String):List<WorkResult> {
     val orders=sales.data.orders.associateBy {it.id}
     val products=sales.stock.catalog.variants.associateBy {it.id}
     val transfers=sales.data.transfers.associate {it.id to it.deal}
-    val sources=sales.stock.moves.filter {it.reason==SHIP}.groupBy {transfers[it.reference]}
+    val sources=sales.stock.moves.filter {it.reason==SHIP && it.handoverDebit}.groupBy {transfers[it.reference]}
     fun key(d:Deal):String=when(by) {
         "Заказ"->if(d.orderId.isBlank()) "Вне заказов" else d.orderId
         "Товар или услуга"->when {
@@ -405,7 +428,8 @@ fun Analytics.comparison(first:String,last:String,method:String,client:String=""
 
 // A transfer is one document with two independent cash movements. Fees are
 // expenses, including when a second card is used to pay the first one.
-internal data class CashLine(val kind:Int,val wallet:Wallet,val category:String,val tags:String,val figure:Figure) {
+internal data class CashLine(val kind:Int,val wallet:Wallet,val category:String,val tags:String,val figure:Figure,
+                             val business:Boolean=false) {
     fun groupByName(by:String):List<String> = when(by) {
         "Метка"->splitTags(tags).ifEmpty {listOf("Без меток")}
         "День"->listOf(figure.day)
@@ -419,15 +443,14 @@ internal data class CashLine(val kind:Int,val wallet:Wallet,val category:String,
 internal fun Ledger.cashLines(range:ClosedRange<String>):List<CashLine> {
     val accounts=wallets.associateBy {it.id}
     return buildList {
-        for(p in live) {
+        for(p in inPeriod(range)) {
             val r=p.revision
-            if(r.day !in range) continue
             val cost=valuation.costs.getValue(r.document)
             val source=accounts.getValue(p.wallet)
             fun leg(kind:Int,w:Wallet,label:String,amount:Long,rub:Long?,peer:String="") {
                 val description=listOf(label,r.title,w.name,display(amount)+" "+w.currency,peer)
                     .filter {it.isNotBlank()}.joinToString(" · ")
-                add(CashLine(kind,w,label,r.tags,Figure(r.day,description,rub,r.document)))
+                add(CashLine(kind,w,label,r.tags,Figure(r.day,description,rub,r.document),r.business))
             }
             if(r.kind==2) {
                 val other=accounts.getValue(requireNotNull(p.target))
@@ -469,11 +492,20 @@ internal fun List<WalletPeriod>.loanDues(lent:Boolean):List<Figure> =
 // Use the original transaction order, including for different exchanges on the same day.
 // The first balance is after any opening amount and before the first movement of the period.
 internal fun Ledger.walletPeriods(range:ClosedRange<String>,lines:List<CashLine> = cashLines(range)):List<WalletPeriod> {
-    val before=Valuation(wallets,live.filter {it.revision.day<range.start}).state
-    val after=if(live.none {it.revision.day>range.endInclusive}) valuation.state
-        else Valuation(wallets,live.filter {it.revision.day<=range.endInclusive}).state
+    if(!orderedDays) return fullWalletPeriods(range,lines)
     val byId=lines.groupBy {it.wallet.id}
     return wallets.filter {it.since<=range.endInclusive}.map {w->
+        WalletPeriod(w,range.endInclusive,valuation.atDate(w,range.start,false),
+            valuation.atDate(w,range.endInclusive,true),byId[w.id].orEmpty())
+    }
+}
+
+internal fun Ledger.fullWalletPeriods(range:ClosedRange<String>,lines:List<CashLine>):List<WalletPeriod> {
+    val byId=lines.groupBy {it.wallet.id}
+    val visible=wallets.filter {it.since<=range.endInclusive}
+    val before=Valuation(wallets,live.filter {it.revision.day<range.start}).state
+    val after=Valuation(wallets,live.filter {it.revision.day<=range.endInclusive}).state
+    return visible.map {w->
         WalletPeriod(w,range.endInclusive,before.getValue(w.id),after.getValue(w.id),byId[w.id].orEmpty())
     }
 }
@@ -481,11 +513,168 @@ internal fun Ledger.walletPeriods(range:ClosedRange<String>,lines:List<CashLine>
 // Keep only the groups of the current selection. The same document can be
 // visible under two distinct tags but contributes once to the account total.
 internal typealias CashGroups=Map<Int,List<Pair<String,List<Figure>>>>
-internal fun groupCash(wallets:List<WalletPeriod>,group:String):CashGroups {
+internal fun groupCash(wallets:List<WalletPeriod>,group:String):CashGroups =
+    groupCashLines(wallets.flatMap {it.entries},group)
+
+internal fun groupCashLines(lines:List<CashLine>,group:String):CashGroups {
     val result=mutableMapOf<Int,MutableMap<String,MutableList<Figure>>>()
-    for(line in wallets.flatMap {it.entries}.sortedByDescending {it.figure.day}) {
+    for(line in lines.sortedByDescending {it.figure.day}) {
         val section=result.getOrPut(line.kind) {linkedMapOf()}
         for(key in line.groupByName(group).distinct()) section.getOrPut(key) {mutableListOf()}.add(line.figure)
     }
     return result.mapValues {it.value.toList()}
+}
+
+internal data class CustomerClosing(val due:List<Figure>,val advances:List<Figure>,val hasSources:Boolean)
+
+// The allocation table records amounts but has no posting date of its own.
+// Apply today's links only when both their receipt and deal exist at the cutoff.
+// Earlier receipts for later deals remain advances. Never net across documents.
+internal fun Analytics.customerClosing(end:String,client:String=""):CustomerClosing {
+    val names=sales.trade.data.directory.associate {it.id to it.name}
+    val deals=sales.data.deals.filter {it.day<=end && (client.isBlank() || it.customer==client)}.associateBy {it.id}
+    val receipts=sales.receipts.filter { (id,link)->
+        (client.isBlank() || link.party==client) && sales.cash.getValue(id).revision.day<=end
+    }
+    val paid=mutableMapOf<String,Long>()
+    val applied=mutableMapOf<String,Long>()
+    for(part in sales.data.credits) {
+        val d=deals[part.deal] ?: continue
+        val receipt=receipts[part.document] ?: continue
+        check(receipt.party==d.customer)
+        paid[d.id]=Math.addExact(paid[d.id] ?: 0L,part.amount)
+        applied[part.document]=Math.addExact(applied[part.document] ?: 0L,part.amount)
+    }
+    val due=deals.values.mapNotNull {d->
+        val total=results.getValue(d.id).total
+        val amount=Math.subtractExact(total,paid[d.id] ?: 0L)
+        if(amount==0L) null else Figure(d.day,names.getValue(d.customer)+" · "+d.service.ifBlank {"Продажа"}+
+            " · "+d.id.take(6),amount,d.id,origin=ReportOrigin.SALE)
+    }
+    val advances=receipts.mapNotNull { (id,link)->
+        val receipt=sales.cash.getValue(id)
+        val used=applied[id] ?: 0L
+        val remaining=Math.subtractExact(receipt.amount,used)
+        if(remaining==0L) null else Figure(receipt.revision.day,names.getValue(link.party)+" · получено "+
+            rubles(receipt.amount)+" · зачтено "+rubles(used),remaining,id)
+    }
+    return CustomerClosing(due,advances,deals.isNotEmpty() || receipts.isNotEmpty())
+}
+
+internal data class SupplierClosing(val due:List<Figure>,val advances:List<Figure>,val hasSources:Boolean,
+                                    val inbound:InboundFreight=InboundFreight())
+
+// A direct payment can precede the invoice. A shared payment can cover both
+// goods and freight on several invoices, each received on a different day.
+internal fun Analytics.supplierClosing(end:String):SupplierClosing {
+    val trade=sales.trade.data
+    val names=trade.directory.associate {it.id to it.name}
+    val headers=trade.latest.filter {it.day<=end}.associateBy {it.id}
+    val links=trade.links.filter {link->
+        (link.role==SUPPLIER_CASH || link.role=="Товар" || link.role=="Доставка") &&
+            sales.cash.getValue(link.document).revision.day<=end
+    }.associateBy {it.document}
+    val paid=mutableMapOf<Pair<String,String>,Long>()
+    val used=mutableMapOf<String,Long>()
+    val freightPayments=mutableListOf<Figure>()
+    fun applyPart(document:String,bill:String,role:String,amount:Long) {
+        if(bill !in headers || document !in links) return
+        if(role=="Доставка") {
+            val link=links.getValue(document)
+            val payment=sales.cash.getValue(document)
+            val label=if(link.role==SUPPLIER_CASH) "Из аванса" else payment.revision.label
+            freightPayments.add(Figure(payment.revision.day,
+                names.getValue(link.party)+" · "+label+" · накладная "+bill,amount,document))
+        }
+        val key=bill to role
+        paid[key]=Math.addExact(paid[key] ?: 0L,amount)
+        used[document]=Math.addExact(used[document] ?: 0L,amount)
+    }
+    for(link in links.values) if(link.role!=SUPPLIER_CASH) {
+        applyPart(link.document,link.bill,link.role,link.creditRub(sales.cash.getValue(link.document)))
+    }
+    for(part in trade.shares) applyPart(part.document,part.bill,part.role,part.amount)
+    val due=headers.values.flatMap {h->
+        val invoice=trade.invoice(h)
+        listOf("Товар","Доставка").mapNotNull {role->
+            val left=Math.subtractExact(invoice.amount(role),paid[h.id to role] ?: 0L)
+            if(left==0L) return@mapNotNull null
+            val party=if(role=="Товар") h.supplier else requireNotNull(h.carrier)
+            Figure(h.day,names.getValue(party)+" · "+role+" · "+h.id.take(8),left,h.id,
+                purchaseRole=role,purchaseThrough=end)
+        }
+    }
+    val advances=links.values.mapNotNull {link->
+        val debit=sales.cash.getValue(link.document)
+        val total=link.creditRub(debit)
+        val applied=used[link.document] ?: 0L
+        val left=Math.subtractExact(total,applied)
+        if(left==0L) null else Figure(debit.revision.day,names.getValue(link.party)+
+            " · перечислено "+rubles(total)+" · зачтено "+rubles(applied),left,link.document)
+    }
+    val freightBills=mutableListOf<Figure>()
+    val pendingWeight=mutableListOf<Figure>()
+    for(h in headers.values) {
+        if(h.freight<=0L) continue
+        val carrier=names.getValue(requireNotNull(h.carrier))
+        val figure=Figure(h.day,carrier+" · до склада · "+h.id.take(8),h.freight,h.id,
+            purchaseRole="Доставка",purchaseThrough=end)
+        freightBills.add(figure)
+        if(trade.invoice(h).lines.any {it.shipping==null}) pendingWeight.add(figure)
+    }
+    return SupplierClosing(due,advances,headers.isNotEmpty() || links.isNotEmpty(),
+        InboundFreight(freightBills,freightPayments,due.filter {it.purchaseRole=="Доставка"},pendingWeight))
+}
+
+internal data class CarrierClosing(
+    val charges:List<Figure>,val applied:List<Figure>,val due:List<Figure>,
+    val prepaid:List<Figure>,val compensation:List<Figure>
+) {
+    val hasSources get()=charges.isNotEmpty() || prepaid.isNotEmpty()
+    fun ownCharges():List<Figure> {
+        val refunds=compensation.associate {it.document to requireNotNull(it.value)}
+        return charges.map {it.copy(value=Math.subtractExact(requireNotNull(it.value),refunds[it.document] ?: 0L))}
+    }
+    fun totals()=listOf(
+        "Стоимость отправок ИП" to charges,
+        "Зачтено перевозчикам" to applied,
+        "Осталось перевозчикам" to due,
+        "Предоплата будущих отправок" to prepaid,
+        "Возмещение по договорённости" to compensation)
+}
+
+// Settlement is per deal. A receipt from the buyer never settles the carrier.
+// An expense linked to a later deal is visible before that deal as a prepayment.
+internal fun Analytics.carrierClosing(end:String,client:String=""):CarrierClosing {
+    val names=sales.trade.data.directory.associate {it.id to it.name}
+    val deals=sales.data.deals.filter {it.shipping>0 && (client.isEmpty() || it.customer==client)}.associateBy {it.id}
+    val charges=mutableListOf<Figure>()
+    val applied=mutableListOf<Figure>()
+    val due=mutableListOf<Figure>()
+    val prepaid=mutableListOf<Figure>()
+    val compensation=mutableListOf<Figure>()
+    val paid=mutableMapOf<String,Long>()
+    fun label(d:Deal)=d.carrier.ifBlank {"Перевозчик"}+" · "+names.getValue(d.customer)+" · "+d.id.take(8)
+    for(link in sales.trade.data.links) {
+        if(link.role!=OUTBOUND_FREIGHT) continue
+        val d=deals[link.bill] ?: continue
+        val cash=sales.cash.getValue(link.document)
+        if(cash.revision.day>end) continue
+        val amount=Math.negateExact(cash.amount)
+        val payment=Figure(cash.revision.day,label(d),amount,link.document)
+        if(d.day>end) prepaid.add(payment)
+        else {
+            applied.add(payment)
+            paid[d.id]=Math.addExact(paid[d.id] ?: 0L,amount)
+        }
+    }
+    for(d in deals.values) {
+        if(d.day>end) continue
+        val charge=Figure(d.day,label(d),d.shipping,d.id,origin=ReportOrigin.SALE)
+        charges.add(charge)
+        val left=Math.subtractExact(d.shipping,paid[d.id] ?: 0L)
+        if(left!=0L) due.add(charge.copy(value=left))
+        if(d.compensation>0) compensation.add(charge.copy(value=d.compensation))
+    }
+    return CarrierClosing(charges,applied,due,prepaid,compensation)
 }

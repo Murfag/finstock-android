@@ -99,6 +99,22 @@ class TransferInstrumentation : Instrumentation() {
                     result.putString("offline",route)
                     return@runBlocking
                 }
+                if(route=="beforeNotebook" || route=="afterNotebook") {
+                    check(Build.VERSION.SDK_INT==34)
+                    check(db.workshopDao().finished().any {it.batch=="extra1"})
+                    check(db.sourceDao().rows().isEmpty())
+                    val snapshot=db.exportAll()
+                    // Test APK only. Compare every table across process termination.
+                    val sample=File(ctx.cacheDir,"qa-notebook-before.xlsx")
+                    if(route=="beforeNotebook") {
+                        sample.writeBytes(Exchange.write(snapshot))
+                    } else {
+                        check(Exchange.read(sample.readBytes()).sheets==snapshot.sheets)
+                        check(sample.delete())
+                    }
+                    result.putString("inventory",route)
+                    return@runBlocking
+                }
                 if(route=="prepareWorkshop" || route=="verifyWorkshop") {
                     check(Build.VERSION.SDK_INT==34 && db.salesDao().deals().isNotEmpty())
                     val cat=db.catalogDao()
@@ -152,8 +168,8 @@ class TransferInstrumentation : Instrumentation() {
                     return@runBlocking
                 }
                 if(volume) {
-                    result.putString("volume",volumeProbe(ctx))
-                    result.putString("extended",volumeProbe(ctx,1800))
+                    result.putString("volume",volumeProbe(ctx) {result.putString("shortWindows",it)})
+                    result.putString("extended",volumeProbe(ctx,1800) {result.putString("longWindows",it)})
                     return@runBlocking
                 }
                 if(denied) {

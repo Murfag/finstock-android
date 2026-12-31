@@ -52,6 +52,10 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                 action()
                 reload()
                 mode="list";selection=emptySet();problem=""
+            } catch (e:ReversalConflict) {
+                mode="list";focus="";selection=emptySet()
+                problem=e.message.orEmpty()
+                runCatching {reload()}.onFailure {state=null;problem="Не удалось загрузить остатки."}
             } catch (_:Exception) {
                 problem="Изменения не сохранены. Проверьте склад, дату, количество и актуальный остаток."
             } finally {busy=false}
@@ -152,21 +156,19 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                     catch(_:kotlinx.coroutines.CancellationException) {return@LaunchedEffect}
                     catch(_:Exception) {problem="Не удалось открыть список документов"}
                 }
-                val events=book.moves.filter { it.item==history }.asReversed()
-                val latest=events.first()
-                if(latest.reason in listOf(SHIP,USE) && "/" !in latest.action) {
-                    var confirm by remember { mutableStateOf(false) }
-                    val lines=book.moves.count { it.action==latest.action }
-                    TextButton({confirm=true}) {Text("Отменить последнее выбытие")}
-                    if(confirm) AlertDialog(onDismissRequest={confirm=false},
-                        title={Text("Вернуть все позиции документа?")},
-                        text={Text("Строк в документе · "+lines+". При наличии последующих движений отмена будет отклонена.")},
-                        confirmButton={TextButton({confirm=false;write {dao.reverseIssue(latest.action,lines)}}) {Text("Вернуть")}},
-                        dismissButton={TextButton({confirm=false}) {Text("Назад")}})
+                val events=book.moves.filter {it.item==history && (date==null || it.day<=date)}.asReversed()
+                val latest=events.firstOrNull()
+                if(latest!=null && latest.standaloneIssue) {
+                    var confirm by remember(latest.id) {mutableStateOf(false)}
+                    TextButton({confirm=true},enabled=!busy) {Text("Отменить последнее выбытие")}
+                    if(confirm) StockReversalDialog(book,latest,{confirm=false}) {reviewed->
+                        confirm=false
+                        write {dao.reverseIssue(latest.action,reviewed.size,reviewed)}
+                    }
                 }
                 for(m in events) {
                     HorizontalDivider()
-                    Text(dateLabel(m.day)+" · "+m.reason)
+                    Text(dateLabel(m.day)+" · "+m.reasonLabel)
                     Text(m.before+" → "+m.after+" · "+(m.amount?.let { display(it)+" ₽" } ?: "Стоимость неизвестна"))
                     Text(m.reference.ifBlank { m.action },style=MaterialTheme.typography.bodySmall)
                     links[m.id]?.let {link->

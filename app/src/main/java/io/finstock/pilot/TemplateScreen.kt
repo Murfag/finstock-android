@@ -19,15 +19,36 @@ fun ValueFields(t:Template,units:List<Measure>,data:Map<String,String>,change:(M
         val value=data[field.key] ?: field.preset
         val title=field.name+if(field.required) " *" else ""
         fun update(next:String)=change(data+(field.key to next))
+        val invalid=value.isNotBlank() && field.format!="Расчёт" &&
+            runCatching {field.validate(value.trim(),units)}.isFailure
         when(field.format) {
             "Выбор","Признак" -> Choice(title,value,listOf("")+if(field.format=="Выбор") field.options() else listOf("Да","Нет"),
                 { it.ifBlank { "Выбрать" } },::update)
-            "Расчёт" -> Text(title+" · "+(computed?.get(field.key) ?: "Проверьте значения")+" "+field.unit)
+            "Расчёт" -> {
+                val divisor=t.fields.find {it.key==field.right}
+                val zero=field.operator=="÷" && runCatching {
+                    number(data[field.right] ?: divisor?.preset.orEmpty()).signum()==0
+                }.getOrDefault(false)
+                if(zero) Text(title+" · Деление на ноль. Проверьте поле «"+divisor?.name+"».",color=MaterialTheme.colorScheme.error)
+                else Text(title+" · "+(computed?.get(field.key)?.ifBlank {"—"} ?: "Проверьте значения")+" "+field.unit)
+            }
             else -> Field(value,title+when {
                 field.format=="Дата" -> " · ДД.ММ.ГГГГ"
                 field.unit.isNotEmpty() -> " · "+field.unit
                 else -> ""
             },::update)
+        }
+        if(invalid) {
+            val hint=when(field.format) {
+                "Дата" -> "Введите существующую дату в формате ДД.ММ.ГГГГ."
+                "Число" -> {
+                    val digits=units.find {it.symbol==field.unit}?.digits ?: 8
+                    if(digits==0) "Введите целое число." else "Введите число с точностью до "+digits+" знаков после запятой."
+                }
+                "Текст" -> "До 512 символов."
+                else -> "Выберите значение из списка."
+            }
+            Text(field.name+" · "+hint,color=MaterialTheme.colorScheme.error)
         }
     }
 }

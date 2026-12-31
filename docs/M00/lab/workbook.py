@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 
-def describe(raw):
+def describe(raw, check=None):
     if os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise RuntimeError('Test runner only')
     with tempfile.TemporaryDirectory() as work:
@@ -29,4 +29,61 @@ def describe(raw):
                             'Перевод','Доход','125.50','125.5','-125.5','-125.50','Другое','Расход','9874.5','10000.0'):
                         matches.append((row+1,col+1,sheet.cell_type(row,col),value))
             print('XLS dimensions',i+1,sheet.nrows,sheet.ncols,'test markers',matches[:32],flush=True)
-        book.release_resources()
+        try:
+            if check:
+                return check(book)
+        finally:
+            book.release_resources()
+
+
+def reconcile(raw, profile, case):
+    """Only the three single-currency expense fixtures from observe.py."""
+    from collections import Counter
+    from decimal import Decimal
+    expected = Counter({
+        'search': [('Pilot', -12550), ('Pilot', -1000), ('Spare', -80000)],
+        'archive': [('PilotTwo', -12550)],
+        'conflict': [('Pilot', -12550)],
+    }[case])
+    names = {str(a['id']): a['name'] for a in profile['accounts']}
+    money = Counter()
+    for row in profile['transactions']:
+        # FinancePM.data encodes the direction separately, while the Excel
+        # report already includes the sign. Never match by row order alone.
+        if str(row['type']) != '2' or str(row['source']) != '0':
+            raise ValueError('Expected ordinary expenses in the test profile')
+        money[(names[str(row['accountId'])], -Decimal(row['sum']) * 100)] += 1
+    if money != expected:
+        raise ValueError('Synthetic JSON does not match the journal')
+
+    def check(book):
+        if book.biff_version != 80 or book.nsheets != 1:
+            raise ValueError('Unexpected legacy report format')
+        sheet = book.sheet_by_index(0)
+        if sheet.ncols != 9 or sheet.nrows != 1 + sum(expected.values()):
+            raise ValueError('Unexpected report size')
+        headers = ['Тип','Название','Кошелек','Родительская категория','Категория',
+                   'Сумма','Валюта','Дата','Описание']
+        if sheet.row_values(0) != headers:
+            raise ValueError('Expected the nine Russian expense headers in order')
+        print('XLS headers verified',headers,flush=True)
+        seen = Counter()
+        for n in range(1, sheet.nrows):
+            if sheet.cell_type(n,2) != 1 or sheet.cell_type(n,5) != 2:
+                raise ValueError('Expected wallet text and signed numeric amount')
+            seen[(sheet.cell_value(n,2), Decimal(str(sheet.cell_value(n,5))) * 100)] += 1
+            cols=sheet.row_values(n)
+            if cols[3]!='' or cols[4]!='Другое' or cols[6]!='₽' or sheet.cell_type(n,7)!=3:
+                raise ValueError('Unexpected parent, category, currency or date in test report')
+            known={'₽','руб.','RUB','руб','Рубль','Российский рубль','Pilot','PilotTwo','Spare',''}
+            print('XLS test wallet, D, currency', [cols[i] if cols[i] in known else '?' for i in (2,3,6)],
+                  'date as Excel serial', sheet.cell_type(n,7)==3, flush=True)
+            print('XLS test row', n+1, 'types', list(sheet.row_types(n)),
+                  'known labels', [(i+1,v) for i,v in enumerate(sheet.row_values(n))
+                                   if v in {'Metro','Taxi','Другое','Расход'}], flush=True)
+        if seen != money:
+            raise ValueError('XLS expenses differ from JSON or journal')
+        print('PASS matched XLS and JSON', case, sorted(expected.elements()), flush=True)
+        return True
+
+    return describe(raw, check)

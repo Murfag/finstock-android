@@ -12,7 +12,7 @@ internal suspend fun PilotDb.checkProduction(s:SalesState) {
     val batches=shop.batches.associateBy {it.id}
     val completions=shop.stages.associateBy {it.id}
     val sites=s.stock.places.map {it.id}.toSet()
-    val moves=s.stock.moves.groupBy {it.reference}
+    val moves=s.stock.moves.filter {it.stageDebit || it.reason=="Выпуск"}.groupBy {it.reference}
     val used=dao.allUsage().groupBy {it.action}
     val made=dao.allYields().groupBy {it.action}
     val targets=dao.allTargets().groupBy {it.batch}
@@ -50,6 +50,9 @@ internal suspend fun PilotDb.checkProduction(s:SalesState) {
         val produce=events.filter {it.reason=="Выпуск"}
         expect(c.direct>=0L && (!c.totalLoss || c.note.isNotBlank()),at+" · direct или note")
         expect(inputs.isNotEmpty() && inputs.size==consume.size,at+" · Usage · количество списаний")
+        val consumed=consume.first().day
+        expect(c.validConsumptionDay(consumed) && (c.stage==1 || completed.getValue(c.batch)[c.stage-2].day<=consumed),
+            at+" · StockMove · day · дата расхода")
         expect(outputs.isEmpty()==c.totalLoss && outputs.size==produce.size,at+" · YieldRow · количество выпусков")
         val variants=mutableSetOf<String>()
         val main=plan.first {it.role==INPUT}
@@ -59,7 +62,7 @@ internal suspend fun PilotDb.checkProduction(s:SalesState) {
             val m=debits[u.item] ?: throw ImportIssue(at+" · Usage · item · нет списания")
             val x=s.items.getValue(m.item)
             val actual=number(m.before)-number(m.after)
-            expect(m.day==c.day && m.place in listOf(b.fromSite,b.toSite) && m.action=="use/"+c.id+"/"+m.place,
+            expect(m.day==consumed && m.place in listOf(b.fromSite,b.toSite) && m.action=="use/"+c.id+"/"+m.place,
                 at+" · Usage · дата или склад")
             expect(runCatching {actual.compareTo(number(u.quantity))==0}.getOrDefault(false) &&
                 (u.directTo==-1 || u.directTo in outputs.indices),at+" · Usage · quantity или directTo")
