@@ -7,6 +7,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -30,6 +34,7 @@ private fun WalletPicker(title: String, wallets: List<Wallet>, current: Wallet, 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWriter,
                    done: () -> Unit) {
@@ -119,7 +124,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
                 requireNotNull(credit).toBigDecimal(),6,RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() }.getOrNull()
             if(rate!=null) Text("1 ${to.currency} ≈ $rate ${from.currency}")
         }
-        Row {
+        FlowRow(Modifier.fillMaxWidth()) {
             Button({finish(true)},enabled=!busy) { Text("Сохранить") }
             TextButton({finish(false)},enabled=!busy) { Text("Назад") }
         }
@@ -150,7 +155,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
             Field(draft.incomeRub,"Стоимость дохода, ₽ · если известна") { update(draft.copy(incomeRub=it)) }
         Calculator(draft.amount) { update(draft.copy(amount=it)) }
         Field(day,"Дата · ДД.ММ.ГГГГ") { if(!busy) { day=it;update(draft) } }
-        Row {
+        FlowRow(Modifier.fillMaxWidth()) {
             FilterChip(!draft.business,{ update(draft.copy(business=false)) },{Text("Личное")})
             Spacer(Modifier.width(10.dp))
             FilterChip(draft.business,{ update(draft.copy(business=true)) },{Text("ИП")})
@@ -160,6 +165,45 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
         Field(draft.note,"Комментарий или основание") { update(draft.copy(note=it)) }
         Text("При выходе из приложения черновик сохраняется. «Назад» удаляет его без проведения.",
             style=MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun WalletBalance(ledger:Ledger,w:Wallet,primary:Boolean) {
+    val total=display(ledger.balances.getValue(w.id))+" "+w.unit()
+    if (primary) {
+        Text(w.name+" · "+if(w.business) "ИП" else "Личное")
+        Text(total,style=MaterialTheme.typography.headlineMedium)
+    } else Text(w.name+"   "+total)
+    if(w.currency!="RUB" && ledger.balances[w.id]!=0L) {
+        val rub=ledger.valuation.state[w.id]?.rub
+        Text(rub?.let { "Стоимость · "+display(it)+" ₽" } ?: "Не хватает данных для итога в рублях")
+    }
+}
+
+@Composable
+private fun WalletList(ledger:Ledger,wallets:List<Wallet>,back:()->Unit) {
+    BackHandler(onBack=back)
+    var query by remember {mutableStateOf("")}
+    val results=remember(wallets,query) {
+        val term=query.trim()
+        wallets.filter {it.name.contains(term,true) || it.currency.contains(term,true)}
+    }
+    val state=key(query) {rememberLazyListState()}
+    LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=16.dp).testTag("wallet-list"),
+        state=state,contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        item {
+            TextButton(onClick=back) {Text("К журналу")}
+            Text("Действующие кошельки",style=MaterialTheme.typography.titleLarge)
+            Field(query,"Название или валюта") {query=it}
+            Text("Найдено · "+results.size+" из "+wallets.size)
+            if(results.isEmpty()) TextButton({query=""}) {Text("Сбросить поиск")}
+        }
+        items(results,key={it.id}) {w->
+            Text(if(w.business) "ИП" else "Личное",style=MaterialTheme.typography.labelMedium)
+            WalletBalance(ledger,w,false)
+            HorizontalDivider()
+        }
     }
 }
 
@@ -184,6 +228,14 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
     val visible=remember(ledger,filter,cancelled) { filter.select(ledger,cancelled) }
     val directory=remember(ledger.categories) { Directory(ledger.categories) }
     val legacy=wallets==legacyWallets
+    // Preserve the selected operation when returning from history. A new
+    // filter or switching to voided entries starts a different list.
+    val listState=key(filter,cancelled) {rememberLazyListState()}
+    var showWallets by remember {mutableStateOf(false)}
+    if(showWallets) {
+        WalletList(ledger,available) {showWallets=false}
+        return
+    }
     val editing=draft
     if(editing!=null) {
         Editor(editing,ledger,dao,writer) { draft=null;details=null }
@@ -280,7 +332,8 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
         }
         return
     }
-    LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=16.dp),
+    val stacked=LocalConfiguration.current.screenWidthDp<380 || LocalDensity.current.fontScale>=1.3f
+    LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=16.dp).testTag("book-journal"),state=listState,
         verticalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(vertical=12.dp)) {
         item {
             FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
@@ -291,17 +344,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
             }
             Card(colors=CardDefaults.cardColors(containerColor=Color(0xff114c41),contentColor=Color.White)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    available.forEachIndexed { index,w ->
-                        val total=display(ledger.balances.getValue(w.id))+" "+w.unit()
-                        if (index==0) {
-                            Text(w.name+" · "+if(w.business) "ИП" else "Личное")
-                            Text(total,style=MaterialTheme.typography.headlineMedium)
-                        } else Text(w.name+"   "+total)
-                        if(w.currency!="RUB" && ledger.balances[w.id]!=0L) {
-                            val rub=ledger.valuation.state[w.id]?.rub
-                            Text(rub?.let { "Стоимость · "+display(it)+" ₽" } ?: "Не хватает данных для итога в рублях")
-                        }
-                    }
+                    available.take(2).forEachIndexed {index,w->WalletBalance(ledger,w,index==0)}
                 }
             }
             FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
@@ -315,6 +358,9 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
                         Text(if(kind==2 && legacy) "Обмен" else title)
                     }
                 }
+            }
+            if(available.size>2) TextButton(onClick={showWallets=true}) {
+                Text("Все кошельки · "+available.size)
             }
             if(!legacy) Row(Modifier.horizontalScroll(rememberScrollState())) {
                 for(title in listOf("Склад","Закупки","Производство","Продажи","Налоги","Отчёты","Обмен файлами")) TextButton({open(title)}) { Text(title) }
@@ -339,16 +385,30 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
         items(visible,key={it.revision.action}) { row ->
             val r=row.revision
             val w=byId.getValue(row.wallet)
-            ListItem(modifier=Modifier.clickable {details=r.document},headlineContent={ Text(r.title.ifBlank { r.categoryId?.let(directory::path) ?: r.label }) },
-                supportingContent={ Text(dateLabel(r.day)+" · "+w.name+" · "+if(r.business) "ИП" else "Личное") },
-                trailingContent={
-                    Column {
-                        Text(display(row.amount)+" "+w.unit(),color=if(row.amount<0) Color(0xffa43e2d) else Color(0xff126451))
-                        if (row.target!=null) Text("+"+display(row.received!!)+" "+byId.getValue(row.target).unit())
-                        if(row.fee>0) Text("Сбор −"+display(row.fee)+" "+w.unit())
-                        if(!cancelled) TextButton({ remove=row }) { Text("Отменить") }
-                    }
-                })
+            val label=r.title.ifBlank {r.categoryId?.let(directory::path) ?: r.label}
+            val info=dateLabel(r.day)+" · "+w.name+" · "+if(r.business) "ИП" else "Личное"
+            val amount=display(row.amount)+" "+w.unit()
+            val credit=row.target?.let {"+"+display(row.received!!)+" "+byId.getValue(it).unit()}
+            val fee=if(row.fee>0) "Сбор −"+display(row.fee)+" "+w.unit() else null
+            val vertical=stacked || amount.length>14 || (credit?.length ?: 0)>14 || (fee?.length ?: 0)>14
+            val amounts:@Composable ()->Unit={
+                Column {
+                    Text(amount,color=if(row.amount<0) Color(0xffa43e2d) else Color(0xff126451))
+                    if(credit!=null) Text(credit)
+                    if(fee!=null) Text(fee)
+                    if(!cancelled) TextButton({remove=row}) {Text("Отменить")}
+                }
+            }
+            val openRow=Modifier.clickable {details=r.document}
+            if(vertical) {
+                Column(Modifier.fillMaxWidth().then(openRow).padding(vertical=8.dp),
+                    verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    Text(label,style=MaterialTheme.typography.titleMedium)
+                    Text(info,style=MaterialTheme.typography.bodyMedium)
+                    amounts()
+                }
+            } else ListItem(modifier=openRow,headlineContent={Text(label)},
+                supportingContent={Text(info)},trailingContent=amounts)
             HorizontalDivider()
         }
     }

@@ -68,6 +68,56 @@ class JournalScreenTest {
         click("Удалить")
     }
 
+    @Test fun journalKeepsActionsAboveLongWalletListAndFiltersByNameOrCurrency() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            for(i in 1..18) dao.addWallet(Wallet("other-"+i,"Резерв "+i,"RUB",i*100L,"2024-01-01"))
+        }
+        awaitText("Все кошельки · 20")
+        ui.onNodeWithText("Расход").assertIsDisplayed()
+        ui.onNodeWithText("Резерв 18   18,00 ₽").assertDoesNotExist()
+        click("Все кошельки · 20")
+        awaitText("Найдено · 20 из 20")
+        val input=ui.onNode(hasSetTextAction())
+        input.performTextReplacement("usd")
+        awaitText("Найдено · 1 из 20")
+        awaitText("Наличные   0,00 USD")
+        input.performTextReplacement("резерв 18")
+        awaitText("Резерв 18   18,00 ₽")
+        input.performTextReplacement("поле без совпадений")
+        click("Сбросить поиск")
+        awaitText("Найдено · 20 из 20")
+        click("К журналу")
+        click("Расход")
+        type(0,"10")
+        type(1,"Транспорт")
+        click("Сохранить")
+        awaitText("9990,00 ₽")
+        awaitText("Все кошельки · 20")
+    }
+
+    @Test
+    @Config(sdk=[34],qualifiers="ru-rRU-w360dp-h891dp")
+    fun narrowJournalReturnsToScrolledOperationWithLongAmount() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            check(dao.commit(Draft(kind=1,wallet="card",label="Давнее поступление",amount="123456789012.34",day="2024-03-01")))
+            for(i in 1..20) check(dao.commit(Draft(kind=0,wallet="card",label="Поездка "+i,amount="1",day="2024-03-02")))
+        }
+        awaitText("123456798992,34 ₽")
+        ui.onNodeWithTag("book-journal").performScrollToNode(hasText("Давнее поступление"))
+        ui.onNodeWithText("Давнее поступление").assertIsDisplayed()
+        ui.onNodeWithText("123456789012,34 ₽").assertIsDisplayed()
+        ui.onNodeWithText("Давнее поступление").performClick()
+        awaitText("История операции")
+        click("К журналу")
+        awaitText("Давнее поступление")
+        ui.onNodeWithText("123456789012,34 ₽").assertIsDisplayed()
+        ui.onNodeWithText("Настройки").assertDoesNotExist()
+    }
+
     @Test fun expenseSurvivesRecreationAndCanBeRemoved() {
         awaitText("10000,00 ₽")
         click("Расход")

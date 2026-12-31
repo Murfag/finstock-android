@@ -326,6 +326,61 @@ def large_text():
             adb("shell", "settings", "put", "system", "font_scale", old)
 
 
+def compact_journal():
+    """Enter an operation on a narrow release device using taps and the system IME."""
+    if (os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or not os.getenv("FINSTOCK_RELEASE_TEST")
+            or adb("shell", "getprop", "ro.kernel.qemu") != "1"
+            or adb("shell", "getprop", "ro.build.version.sdk") != "34"):
+        raise RuntimeError("Compact test requires the disposable release emulator")
+    size = adb("shell", "wm", "size")
+    if "Override" in size:
+        raise RuntimeError("Unexpected existing size override")
+    density = int(re.findall(r"density:\s*(\d+)", adb("shell", "wm", "density"))[-1])
+    override = f"{2*density}x{4*density}"
+    ime = adb("shell", "settings", "get", "secure", "show_ime_with_hard_keyboard")
+    scale = adb("shell", "settings", "get", "system", "font_scale")
+    adb("shell", "am", "force-stop", PACKAGE)
+    try:
+        adb("shell", "wm", "size", override)
+        adb("shell", "settings", "put", "system", "font_scale", "1.5")
+        time.sleep(2)
+        if ("Override size: " + override not in adb("shell", "wm", "size")
+                or float(adb("shell", "settings", "get", "system", "font_scale")) != 1.5):
+            raise RuntimeError("Compact display configuration did not take effect")
+        adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+        start()
+        credentials(False)
+        text("10000,00 ₽")
+        tap(reveal("Расход")[0])
+        fill(0, "123.45")
+        if "mInputShown=true" not in adb("shell", "dumpsys", "input_method"):
+            raise RuntimeError("Keyboard missing on amount entry")
+        hide_keyboard()
+        fill(1, "Compact")
+        hide_keyboard()
+        tap(reveal("Сохранить")[0])
+        text("9876,55 ₽")
+        _, steps = reveal("Отменить")
+        amount, more = reveal("-123,45 ₽")
+        tap(amount)
+        text("История операции")
+        tap(text("К журналу"))
+        text("-123,45 ₽")
+        text("Compact")
+        print("PASS API 34: release 320x640 dp, font 1.5, IME expense 123.45, balance 9876.55, history and back, swipes", steps+more)
+    finally:
+        adb("shell", "am", "force-stop", PACKAGE)
+        adb("shell", "wm", "size", "reset")
+        if ime in ("", "null"):
+            adb("shell", "settings", "delete", "secure", "show_ime_with_hard_keyboard")
+        else:
+            adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", ime)
+        if scale in ("", "null"):
+            adb("shell", "settings", "delete", "system", "font_scale")
+        else:
+            adb("shell", "settings", "put", "system", "font_scale", scale)
+
+
 def main():
     if (os.getenv("GITHUB_ACTIONS") != "true" or adb("shell", "getprop", "ro.kernel.qemu") != "1"
             or adb("shell", "getprop", "ro.build.version.sdk") != "34"):
@@ -377,6 +432,8 @@ def main():
         text("10000,00 ₽")
         text("Пока записей нет.")
         large_text()
+        if trial:
+            compact_journal()
         if upgrade:
             print("PASS API 34: update from 0.13.1 (Room 12), same PIN, expense, balance, reversal")
         else:
