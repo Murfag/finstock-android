@@ -923,25 +923,42 @@ class JournalScreenTest {
             db.workshopDao().record(WorkLog("one","Маршрут",day,"Поездка",90))
             db.workshopDao().record(WorkLog("two","Заказ 12",day,"Звонок",null,"Уточнение"))
         }
+        fun reveal(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            val node=ui.onNodeWithText(label)
+            if(!node.isDisplayed()) {
+                // The sheet restores its previous scroll position after detail navigation.
+                // Start at the top, then advance the Compose clock between bounded scrolls.
+                val panel=ui.onNode(hasScrollAction() and hasAnyDescendant(hasText(label)))
+                for(step in 0..24) {
+                    if(node.isDisplayed()) break
+                    panel.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) {
+                        it(0f,if(step==0) -12000f else 280f)
+                    }
+                    ui.mainClock.advanceTimeBy(200)
+                }
+            }
+            node.assertIsDisplayed()
+        }
         fun tap(label:String) {
-            awaitText(label)
+            reveal(label)
             ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         }
         click("Настройки")
         tap("Отчёты")
         tap("Время по датам работ · 1 ч 30 мин")
-        awaitText("Поездка · 90 мин")
-        awaitText("Только без длительности · 1")
+        reveal("Поездка · 90 мин")
+        reveal("Только без длительности · 1")
         ui.onAllNodes(isToggleable()).onLast()
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         tap("Звонок · без длительности · 1")
-        awaitText("Основание · Заказ 12")
+        reveal("Основание · Заказ 12")
         ui.onNodeWithText("Поездка · 90 мин").assertDoesNotExist()
         tap("После налогов за час · -200,00 ₽")
-        awaitText("Расшифровка · -300,00 ₽")
+        reveal("Расшифровка · -300,00 ₽")
         tap("Назад")
-        awaitText("После налогов за час · -200,00 ₽")
-        awaitText("Основание · Заказ 12")
+        reveal("После налогов за час · -200,00 ₽")
+        reveal("Основание · Заказ 12")
         tap("Назад")
         awaitText("Настройки")
         ui.waitForIdle()
