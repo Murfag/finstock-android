@@ -24,17 +24,22 @@ class MigrationForm {
         loanAmounts=if(value.isBlank()) loanAmounts-id else loanAmounts+(id to value)
         approved=false
     }
-    private fun loanDifference():Boolean {
-        if(loanAmounts.isEmpty()) return false
-        val rows=result?.loans.orEmpty().associateBy {it.id}
-        return loanAmounts.any {(id,value)->rows[id]?.matches(value)!=true}
-    }
     var massLines by mutableStateOf(emptySet<Int>())
     var retry by mutableStateOf(false)
     var approved by mutableStateOf(false)
     var balances by mutableStateOf(emptyMap<String,String>())
         private set
-    fun compareBalance(id:String,value:String) {
+    private var accounts by mutableStateOf(emptyMap<String,Triple<String,String,String>>())
+    private fun PmStatement.identity()=Triple(original,currency,result?.cutoff.orEmpty())
+    internal fun staleAccounts(statements:List<PmStatement> = result?.statements.orEmpty()):Set<String> {
+        val rows=statements.associateBy {it.id}
+        return balances.keys.filterTo(mutableSetOf()) {id->
+            rows[id]==null || accounts[id]!=rows[id]?.identity()
+        }
+    }
+    fun compareBalance(id:String,value:String,row:PmStatement?=result?.statements?.find {it.id==id}) {
+        require(row==null || row.id==id)
+        accounts=if(value.isBlank() || row==null) accounts-id else accounts+(id to row.identity())
         balances=if(value.isBlank()) balances-id else balances+(id to value)
         approved=false
     }
@@ -51,10 +56,29 @@ class MigrationForm {
         approved=false
     }
     internal fun countProblems()=counts.filter {(line,value)->value.difference(result?.counts?.get(line))!=null}
-    fun hasDifferences()=loanDifference() || countProblems().isNotEmpty() || result?.statements.orEmpty().any {row->
-        balances[row.id]?.let {!row.matches(it)}==true
+    var strict by mutableStateOf(false)
+        private set
+    fun requireAll(value:Boolean) {
+        strict=value
+        approved=false
     }
-    fun readyToApply()=approved && !retry && !pendingRub && !hasDifferences()
+    internal data class Coverage(val total:Int,val matched:Int,val missing:Int,val errors:Int)
+    internal fun coverage():Coverage {
+        val rows=result?.statements.orEmpty()
+        val debts=result?.loans.orEmpty()
+        val stock=result?.counts.orEmpty()
+        val stale=staleAccounts()
+        val total=rows.size+debts.size+stock.size
+        val missing=rows.count {it.id !in balances}+debts.count {it.id !in loanAmounts}+
+            stock.keys.count {it !in counts}
+        val matched=rows.count {it.id !in stale && balances[it.id]?.let(it::matches)==true}+
+            debts.count {loanAmounts[it.id]?.let(it::matches)==true}+counts.size-countProblems().size
+        return Coverage(total,matched,missing,balances.size+loanAmounts.size+counts.size-matched)
+    }
+    fun hasDifferences()=coverage().errors>0
+    fun canApprove()=result?.trial?.same==false && !retry && !pendingRub &&
+        coverage().let {it.errors==0 && (!strict || it.missing==0)}
+    fun readyToApply()=approved && canApprove()
     var manual by mutableStateOf(emptyMap<Int,String>())
         private set
     var pendingRub by mutableStateOf(false)
@@ -67,6 +91,8 @@ class MigrationForm {
         importValue(value) ?: throw ImportIssue("Проверьте сумму в рублях · строка "+line)
     }
     fun reset() {
+        accounts=emptyMap()
+        strict=false
         loanAmounts=emptyMap()
         counts=emptyMap()
         retry=false;manual=emptyMap();balances=emptyMap();pendingRub=false
@@ -141,6 +167,10 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             Text("Повтор не изменил журнал. Исправления, исключения и последующие операции сохранены.")
         }
         if(migration.cutoff.isNotEmpty()) Text("Дата среза · "+dateLabel(migration.cutoff))
+        for(id in form.staleAccounts()) {
+            Text("Счёт, валюта или дата изменились. Проверьте остаток заново.",color=MaterialTheme.colorScheme.error)
+            TextButton({form.compareBalance(id,"")}) {Text("Убрать прежнюю сверку счёта "+id)}
+        }
         if(migration.statements.isNotEmpty()) WalletCheck(form,migration.statements)
         if(migration.loans.isNotEmpty() || form.loanAmounts.isNotEmpty()) LoanChecks(form,migration.loans)
         val split=migration.totals.indexOf("После переноса")
@@ -183,7 +213,14 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
                 }) {Text("Показать страницу со строкой № "+line)}
             }
         }
-        if(!form.retry && !form.pendingRub && !form.hasDifferences())
+        val checks=form.coverage()
+        if(checks.total>0) {
+            Text("Счета, займы и склад · совпало "+checks.matched+" из "+checks.total+
+                " · без ввода "+checks.missing+" · расхождений "+checks.errors)
+            ToggleLabel("Требовать ввод по всем счетам, займам и строкам наличия",form.strict,form::requireAll)
+            if(form.strict && checks.missing>0) Text("До подтверждения заполните оставшиеся строки или отключите требование полного ввода.")
+        }
+        if(form.canApprove())
             ToggleLabel("Сверены все счета, остатки и пропуски",form.approved) {form.approved=it}
     }
     if(summaries.isNotEmpty() || partial.isNotEmpty()) {

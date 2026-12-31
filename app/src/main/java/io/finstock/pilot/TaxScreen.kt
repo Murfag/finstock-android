@@ -124,19 +124,34 @@ private fun TaxEditor(state:Taxes,old:TaxBill?,save:(TaxBill,List<TaxBasis>,TaxS
                     if(v!=null) {
                         var raw by remember(v.revision) {mutableStateOf(if(v.amount<0) "" else display(v.amount))}
                         if(r.revision.version!=v.revision) {
+                            val full=kotlin.math.abs(r.amount)
                             Text("Операция изменена. В прежней версии выбрано "+rubles(v.amount)+". Сверьте сумму и основание.")
-                            OutlinedButton({chosen=chosen+(id to v.copy(revision=r.revision.version,version=version,
-                                amount=kotlin.math.abs(r.amount),reason="",included=false))}) {Text("Сверить по новой версии")}
+                            if(v.reason.isNotBlank()) Text("Прежнее основание · "+v.reason)
+                            Text("Выберите сумму. Включение в расчёт и основание нужно указать заново.")
+                            if(v.amount in 1 until full) OutlinedButton({
+                                chosen=chosen+(id to v.revise(version,r.revision.version,full,true))
+                            }) {Text("Оставить прежнюю часть · "+rubles(v.amount))}
+                            OutlinedButton({
+                                chosen=chosen+(id to v.revise(version,r.revision.version,full,false))
+                            }) {Text("Взять всю сумму · "+rubles(full))}
+                        } else {
+                            ToggleLabel("Включено в расчёт",v.included) {chosen=chosen+(id to v.copy(included=it))}
+                            Field(raw,"Учитываемая сумма, ₽") {raw=it;chosen=chosen+(id to v.copy(amount=runCatching {moneyOrZero(it)}.getOrDefault(-1L)))}
+                            Field(v.reason,"Основание включения или исключения") {chosen=chosen+(id to v.copy(reason=it))}
                         }
-                        ToggleLabel("Включено в расчёт",v.included) {chosen=chosen+(id to v.copy(included=it))}
-                        Field(raw,"Учитываемая сумма, ₽") {raw=it;chosen=chosen+(id to v.copy(amount=runCatching {moneyOrZero(it)}.getOrDefault(-1L)))}
-                        Field(v.reason,"Основание включения или исключения") {chosen=chosen+(id to v.copy(reason=it))}
                     }
                 }
             }
         }
     }
-    if(old?.adjustment!=null) Text("Прежняя ручная корректировка · "+rubles(old.adjustment)+". Проверьте сумму после изменения источников.")
+    if(old!=null) {
+        if(old.adjustment!=null) Text("Прежняя ручная корректировка · "+rubles(old.adjustment)+". Проверьте сумму после изменения источников.")
+        if(adjustment.isNotBlank()) TextButton({adjustment=""}) {Text("Снять корректировку и взять исходное начисление")}
+        Text(runCatching {
+            val initial=calculation?.second?.total ?: moneyOrZero(amount.also {require(it.isNotBlank())})
+            old.previewChange(initial,adjustment,state.paid(old.id))
+        }.getOrDefault("Проверьте исходное начисление и уточнённую сумму."))
+    }
     val pending=chosen.values.count {it.reason.isBlank()}
     if(pending>0) Text("Не указано основание · "+pending)
     val ready=current!=null && current.unresolved.isEmpty() && pending==0 && (!needsDecision || detach)

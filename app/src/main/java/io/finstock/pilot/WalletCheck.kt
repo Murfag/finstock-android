@@ -10,7 +10,8 @@ internal fun WalletCheck(form:MigrationForm,rows:List<PmStatement>) {
     var open by remember {mutableStateOf(false)}
     var selected by remember {mutableStateOf(rows.first().id)}
     val accounts=remember(rows) {rows.associateBy {it.id}}
-    val problems=rows.filter {row->form.balances[row.id]?.let {!row.matches(it)}==true}
+    val stale=form.staleAccounts(rows)
+    val problems=rows.filter {row->row.id in stale || form.balances[row.id]?.let {!row.matches(it)}==true}
     val entered=rows.count {it.id in form.balances}
     OutlinedButton({open=!open}) {
         Text((if(open) "Свернуть счета" else "Сверить счета")+" · совпало "+(entered-problems.size)+" из "+rows.size)
@@ -44,9 +45,10 @@ internal fun WalletCheck(form:MigrationForm,rows:List<PmStatement>) {
         Text("Включено движений · "+row.posted+" из "+row.total)
         Text("В FinStock · "+display(row.closing)+" "+row.currency,style=MaterialTheme.typography.titleMedium)
         val value=form.balances[row.id].orEmpty()
-        OutlinedTextField(value,{if(it.length<=32) form.compareBalance(row.id,it)},modifier=Modifier.testTag("pm-comparison"),singleLine=true,
+        OutlinedTextField(value,{if(it.length<=32) form.compareBalance(row.id,it,row)},modifier=Modifier.testTag("pm-comparison"),singleLine=true,
             label={Text("В FinancePM, "+row.currency)})
-        if(value.isNotBlank()) {
+        if(row.id in stale) Text("Введите остаток заново для текущего счёта.")
+        else if(value.isNotBlank()) {
             val difference=row.difference(value)
             when {
                 difference==null->Text("Укажите сумму с точностью до двух знаков.",color=MaterialTheme.colorScheme.error)

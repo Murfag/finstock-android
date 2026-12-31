@@ -17,6 +17,19 @@ data class TaxBasis(val bill:String,val version:Int,val document:String,val revi
 @Entity(primaryKeys=["document","bill"],indices=[Index("bill")])
 data class TaxPayment(val document:String,val bill:String,val amount:Long)
 
+internal fun TaxBasis.revise(nextVersion:Int,nextRevision:Int,full:Long,keepShare:Boolean):TaxBasis {
+    require(full>0 && nextRevision>revision && (!keepShare || amount in 1 until full))
+    return copy(version=nextVersion,revision=nextRevision,amount=if(keepShare) amount else full,
+        reason="",included=false)
+}
+
+internal fun TaxBill.previewChange(original:Long,overrideText:String,paid:Long):String {
+    val next=if(overrideText.isBlank()) original else moneyOrZero(overrideText)
+    require(next>=0 && total>=0 && paid>=0)
+    return "Начисление · было "+rubles(total)+" · станет "+rubles(next)+
+        " · изменение "+rubles(next-total)+"\nУже уплачено "+rubles(paid)+" · "+taxBalanceLabel(next-paid)
+}
+
 data class Taxes(val history:List<TaxBill>,val basis:List<TaxBasis>,val payments:List<TaxPayment>,val book:Ledger,
                  val scopes:List<TaxScope> = emptyList(),val bindings:List<TaxBinding> = emptyList()) {
     val currentScopes=scopes.distinctBy {it.id}

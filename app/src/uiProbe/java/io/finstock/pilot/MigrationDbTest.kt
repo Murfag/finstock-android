@@ -1074,6 +1074,35 @@ class MigrationDbTest {
         check(nextCountLine(listOf(12),0) {false}==null)
     }
 
+    @Test fun fullComparisonIsOptionalAndBindsControlsToTheStatement()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            val trial=db.migrate(context,sample,true,opts)
+            val form=MigrationForm().apply {result=trial}
+            form.compareBalance("11","1449")
+            form.approved=true
+            check(form.readyToApply())
+            form.requireAll(true)
+            check(!form.approved && form.coverage()==MigrationForm.Coverage(2,1,1,0))
+            form.approved=true
+            check(!form.readyToApply())
+            form.compareBalance("12","100")
+            form.approved=true
+            check(form.readyToApply())
+            form.result=trial.copy(statements=trial.statements.map {if(it.id=="12") it.copy(currency="EUR") else it})
+            check(form.staleAccounts()==setOf("12") && !form.readyToApply())
+            form.result=trial.copy(statements=trial.statements.filterNot {it.id=="12"})
+            form.requireAll(false)
+            check(form.hasDifferences() && !form.canApprove())
+            form.compareBalance("12","")
+            check(form.canApprove())
+            form.result=trial.copy(cutoff="2000-01-01")
+            check(form.staleAccounts()==setOf("11"))
+            form.reset()
+            check(!form.strict && !form.canApprove() && form.staleAccounts().isEmpty())
+        } finally {db.close()}
+    }
+
     @Test fun rehearseFinanceThenRollsAndReturnWithoutTouchingLiveTables()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {
@@ -1092,6 +1121,7 @@ class MigrationDbTest {
             val second=db.checkMigration(context,stock,raw,false,choices)
             check(second.before==first.after && second.after>second.before)
             check("Повтор и возврат проверены" in second.summary())
+            check("восстановлена в пустой базе" in second.summary())
             check("ПНД" !in second.summary() && "Поездки" !in second.summary())
             check(db.exportAll().sheets==before.sheets)
             check(db.journal().ledger().balances==mapOf("pm-11" to 144900L,"pm-12" to 10000L))

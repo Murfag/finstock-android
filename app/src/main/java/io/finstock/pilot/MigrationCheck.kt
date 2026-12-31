@@ -12,12 +12,24 @@ internal data class MigrationCheck(val before:Int,val after:Int,val tables:Int,v
         "Строк в таблицах · до "+before+" · после "+after+" · после возврата "+before,
         "В архиве источника · "+archived+" · таблиц проверено "+tables,
         "Повтор того же файла не изменил данные. Исходные таблицы и итоги восстановлены.",
+        "Защищённая копия после переноса восстановлена в пустой базе. Таблицы и итоги совпали.",
         "Проверка выполнена в памяти. Файл копии не сохранялся. Сверьте остатки отдельно."
     ).joinToString("\n")
 }
 
-// Only the two read-only comparisons access the live database. All writes,
-// including both restore operations, are confined to a disposable Room DB.
+// Commit the restore on a clean database. A successful decrypt alone cannot
+// establish that the rows can be loaded and used to compute the reports.
+internal suspend fun restoreInMemory(context:Context,snapshot:Snapshot):List<String> {
+    val target=Room.inMemoryDatabaseBuilder(context.applicationContext,PilotDb::class.java).build()
+    try {
+        target.replace(target.inspect(snapshot))
+        if(target.exportAll().sheets!=snapshot.sheets)
+            throw ImportIssue("После восстановления не совпали таблицы копии.")
+        return target.controlTotals()
+    } finally {target.close()}
+}
+
+// Only the two read-only comparisons access the live database.
 internal suspend fun PilotDb.checkMigration(context:Context,migration:MigrationTrial,
     raw:String,finance:Boolean,options:Cutover):MigrationCheck=withContext(Dispatchers.IO) {
     val live=this@checkMigration
@@ -61,6 +73,10 @@ internal suspend fun PilotDb.checkMigration(context:Context,migration:MigrationT
         sandbox.replace(sandbox.inspect(recovered))
         verify(sandbox.exportAll().sheets==original.sheets && sandbox.controlTotals()==before,
             "После возврата изменились таблицы или итоги.")
+        ensureActive()
+        val next=FullBackup.open(FullBackup.seal(proposed,code),code)
+        verify(next==proposed && restoreInMemory(context,next)==after,
+            "Не удалось воспроизвести итог переноса из защищённой копии.")
         unchanged()
         MigrationCheck(original.size(),proposed.size(),original.sheets.size,migration.archive.size)
     } finally {sandbox.close()}

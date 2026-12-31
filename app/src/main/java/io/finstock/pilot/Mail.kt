@@ -191,11 +191,45 @@ class MailPlan(val app:PilotApplication) {
         return bytes to if(expected==null) "Старая копия без контрольной суммы. Проверьте её исходным ключом."
             else "Контрольная сумма совпала. Для проверки содержимого нужен исходный ключ."
     }
-    private fun verifiedFile(file:File,code:String):ByteArray {
+    internal suspend fun rehearse(file:File,entered:String):String=withContext(Dispatchers.IO) {
+        val week=file.nameWithoutExtension
+        require(file==File(dir,"$week.fsb") && LocalDate.parse(week).toString()==week)
+        val config=prefs.getString("config",null)
+        fun ownsCopy()=active && config!=null && config==prefs.getString("config",null) &&
+            config==prefs.getString("owner_$week",null)
+        val manual=entered.isNotBlank()
+        val snapshot=try {
+            mutex.lock()
+            try {
+                val code=if(manual) entered.trim() else {
+                    if(!ownsCopy()) throw ImportIssue("Для этой копии введите её исходный ключ.")
+                    unwrap(requireNotNull(prefs.getString(SECRET,null)))
+                }
+                FullBackup.open(checkedBytes(file),code)
+            } finally {mutex.unlock()}
+        } catch(e:CancellationException) {throw e}
+          catch(e:ImportIssue) {throw e}
+          catch(_:Exception) {throw ImportIssue("Не удалось открыть копию. Проверьте файл и исходный ключ.")}
+        ensureActive()
+        restoreInMemory(app,snapshot)
+        val same=app.db.exportAll().sheets==snapshot.sheets
+        if(!manual && !ownsCopy()) throw ImportIssue("Расписание изменилось. Повторите проверку.")
+        listOf("Пробное восстановление выполнено · "+week,
+            if(manual) "Использован введённый ключ." else "Использован ключ расписания.",
+            "Проверено таблиц · "+snapshot.sheets.size+" · строк · "+snapshot.size()+". Итоги рассчитаны.",
+            if(same) "Таблицы совпадают с журналом." else "Таблицы отличаются от журнала. Проверьте дату копии.",
+            "Журнал и очередь не менялись. Письмо не отправлялось.").joinToString("\n")
+    }
+
+    private fun checkedBytes(file:File):ByteArray {
         if(!file.isFile || file.length() !in 1L..MAX_FILE.toLong()) throw InvalidArchive()
         val bytes=file.inputStream().use {it.bounded()}
         val expected=prefs.getString("digest_"+file.nameWithoutExtension,null)
         if(expected!=null && fingerprint(bytes)!=expected) throw InvalidArchive()
+        return bytes
+    }
+    private fun verifiedFile(file:File,code:String):ByteArray {
+        val bytes=checkedBytes(file)
         try {FullBackup.open(bytes,code)}
         catch(e:CancellationException) {throw e}
         catch(_:Exception) {throw InvalidArchive()}

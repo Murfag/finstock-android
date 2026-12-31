@@ -154,10 +154,35 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
         }
     }
     Text("Одна копия за календарную неделю. Повторное включение не заменяет файл той же недели.")
+    var recovery by remember {mutableStateOf("")}
+    var rehearsal by remember {mutableStateOf<Pair<File,String>?>(null)}
+    if(files.isNotEmpty()) {
+        Text("Пробное восстановление проходит в памяти. Оставьте поле пустым для ключа текущего расписания или проверьте свой сохранённый ключ.")
+        OutlinedTextField(recovery,{if(it.length<=60) recovery=it},enabled=!busy,singleLine=true,
+            label={Text("Исходный ключ недельной копии")},
+            visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation())
+    }
     for((f,label) in files) {
         HorizontalDivider()
         TextButton({export(f)},enabled=!busy) {Text("Выгрузить "+f.name+" · "+f.length()+" байт")}
         Text(label)
+        OutlinedButton({
+            if(!busy) {
+                busy=true
+                val entered=recovery
+                recovery=""
+                rehearsal=f to "Восстановление в памяти…"
+                scope.launch {
+                    try {
+                        rehearsal=f to plan.rehearse(f,entered)
+                    } catch(e:CancellationException) {throw e}
+                      catch(e:ImportIssue) {rehearsal=f to e.detail}
+                      catch(_:Exception) {rehearsal=f to "Проверка не завершена. Проверьте доступ к копии и свободное место."}
+                    finally {busy=false}
+                }
+            }
+        },enabled=!busy && (recovery.isBlank() || recovery.trim().length==43)) {Text("Проверить восстановление")}
+        rehearsal?.takeIf {it.first==f}?.let {Text(it.second)}
         val ticket=plan.retryTicket(f)
         if(ticket!=null) {
             if(ticket.state=="denied" && sender!=ticket.account) {

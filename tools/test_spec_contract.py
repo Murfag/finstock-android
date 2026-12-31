@@ -47,6 +47,30 @@ def descriptions(lines):
 
 
 class SpecificationTest(unittest.TestCase):
+    def test_each_open_task_has_evidence_owner_input_and_next_step(self):
+        with ZipFile(book) as f:
+            table = ET.fromstring(f.read("xl/worksheets/sheet1.xml"))
+        pending = []
+        for row in table.findall(".//{*}row"):
+            if int(row.get("r")) < 8:
+                continue
+            cells = {c.get("r")[0]: c.findtext("{*}is/{*}t") for c in row}
+            if cells["E"] != "Готово":
+                pending.append(cells["B"])
+        page = docs / "M15/Readiness.md"
+        listed = []
+        for line in page.read_text(encoding="utf-8").splitlines():
+            if not line.startswith("| M"):
+                continue
+            key, state, evidence, owner, followup = map(str.strip, line.strip("|").split("|"))
+            self.assertIn(state, {"Код готов", "Частично", "На месте"})
+            self.assertTrue(owner and followup, key)
+            link = re.search(r"\]\(([^)#]+)\)", evidence)
+            self.assertIsNotNone(link, key)
+            self.assertTrue((page.parent / link[1]).is_file(), key)
+            listed.append(key)
+        self.assertCountEqual(listed, pending)
+
     def test_sections_and_decisions(self):
         self.assertEqual("Функциональная спецификация приложения", spec[1])
         self.assertEqual([int(s[:2]) for s in spec if re.match(r"^\d\d\s{2,}", s)], list(range(2, 28)))

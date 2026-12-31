@@ -4,6 +4,24 @@ import org.junit.Test
 import java.time.LocalDate
 
 class TaxRulesTest {
+    @Test fun revisionNeedsFreshDecisionForEitherShare() {
+        val old=TaxBasis("bill",1,"doc",3,4500,true,"Источник")
+        val part=old.revise(2,4,8000,true)
+        check(part==TaxBasis("bill",2,"doc",4,4500,false,""))
+        check(old.revise(2,4,8000,false)==part.copy(amount=8000))
+        check(runCatching {old.revise(2,4,4400,true)}.isFailure)
+        check(runCatching {old.revise(2,3,8000,false)}.isFailure)
+        check(old.revise(2,4,4400,false).amount==4400L)
+    }
+
+    @Test fun draftChangeUsesReplacementAndKeepsPayments() {
+        val previous=bill.copy(amount=8000,adjustment=9000)
+        val reduced=previous.previewChange(12000,"50,01",6000)
+        check(rubles(-3999) in reduced && taxBalanceLabel(-999) in reduced)
+        check(taxBalanceLabel(6000) in previous.previewChange(12000,"",6000))
+        check(taxBalanceLabel(0) in previous.previewChange(12000,"60",6000))
+        check(runCatching {previous.previewChange(12000,"-1",0)}.isFailure)
+    }
     // All values are illustrative controls, not an operator's profile or legal guidance.
     private val whenChecked=LocalDate.of(2026,1,1)
     private val scope=TaxScope("t",1,true,regimes[0],"Пример","2025-01-01","2025-12-31","Тест")

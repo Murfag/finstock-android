@@ -14,6 +14,7 @@ internal data class PeriodCheck(
         "Сверка периодов прошла",
         dateLabel(first)+" — "+dateLabel(last),
         "Совпали операции, начальные и конечные остатки, оценки в рублях и строки по счетам.",
+        "По исходным операциям отдельно проверены списания, зачисления и комиссии.",
         "Интервалов · "+windows+" · операций в журнале · "+total,
         "Операций в выборке · "+sampled+" · строк по счетам · "+detailRows,
         "Полный расчёт · "+replayUs+" мкс",
@@ -39,6 +40,32 @@ internal fun checkWindows(first:String,last:String):List<ClosedRange<String>> {
     }
 }
 
+// Both balance algorithms group the same report lines. Audit those lines
+// separately against postings and costs from a replay without the day index.
+internal fun auditCashLines(entries:List<Posted>,costs:Map<String,Cost>,lines:List<CashLine>,
+                           wallets:Map<String,Wallet>):Boolean {
+    val remaining=lines.iterator()
+    for(p in entries) {
+        val r=p.revision
+        val cost=costs[r.document] ?: return false
+        fun matches(id:String,kind:Int,rub:Long?):Boolean {
+            if(!remaining.hasNext()) return false
+            val line=remaining.next()
+            return line.wallet==wallets[id] && line.kind==kind && line.business==r.business &&
+                line.tags==r.tags && line.figure.day==r.day && line.figure.document==r.document &&
+                line.figure.value==rub
+        }
+        if(!matches(p.wallet,r.kind,cost.rub)) return false
+        if(r.kind==2) {
+            val target=p.target ?: return false
+            val value=if(wallets[target]?.currency=="RUB") p.received ?: return false else cost.rub
+            if(!matches(target,3,value)) return false
+        }
+        if(p.fee>0 && !matches(p.wallet,0,cost.fee)) return false
+    }
+    return !remaining.hasNext()
+}
+
 internal suspend fun Ledger.checkPeriods(first:String,last:String):PeriodCheck {
     val windows=checkWindows(first,last)
     if(!orderedDays) throw ImportIssue("Порядок записей не позволяет проверить индекс. Журнал не изменён.")
@@ -48,6 +75,8 @@ internal suspend fun Ledger.checkPeriods(first:String,last:String):PeriodCheck {
     var details=0
     // Prepare the day index once. Do not time its construction as a period change.
     valuation
+    val accounts=wallets.associateBy {it.id}
+    val control=Valuation(wallets,live.filter {it.revision.day<=last}).costs
     for((index,range) in windows.withIndex()) {
         currentCoroutineContext().ensureActive()
         val entries=inPeriod(range)
@@ -55,6 +84,7 @@ internal suspend fun Ledger.checkPeriods(first:String,last:String):PeriodCheck {
             " по "+dateLabel(range.endInclusive)+". Журнал не изменён.")
         if(entries!=live.filter {it.revision.day in range}) mismatch()
         val lines=cashLines(range)
+        if(!auditCashLines(entries,control,lines,accounts)) mismatch()
         count=Math.addExact(count,entries.size)
         details=Math.addExact(details,lines.size)
         fun replay():List<WalletPeriod> {
