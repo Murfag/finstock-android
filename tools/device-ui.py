@@ -88,6 +88,59 @@ def confirm_recovery_saved():
     raise RuntimeError("Recovery confirmation remained unavailable")
 
 
+def setup_state(nodes):
+    """Reduce a transient UI tree to a fixed label and a public control's bounds."""
+    def contains(label):
+        return any(n.get("text") == label for n in nodes)
+
+    if contains("Коды не совпадают") or contains("Не удалось проверить доступ. Откройте приложение заново."):
+        raise RuntimeError("Initial PIN was rejected")
+    if contains("Введите PIN"):
+        raise RuntimeError("Unexpected lock before starting the sample")
+    if contains("Пример M00"):
+        return "sample", None
+    if contains("Начать учёт"):
+        return "welcome", None
+    if not contains("Создайте PIN") and not contains("Сохранить PIN"):
+        return "transition", None
+    if not any(n.get("checkable") == "true" and n.get("checked") == "true" for n in nodes):
+        return "unchecked", None
+    save = next((n for n in nodes if n.get("text") == "Сохранить PIN" and
+                 n.get("enabled") == "true" and n.get("bounds")), None)
+    return ("ready", save["bounds"]) if save else ("not ready", None)
+
+
+def open_first_profile():
+    # Only the disposable, newly installed baseline reaches this step. Never
+    # retry a PIN submission, reset storage, or log a node from this screen.
+    deadline = time.monotonic() + 70
+    submitted = False
+    previous = None
+    state = "initial"
+    while time.monotonic() < deadline:
+        state, bounds = setup_state(screen())
+        if state in ("sample", "welcome"):
+            if not submitted:
+                raise RuntimeError("Setup skipped the PIN action")
+            # The keyboard may have clipped the lower portion of the sheet.
+            hide_keyboard()
+            tap(reveal("Пример M00")[0])
+            return
+        if not submitted and state == "ready":
+            if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+                hide_keyboard()
+                previous = None
+            elif bounds == previous:
+                tap({"bounds": bounds})
+                submitted = True
+            else:
+                previous = bounds
+        else:
+            previous = None
+        time.sleep(.5)
+    raise RuntimeError("First launch did not reach sample (submitted=%s, state=%s)" % (submitted, state))
+
+
 def credentials(first):
     # Synthetic test only. Never save the screen tree, recovery code or login screen.
     text("Создайте PIN" if first else "Введите PIN")
@@ -102,8 +155,9 @@ def credentials(first):
         hide_keyboard()
     if first:
         confirm_recovery_saved()
-    action = "Сохранить PIN" if first else "Войти"
-    tap(find("enabled PIN action", lambda n: n["text"] == action and n.get("enabled") == "true"))
+        open_first_profile()
+    else:
+        tap(find("enabled PIN action", lambda n: n["text"] == "Войти" and n.get("enabled") == "true"))
 
 
 class ColdLauncherAnr(RuntimeError):
@@ -401,7 +455,6 @@ def main():
             wait_for_home()
         start(first_install=True)
         credentials(True)
-        tap(text("Пример M00"))
         text("10000,00 ₽")
         tap(text("Расход"))
         fill(0, "125.50")
