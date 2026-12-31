@@ -24,10 +24,13 @@ private val titles = listOf("Расход","Доход","Перевод")
 private fun Wallet.unit() = if (currency=="RUB") "₽" else currency
 
 @Composable
-private fun WalletPicker(title: String, wallets: List<Wallet>, current: Wallet, choose: (Wallet) -> Unit) {
+private fun WalletPicker(title: String, wallets: List<Wallet>, current: Wallet,
+                         enabled: Boolean, browse: () -> Unit, choose: (Wallet) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton({ open=true }) { Text("$title · ${current.name} · ${current.unit()}") }
+        OutlinedButton({ if(wallets.size>5) browse() else open=true },enabled=enabled) {
+            Text("$title · ${current.name} · ${current.unit()}")
+        }
         DropdownMenu(open,{open=false}) {
             wallets.forEach { w -> DropdownMenuItem({ Text(w.name+" · "+w.unit()) },{open=false; choose(w)}) }
         }
@@ -57,6 +60,31 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
         draft=next.copy(day=runCatching { parseDate(day) }.getOrDefault(day))
         writer.write(draft)
         error=""
+    }
+    val sources=if(transfer) available else available.filterNot {it.isLoanSettlement}
+    val destinations=available.filter {it.id!=from.id}
+    var picker by remember {mutableStateOf<WalletSide?>(null)}
+    var pending by remember {mutableStateOf<WalletChange?>(null)}
+    fun pick(side:WalletSide,wallet:Wallet) {
+        picker=null
+        val change=draft.changeWallet(from,to,side,wallet)
+        if(change.next==draft) return
+        if(change.cleared.isEmpty()) update(change.next) else pending=change
+    }
+    val side=picker
+    if(side!=null) {
+        val target=side==WalletSide.TARGET
+        WalletList(ledger,if(target) destinations else sources,
+            title=if(target || draft.kind==1) "Счёт зачисления" else "Счёт списания",
+            select={pick(side,it)}) {picker=null}
+        return
+    }
+    pending?.let { change ->
+        AlertDialog(onDismissRequest={pending=null},
+            title={Text("Сменить валюту операции?")},
+            text={Text(change.description+"\nЗаново введите следующие данные — "+change.cleared.joinToString()+".")},
+            confirmButton={TextButton({pending=null;update(change.next)}) {Text("Сменить счёт")}},
+            dismissButton={TextButton({pending=null}) {Text("Оставить как есть")}})
     }
     if(browsing) {
         CategoryPage(dao,ledger.categories,draft.kind,{
@@ -133,11 +161,11 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
             OutlinedButton({writer.write(draft)},enabled=!busy) {Text("Повторить запись черновика")}
         }
         if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
-        WalletPicker(if(transfer) "Откуда" else "Счёт",if(transfer) available else available.filterNot {it.isLoanSettlement},from) { w ->
-            update(draft.copy(wallet=w.id,target=if(w==to) from.id else draft.target,received="",rate=""))
-        }
+        WalletPicker(if(transfer) "Откуда" else "Счёт",sources,from,!busy,
+            {picker=WalletSide.SOURCE}) {pick(WalletSide.SOURCE,it)}
         if (transfer && to!=null) {
-            WalletPicker("Куда",available.filter { it!=from },to) { update(draft.copy(target=it.id,received="",rate="")) }
+            WalletPicker("Куда",destinations,to,!busy,
+                {picker=WalletSide.TARGET}) {pick(WalletSide.TARGET,it)}
             if (!fx) Text("К зачислению · ${draft.amount} ${to.unit()}")
         }
         if(fx && to!=null) {
@@ -182,7 +210,8 @@ private fun WalletBalance(ledger:Ledger,w:Wallet,primary:Boolean) {
 }
 
 @Composable
-private fun WalletList(ledger:Ledger,wallets:List<Wallet>,back:()->Unit) {
+private fun WalletList(ledger:Ledger,wallets:List<Wallet>,title:String="Действующие кошельки",
+                       select:((Wallet)->Unit)?=null,back:()->Unit) {
     BackHandler(onBack=back)
     var query by remember {mutableStateOf("")}
     val results=remember(wallets,query) {
@@ -193,15 +222,18 @@ private fun WalletList(ledger:Ledger,wallets:List<Wallet>,back:()->Unit) {
     LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=16.dp).testTag("wallet-list"),
         state=state,contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         item {
-            TextButton(onClick=back) {Text("К журналу")}
-            Text("Действующие кошельки",style=MaterialTheme.typography.titleLarge)
+            TextButton(onClick=back) {Text(if(select==null) "К журналу" else "К операции")}
+            Text(title,style=MaterialTheme.typography.titleLarge)
             Field(query,"Название или валюта") {query=it}
             Text("Найдено · "+results.size+" из "+wallets.size)
             if(results.isEmpty()) TextButton({query=""}) {Text("Сбросить поиск")}
         }
         items(results,key={it.id}) {w->
-            Text(if(w.business) "ИП" else "Личное",style=MaterialTheme.typography.labelMedium)
-            WalletBalance(ledger,w,false)
+            val action=if(select==null) Modifier else Modifier.clickable {select(w)}.padding(vertical=8.dp)
+            Column(Modifier.fillMaxWidth().then(action)) {
+                Text(if(w.business) "ИП" else "Личное",style=MaterialTheme.typography.labelMedium)
+                WalletBalance(ledger,w,false)
+            }
             HorizontalDivider()
         }
     }

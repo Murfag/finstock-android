@@ -68,6 +68,97 @@ class JournalScreenTest {
         click("Удалить")
     }
 
+    @Test fun expensePickerReturnsToDraftAndPostsOnlyToChosenWallet() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            for(i in 1..18) db.journal().addWallet(Wallet("other-"+i,"Резерв "+i,"RUB",i*100L,"2024-01-01",business=true))
+        }
+        awaitText("Все кошельки · 20")
+        click("Расход")
+        type(0,"10")
+        type(1,"Транспорт")
+        tapBatch("Счёт · Карта · ₽")
+        awaitText("Счёт списания")
+        ui.onNode(hasSetTextAction()).performTextReplacement("usd")
+        awaitText("Найдено · 1 из 20")
+        click("К операции")
+        revealBatch("Счёт · Карта · ₽")
+        ui.onAllNodes(hasSetTextAction())[1].assertTextContains("Транспорт")
+        tapBatch("Счёт · Карта · ₽")
+        awaitText("Найдено · 20 из 20")
+        ui.onNode(hasSetTextAction()).performTextReplacement("резерв 18")
+        tapBatch("Резерв 18   18,00 ₽")
+        revealBatch("Счёт · Резерв 18 · ₽")
+        tapBatch("Сохранить")
+        revealBatch("Все кошельки · 20")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val ledger=db.journal().ledger()
+            val row=ledger.live.single()
+            check(row.wallet=="other-18" && !row.revision.business && row.amount == -1000L)
+            check(ledger.balances["card"]==1000000L && ledger.balances["other-18"]==800L)
+        }
+    }
+
+    @Test fun transferPickerProtectsAmountFeeAndRateWhenSwitchingCurrency() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            for(i in 1..6) db.journal().addWallet(Wallet("usd-"+i,"Доллар "+i,"USD",if(i==6) 2000L else 0L,"2024-01-01",openingRub=if(i==6) 166000L else null))
+        }
+        awaitText("Все кошельки · 8")
+        tapBatch("Перевод")
+        revealBatch("Откуда · Карта · ₽")
+        type(0,"8300")
+        type(2,"83")
+        type(3,"15")
+        tapBatch("Куда · Наличные · USD")
+        awaitText("Счёт зачисления")
+        ui.onNode(hasSetTextAction()).performTextReplacement("RUB")
+        awaitText("Найдено · 0 из 7")
+        ui.onNode(hasSetTextAction()).performTextReplacement("Доллар 6")
+        tapBatch("Доллар 6   20,00 USD")
+        revealBatch("Куда · Доллар 6 · USD")
+        ui.onAllNodes(hasSetTextAction())[2].assertTextContains("83")
+        tapBatch("Откуда · Карта · ₽")
+        awaitText("Счёт списания")
+        ui.onNode(hasSetTextAction()).performTextReplacement("Доллар 6")
+        tapBatch("Доллар 6   20,00 USD")
+        tapBatch("Оставить как есть")
+        revealBatch("Всего к списанию · 8315,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[2].assertTextContains("83")
+        tapBatch("Откуда · Карта · ₽")
+        awaitText("Счёт списания")
+        ui.onNode(hasSetTextAction()).performTextReplacement("Доллар 6")
+        tapBatch("Доллар 6   20,00 USD")
+        tapBatch("Сменить счёт")
+        revealBatch("Откуда · Доллар 6 · USD")
+        revealBatch("Куда · Карта · ₽")
+        for(index in 0..3) {
+            val node=ui.onAllNodes(hasSetTextAction())[index].fetchSemanticsNode()
+            check(node.config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text.isEmpty())
+        }
+        type(0,"10")
+        type(1,"830")
+        tapBatch("Сохранить")
+        revealBatch("Все кошельки · 8")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val row=db.journal().ledger().live.single()
+            check(row.wallet=="usd-6" && row.target=="card" && row.fee==0L && row.received==83000L)
+        }
+    }
+
+    @Test fun recipientCurrencyClearsOnlyCreditAndIncomeSwitchDropsBasis() {
+        val card=legacyWallets.first()
+        val cash=legacyWallets.last()
+        val second=card.copy(id="second")
+        val row=Draft(kind=2,wallet=card.id,target=cash.id,amount="8300",fee="15",received="100")
+        check(row.changeWallet(card,cash,WalletSide.TARGET,cash).next==row)
+        val change=row.changeWallet(card,cash,WalletSide.TARGET,second)
+        check(change.next==row.copy(target=second.id,received="") && change.cleared==listOf("сумму зачисления"))
+        val income=Draft(kind=1,wallet=cash.id,amount="100",incomeRub="8300",note="Тест",business=true)
+        val move=income.changeWallet(cash,null,WalletSide.SOURCE,card)
+        check(move.next==income.copy(wallet=card.id,amount="",incomeRub="") && move.cleared.size==2)
+    }
+
     @Test fun journalKeepsActionsAboveLongWalletListAndFiltersByNameOrCurrency() {
         val db=(ui.activity.application as PilotApplication).db
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
