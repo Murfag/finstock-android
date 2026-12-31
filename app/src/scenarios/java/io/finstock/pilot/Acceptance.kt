@@ -101,6 +101,7 @@ suspend fun acceptance(context:Context,device:Boolean) {
         check(report.table("Итоги").rows.single {it[1]?.startsWith("После налогов за час")==true}[2]=="750.00")
         check(report.table("Состав чистой прибыли").rows.map {it[2]}==listOf("4000.00","-800.00","-200.00"))
         if(device) {
+            verifyIndependentReturn(context)
             verifyFinanceCutoff(context)
             verifyCardDates(context)
             verifyPrintedReport(context,report)
@@ -176,6 +177,67 @@ suspend fun acceptance(context:Context,device:Boolean) {
 
 suspend fun <T> PilotDb.withDatabase(block:suspend (PilotDb)->T):T {
     try {return block(this)} finally {close()}
+}
+
+// Stage and service both have the same ID as a manually entered reference.
+// Exercise a full round trip while the two-row issue is active and after undo.
+internal suspend fun verifyIndependentReturn(context:Context) {
+    fun fresh()=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+    val day="2026-04-02"
+    val end="2026-04-04"
+    suspend fun checkState(db:PilotDb,returned:Boolean) {
+        val a=db.analytics()
+        check(a.dealMoves("visit",end).isEmpty())
+        check(a.sales.stock.active().filter {it.item.variant=="item"}.sumOf {it.quantity.intValueExact()}==
+            (if(returned) 7 else 5))
+        for(method in methods) {
+            check(a.report(day,end,method).net==4300L)
+            check(a.materialPeriod(day,end,method).impact.sumKnown()==-5700L)
+            val rows=a.stockTurnover(day,end,method).outgoing
+            if(returned) check(rows.isEmpty())
+            else {
+                check(rows.size==2 && rows.all {it.document=="standalone" && it.title.contains("Основание · zero")})
+                check(rows.sumKnown()==-200L)
+            }
+        }
+    }
+    fresh().withDatabase {source->
+        splitLossExample(source)
+        source.journal().setup(Profile(),legacyWallets[0])
+        source.tradeDao().saveParty(Party("client","Клиент",customer=true))
+        val sales=Sales(source)
+        sales.create(Deal("visit","client",day,service="Уход"),listOf(Sold("visit","work","1","100","услуга")))
+        sales.deliver(Handover("zero","visit",day),emptyMap())
+        sales.receipt("client",SettlementInput("",day,10000L,"card"),mapOf("visit" to 10000L))
+        val stock=source.stockDao()
+        val ids=stock.receive("independent","item","s",day,"",RECEIPT,listOf(Intake("3",300L),Intake("4",400L)))
+        stock.issue("standalone","s",day,USE,ids.associateWith {"1"},"zero")
+        checkState(source,false)
+        val active=source.exportAll()
+        val full=Exchange.read(Exchange.write(active))
+        fresh().withDatabase {target->
+            val initial=target.exportAll()
+            val trial=target.inspectFile(context,full)
+            check(target.exportAll().sheets==initial.sheets)
+            target.replace(trial)
+            checkState(target,false)
+            val dao=target.stockDao()
+            check(ids.all {dao.documents(it).isEmpty()})
+            val book=dao.snapshot(target.catalogDao().catalog())
+            val review=book.reviewReversal(book.moves.first {it.action=="standalone"})
+            check(review.blocked==0 && review.cost==200L)
+            dao.reverseIssue("standalone",2,review.movements)
+            checkState(target,true)
+            val code=JournalBackup.recoveryCode()
+            val restored=FullBackup.open(FullBackup.seal(target.exportAll(),code),code)
+            fresh().withDatabase {copy->
+                copy.replace(copy.inspectFile(context,restored))
+                checkState(copy,true)
+                check(copy.inspect(restored).same && copy.stockDao().actionRows("reverse/standalone").size==2)
+            }
+        }
+        check(source.exportAll().sheets==active.sheets)
+    }
 }
 
 // Same three historical valuations on Room under Robolectric and on both Android emulators.

@@ -26,9 +26,11 @@ internal fun Analytics.stockTurnover(first:String,last:String,method:String):Sto
         val delta=number(m.after)-number(m.before)
         val adding=delta.signum()>0
         val title=name+" · "+places.getValue(m.place).name+" · "+m.reasonLabel+" · "+delta.abs().label()+" "+unit+
-            (if(item.batch.isBlank()) "" else " · "+item.batch)+" · "+item.id
+            (if(item.batch.isBlank()) "" else " · "+item.batch)+" · "+item.id+
+            (if(m.standaloneIssue && m.reference.isNotBlank()) " · Основание · "+m.reference else "")
         val amount=amounts[m.id]?.let {if(adding) it else Math.negateExact(it)}
-        val line=Figure(m.day,title,amount,m.reference.ifBlank {m.action},item.variant to m.place,stockMove=m.id)
+        val source=if(m.standaloneIssue) m.action else m.reference.ifBlank {m.action}
+        val line=Figure(m.day,title,amount,source,item.variant to m.place,stockMove=m.id)
         if(adding) incoming.add(line) else outgoing.add(line)
     }
     return StockTurnover(incoming,outgoing)
@@ -97,7 +99,7 @@ internal fun StockProofDetails(a:Analytics,row:Figure,method:String) {
     val unit=trace.unit
     trace.event?.let {m->
         Text("Движение "+m.id,style=MaterialTheme.typography.bodySmall)
-        Text("Основание · "+row.document)
+        Text((if(m.standaloneIssue) "Номер выбытия · " else "Основание · ")+row.document)
         Text("Количество · "+m.before+" → "+m.after+" "+unit)
         Text("Стоимость движения по экземпляру · "+rubles(m.amount))
         val first=requireNotNull(trace.physical)

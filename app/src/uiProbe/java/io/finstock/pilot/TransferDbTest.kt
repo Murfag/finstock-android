@@ -392,6 +392,33 @@ class TransferDbTest {
         }
         }
     }
+    @Test fun requireTheOriginalInvoiceForLinkedReceiptsAndAcceptIndependentIntake()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val day="2026-03-09"
+            val c=db.catalogDao()
+            c.seed()
+            c.createVariant(Variant("v","tape",1,"Лента","20","шт"),emptyMap())
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Склад"))
+            db.tradeDao().saveParty(Party("p","Поставщик"))
+            stock.receive("manual","v","s",day,"",RECEIPT,listOf(Intake("1",100L)))
+            check(db.inspect(db.exportAll()).same)
+            Purchases(db).receive(Purchase("b",1,"p",null,"s",day,0L),listOf(PurchasePart("v",listOf("2"),200L)))
+            val snapshot=db.exportAll()
+            check(db.inspect(Exchange.read(Exchange.write(snapshot))).same)
+            val orphan=snapshot.copy(sheets=snapshot.sheets.map {
+                if(it.name=="Purchase" || it.name=="PurchaseLine") it.copy(rows=emptyList()) else it
+            })
+            val cause=runCatching {db.inspect(Exchange.read(Exchange.write(orphan)))}.exceptionOrNull()
+            check(cause is ImportIssue && "StockMove · строка 3 · reference" in cause.detail) {cause.toString()}
+            check(db.exportAll().sheets==snapshot.sheets)
+        }
+    }
+
+    @Test fun standaloneReferencesSurviveEncryptedRestoreAndDoNotLinkToStagesOrServices()=runBlocking {
+        verifyIndependentReturn(RuntimeEnvironment.getApplication())
+    }
+
     @Test fun rejectChangedReceiptAndFreightAcrossVersions()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             db.journal().setup(Profile(),legacyWallets[0])

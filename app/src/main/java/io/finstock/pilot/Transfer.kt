@@ -152,6 +152,9 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
     val products=s.stock.catalog.variants.associateBy {it.id}
     val units=s.stock.catalog.units.associateBy {it.symbol}
     val previous=mutableMapOf<String,StockMove>()
+    val purchases=s.trade.data.latest.associateBy {it.id}
+    val positions=s.trade.data.lines.asSequence().filter {purchases[it.bill]?.version==it.version}
+        .associateBy {it.bill+"/"+it.position}
     val issues=mutableMapOf<String,StockMove>()
     val actionSizes=s.stock.moves.groupingBy {it.action}.eachCount()
     val undoSizes=s.stock.moves.asSequence().filter {it.reason=="Отмена выбытия"}.groupingBy {it.action}.eachCount()
@@ -165,6 +168,13 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
         checkImport(m.before==(prior?.after ?: "0"),at+" · исходный остаток")
         val after=runCatching {unit.read(m.after)}.getOrElse {throw ImportIssue(at+" · количество или точность")}
         if(prior==null) {
+            // A standalone receipt has its own ID. Linked receipts must still
+            // have the original invoice line even when an entire bill was removed.
+            if(m.reason==RECEIPT && '/' in m.action) {
+                val position=positions[m.action]
+                checkImport(position!=null && position.bill==m.reference && position.variant==item.variant,
+                    at+" · reference · нет соответствующей строки закупки")
+            }
             checkImport(item.source in listOf(START_STOCK,RECEIPT,"Выпуск") && type.role!="Услуга" &&
                 m.after==item.initial && after.signum()>0 && m.amount==item.cost && (item.cost==null || item.cost>=0) &&
                 m.reason==item.source,at+" · приход не совпадает с экземпляром")
@@ -177,6 +187,8 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
                     val original=issues.getOrPut(m.action) {m}
                     checkImport(m.sameIssueAs(original),at+" · action · разные даты, склады, основания или виды выбытия")
                 }
+                checkImport(m.standaloneIssue || m.stageDebit || m.handoverDebit,
+                    at+" · action · проверьте назначение списания и номер документа")
                 checkImport(after.signum()>=0 && after<before,at+" · выбытие должно уменьшать остаток")
                 val divisible=if(m.reason==SHIP) type.partialSale else type.partialUse
                 checkImport(divisible || after.signum()==0,at+" · требуется целый экземпляр")

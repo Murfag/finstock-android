@@ -12,7 +12,7 @@ internal suspend fun PilotDb.checkProduction(s:SalesState) {
     val batches=shop.batches.associateBy {it.id}
     val completions=shop.stages.associateBy {it.id}
     val sites=s.stock.places.map {it.id}.toSet()
-    val moves=s.stock.moves.filterNot {it.handoverDebit}.groupBy {it.reference}
+    val moves=s.stock.moves.filter {it.stageDebit || it.reason=="Выпуск"}.groupBy {it.reference}
     val used=dao.allUsage().groupBy {it.action}
     val made=dao.allYields().groupBy {it.action}
     val targets=dao.allTargets().groupBy {it.batch}
