@@ -6,7 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal data class StageLine(
-    val item:String,val title:String,val quantity:String,val cost:Long?,val detail:String
+    val item:String,val title:String,val quantity:String,val cost:Long?,val detail:String,val movement:String=""
 )
 
 internal data class StageAudit(
@@ -32,7 +32,7 @@ internal fun Analytics.stageAudit(c:Completion,method:String,end:String):StageAu
         val v=sales.trade.item(x.variant)
         val title=v.name+" · "+places.getValue(x.place).name
         val amount=qty+" "+sales.stock.catalog.typeOf(v).unit
-        return StageLine(id,title,amount,move?.let {values[it.id]},note)
+        return StageLine(id,title,amount,move?.let {values[it.id]},note,move?.id.orEmpty())
     }
     val inputs=usage[c.id].orEmpty().map {u->
         line(u.item,u.quantity,issued[u.item],when {
@@ -62,7 +62,7 @@ internal fun Analytics.stageAudit(c:Completion,method:String,end:String):StageAu
 }
 
 @Composable
-internal fun StageDetails(a:Analytics,c:Completion,method:String,end:String) {
+internal fun StageDetails(a:Analytics,c:Completion,method:String,end:String,shownMovement:String="") {
     val result by rememberLoad<Result<StageAudit>>(a,c,method,end) {
         withContext(Dispatchers.Default) {runCatching {a.stageAudit(c,method,end)}}
     }
@@ -78,7 +78,14 @@ internal fun StageDetails(a:Analytics,c:Completion,method:String,end:String) {
     if(c.note.isNotBlank()) Text(c.note)
     if(c.span.isNotBlank()) Text((if(c.estimated) "Оценка расхода" else "Расход по длине")+" · "+c.span+" м")
     Text("Списано со склада",style=MaterialTheme.typography.titleMedium)
-    ReportPage(audit.inputs) {StageLineText(it)}
+    ReportPage(audit.inputs) {line->
+        StageLineText(line)
+        if(line.movement.isNotEmpty() && line.movement!=shownMovement) {
+            var show by remember(a,c.id,line.movement,method,end) {mutableStateOf(false)}
+            TextButton({show=!show}) {Text(if(show) "Скрыть источник" else "Источник сырья")}
+            if(show) MaterialSource(a,IssueKey(c.id,line.movement),method,end)
+        }
+    }
     Text("Прямые затраты этапа · "+rubles(c.direct))
     Text("Все прямые затраты с доплатами по выпускам · "+rubles(audit.extra))
     Text("Материалы и прямые затраты · "+rubles(audit.total))

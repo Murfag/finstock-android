@@ -735,7 +735,15 @@ class JournalScreenTest {
         tapBatch("31.03.2026 · "+source.title.substringBefore(" · без влияния")+" · 10,00 ₽")
         revealBatch("Апрельский брак")
         revealBatch("Материалы и прямые затраты · 17,00 ₽")
-        repeat(3) {tapBatch("Назад")}
+        revealBatch("Источник · Начальный остаток · 29.03.2026")
+        repeat(2) {tapBatch("Назад")}
+        tapBatch("Из чего сложилась стоимость")
+        tapBatch("Источник сырья")
+        revealBatch("Источник · Начальный остаток · 29.03.2026")
+        tapBatch("Скрыть источник")
+        revealBatch("Источник сырья")
+        ui.onNodeWithText("Источник · Начальный остаток · 29.03.2026").assertDoesNotExist()
+        tapBatch("Назад")
         revealBatch("Настройки")
     }
 

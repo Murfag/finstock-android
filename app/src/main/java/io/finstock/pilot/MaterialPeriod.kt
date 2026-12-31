@@ -70,13 +70,33 @@ internal fun Analytics.materialPeriod(first:String,last:String,method:String):Ma
 }
 
 internal data class IssueTrace(val move:StockMove,val history:List<StockMove>,val unit:String,
-                               val selected:Long?,val physical:Long?)
+                               val selected:Long?,val physical:Long?,
+                               val batch:String,val purchased:PurchaseOrigin?,val made:Completion?)
+internal data class IssueKey(val stage:String,val movement:String)
+internal data class PurchaseOrigin(val bill:String,val version:Int,val supplier:String,val position:Int,
+                                   val total:Long,val shipping:Long?,val quantity:String)
+
+private fun Analytics.purchaseOrigin(first:StockMove,item:StockItem):PurchaseOrigin? {
+    if(first.reason!=RECEIPT) return null
+    val t=sales.trade
+    val bill=t.data.latest.firstOrNull {it.id==first.reference && it.day==first.day && it.place==first.place}
+        ?: return null
+    // The same variant can occur multiple times in one invoice.
+    val line=t.data.invoice(bill).lines.singleOrNull {
+        it.variant==item.variant && first.action==bill.id+"/"+it.position
+    } ?: return null
+    val quantity=line.part().quantities.fold(java.math.BigDecimal.ZERO) {sum,q->sum+number(q)}
+    return PurchaseOrigin(bill.id,bill.version,t.name(bill.supplier),line.position,line.total,line.shipping,quantity.label())
+}
 
 // Stop at the exact movement, including when several uses share a date.
 // Do not expose notes, future stage dates, amounts or subsequent movements.
-internal fun Analytics.issueTrace(row:Figure,method:String,end:String):IssueTrace {
-    require(row.materialMove.isNotBlank())
-    val m=events.getValue(row.document).single {it.id==row.materialMove && it.reason==USE && it.day<=end}
+internal fun Analytics.issueTrace(row:Figure,method:String,end:String)=
+    issueTrace(IssueKey(row.document,row.materialMove),method,end)
+
+internal fun Analytics.issueTrace(key:IssueKey,method:String,end:String):IssueTrace {
+    require(key.movement.isNotBlank())
+    val m=events.getValue(key.stage).single {it.id==key.movement && it.reason==USE && it.day<=end}
     val item=sales.items.getValue(m.item)
     val history=mutableListOf<StockMove>()
     for(event in sales.stock.moves) {
@@ -86,22 +106,65 @@ internal fun Analytics.issueTrace(row:Figure,method:String,end:String):IssueTrac
     }
     require(history.last().id==m.id)
     val unit=sales.stock.catalog.typeOf(sales.trade.item(item.variant)).unit
-    return IssueTrace(m,history,unit,closing(method,end).movements[m.id],m.amount)
+    val first=history.first()
+    val made=if(first.reason=="Выпуск" && stageProducts[first.reference].orEmpty().any {it.item==item.id})
+        sales.shop.stages.singleOrNull {it.id==first.reference && it.day==first.day} else null
+    return IssueTrace(m,history,unit,closing(method,end).movements[m.id],m.amount,item.batch,
+        purchaseOrigin(first,item),made)
 }
 
 @Composable
-internal fun MaterialMovementDetails(a:Analytics,row:Figure,method:String,end:String) {
-    val result by rememberLoad<IssueTrace>(a,row,method,end) {
-        withContext(Dispatchers.Default) {a.issueTrace(row,method,end)}
+internal fun MaterialSource(a:Analytics,initial:IssueKey,method:String,end:String) {
+    var path by remember(a,initial,method,end) {mutableStateOf(listOf(initial))}
+    val current=path.last()
+    if(path.size>1) TextButton({path=path.dropLast(1)}) {Text("К следующему этапу")}
+    key(current) {
+        val result by rememberLoad<Result<Pair<IssueTrace,List<StageLine>>>>(a,current,method,end) {
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    val trace=a.issueTrace(current,method,end)
+                    trace to trace.made?.let {a.stageAudit(it,method,end).inputs}.orEmpty()
+                }
+            }
+        }
+        val ready=result
+        if(ready==null) LinearProgressIndicator()
+        else ready.fold({(trail,inputs)->
+            TraceBody(trail,method)
+            trail.made?.let {stage->
+                Text("Выпуск "+dateLabel(stage.day)+" · партия "+stage.batch+" · этап "+stage.stage)
+                ReportPage(inputs) {line->
+                    val target=IssueKey(stage.id,line.movement)
+                    Text(line.title+" · "+line.quantity+" · "+rubles(line.cost))
+                    Text("Экземпляр "+line.item,style=MaterialTheme.typography.bodySmall)
+                    if(line.movement.isNotEmpty() && target !in path)
+                        TextButton({path=path+target}) {Text("К исходному материалу")}
+                }
+            }
+        },{Text("Не удалось найти источник списания. Проверьте движения экземпляра.",color=MaterialTheme.colorScheme.error)})
     }
-    val trail=result
-    if(trail==null) {LinearProgressIndicator();return}
+}
+
+@Composable
+private fun TraceBody(trail:IssueTrace,method:String) {
     val m=trail.move
     Text("Списание "+dateLabel(m.day)+" · "+m.before+" → "+m.after+" "+trail.unit,
         style=MaterialTheme.typography.titleMedium)
+    Text("Экземпляр "+m.item,style=MaterialTheme.typography.bodySmall)
     Text("Движение "+m.id)
     Text("Оценка списания · "+method+" · "+rubles(trail.selected))
     Text("Стоимость по экземпляру · "+rubles(trail.physical))
+    val first=trail.history.first()
+    Text("Источник · "+first.reason+" · "+dateLabel(first.day))
+    if(trail.batch.isNotBlank()) Text("Партия поступления · "+trail.batch)
+    Text("Поступило на экземпляр · "+first.after+" "+trail.unit+" · "+rubles(first.amount))
+    trail.purchased?.let {p->
+        Text("Поставщик · "+p.supplier)
+        Text("Закупка "+p.bill+" · версия "+p.version+" · строка "+(p.position+1))
+        Text("Вся строка · "+p.quantity+" "+trail.unit+" · товар "+rubles(p.total)+" · доставка "+rubles(p.shipping))
+        if(p.shipping==null) Text("Доставка ещё не распределена.")
+        else if(p.shipping>0L) Text("Стоимость экземпляра уже учитывает распределённую доставку.")
+    }
     Text("История экземпляра до выбранного списания включительно")
     Text("Для каждого движения указана стоимость по экземпляру.")
     ReportPage(trail.history) {event->
@@ -109,11 +172,16 @@ internal fun MaterialMovementDetails(a:Analytics,row:Figure,method:String,end:St
             " · "+rubles(event.amount))
         Text("Основание · "+event.reference.ifBlank {event.action},style=MaterialTheme.typography.bodySmall)
     }
+}
+
+@Composable
+internal fun MaterialMovementDetails(a:Analytics,row:Figure,method:String,end:String) {
+    MaterialSource(a,IssueKey(row.document,row.materialMove),method,end)
     val stage=a.sales.shop.stages.firstOrNull {it.id==row.document && it.totalLoss && it.day<=end}
     if(stage==null) Text("На конец периода этап не закрыт. На прибыль это списание пока не влияет.")
     else {
         HorizontalDivider()
         Text("Подтверждение этапа",style=MaterialTheme.typography.titleMedium)
-        StageDetails(a,stage,method,end)
+        StageDetails(a,stage,method,end,row.materialMove)
     }
 }
