@@ -857,4 +857,54 @@ class ReportDbTest {
             }
         }
     }
+
+    @Test fun warehouseReportOnlyIncludesSelectedBalancesUnitsAndMovements()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            val props=mapOf("material" to "ПВД","width" to "20","gauge" to "80")
+            cat.createVariant(Variant("film","film",1,"Лента","210","кг"),props)
+            cat.createVariant(Variant("bag","bag",1,"Пакет","","шт"),props+("length" to "30"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Цех"))
+            dao.savePlace(Place("h","Второй склад"))
+            val start="2026-03-01"
+            val end="2026-03-31"
+            val weight=LengthResult(number("4"),number("80"),null,"Замер")
+            val rolls=dao.receive("initial","film","s","2026-02-28","",START_STOCK,
+                listOf(Intake("4",40000,weight),Intake("4",40000,weight)))
+            dao.receive("bags","bag","s",start,"",START_STOCK,listOf(Intake("120",6000)))
+            val outside=dao.receive("outside","film","h",start,"Чужая партия",START_STOCK,listOf(Intake("3"))).single()
+            dao.issue("cut","s",end,USE,mapOf(rolls.first() to "1.5"))
+            dao.issue("out","h","2026-04-01",SHIP,mapOf(outside to "3"))
+            val original=db.exportAll()
+            val model=db.analytics()
+            for(method in methods) {
+                val request=StockExport(start,end,method,"s","Цех","По сумме","hidden-client")
+                val report=stockStatement(model,request)
+                check(report.sheets.map {it.name}==listOf("Итоги","Остатки","Поступления запасов",
+                    "Выбытия запасов","Сводка по единицам","Количество по позициям"))
+                check(listOf("Чужая партия","Второй склад","outside","hidden-client").none {it in report.toString()})
+                val totals=report.table("Итоги").rows
+                check(totals.first()[1]==request.heading)
+                check(totals.drop(1).map {it[2]}==listOf("710.00","60.00","-150.00"))
+                check(report.table("Остатки").rows.first()[1]!!.startsWith("Лента"))
+                val units=report.table("Сводка по единицам").rows
+                check(units.map {it[2]!!.toBigDecimal().label()+" "+it[3]}.toSet()==setOf("6,5 кг","120 шт","80 м","50 м"))
+                check(report.table("Поступления запасов").rows.single()[3]=="bags")
+                val bytes=Exchange.write(report,true)
+                check(Exchange.checkReport(bytes,report).contains(request.heading))
+                check(runCatching {Exchange.read(bytes)}.exceptionOrNull() is ImportIssue)
+                val wrong=stockStatement(model,request.copy(order="По названию"))
+                check(runCatching {Exchange.checkReport(bytes,wrong)}.exceptionOrNull() is ImportIssue)
+                check(runCatching {stockStatement(model,request.copy(site="absent"))}.exceptionOrNull() is ImportIssue)
+                val all=stockStatement(model,request.copy(site="",siteName=""))
+                check(all.table("Итоги").rows[1][2]=="Нет полной оценки")
+                val empty=stockStatement(model,request.copy(first="2026-04-01",last="2026-04-01",site="h",siteName="Второй склад"))
+                check(empty.table("Остатки").rows.isEmpty() && empty.table("Итоги").rows[1][2]=="0.00")
+                check(empty.table("Выбытия запасов").rows.single()[2]=="Нет полной оценки")
+            }
+            check(db.exportAll()==original)
+        }
+    }
 }

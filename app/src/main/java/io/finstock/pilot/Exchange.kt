@@ -45,6 +45,8 @@ object Exchange {
     private val money=Regex("-?[0-9]{1,12}[.][0-9]{2}")
     private fun numeric(header:String,value:String):Boolean=when(header) {
         "Минуты" -> (value.toIntOrNull() ?: 0) in 1..1440
+        // Keep quantities beyond Excel's reliable digit count as exact text.
+        "Количество" -> value.toBigDecimalOrNull()?.let {it.signum()>=0 && it.precision()<=15}==true
         "Сумма, ₽","Сумма" -> money.matches(value)
         else -> false
     }
@@ -103,7 +105,7 @@ object Exchange {
                             }
                             if(value==null) append("""<c r="$ref"/>""")
                             else if(report && i>0 && n>1 && numeric(t.columns[j],value)) {
-                                val style=if(t.columns[j]=="Минуты") "" else " s=\"3\""
+                                val style=if(t.columns[j]=="Минуты" || t.columns[j]=="Количество") "" else " s=\"3\""
                                 append("""<c r="$ref"$style t="n"><v>$value</v></c>""")
                             }
                             else append("""<c r="$ref"$textStyle t="inlineStr"><is><t xml:space="preserve">${safe(if(!report && i>0 && n>1) encodeText(value) else value)}</t></is></c>""")
@@ -192,7 +194,7 @@ object Exchange {
                 isNumber -> if(text.toBigDecimal().compareTo(actual.toBigDecimal())==0) continue else "другое число"
                 text==actual -> continue
                 row==0 -> "другой заголовок"
-                table.name=="Итоги" && row==1 -> "сверьте период, оценку и клиента"
+                table.name=="Итоги" && row==1 -> "сверьте период, оценку, клиента или склад и сортировку"
                 else -> "другое значение"
             }
             throw ImportIssue(table.name+" · "+column(j)+(row+1)+" · "+reason+". Журнал не изменён.")

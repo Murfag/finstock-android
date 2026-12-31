@@ -123,6 +123,12 @@ suspend fun acceptance(context:Context,device:Boolean,prepaid:Boolean=false) {
             verifyFinanceCutoff(context)
             verifyCardDates(context)
             verifyDepositReturn(context)
+            val stockOnly=stockStatement(db.analytics(),StockExport(first,last,methods.first(),"s","Склад","По сумме"))
+            check(stockOnly.table("Итоги").rows[1][2]=="2000.00")
+            check(stockOnly.table("Сводка по единицам").rows.any {it[2]=="10" && it[3]=="кг"})
+            Exchange.checkReport(Exchange.write(stockOnly,true),stockOnly)
+            verifyPrintedReport(context,stockOnly,lossText=listOf("Местохранения·Склад","Сводкапоединицам",
+                "Количествопопозициям","2000.00","Поступлениязапасов","Выбытиязапасов"))
             verifyPrintedReport(context,report)
             val audit=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
             try {

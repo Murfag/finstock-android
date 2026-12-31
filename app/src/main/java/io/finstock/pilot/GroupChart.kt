@@ -62,8 +62,8 @@ private fun ChartRows(items:List<GroupTotal>,select:(List<Figure>)->Unit) {
 }
 
 @Composable
-internal fun chartOrder():String {
-    var order by rememberSaveable {mutableStateOf("Как в отчёте")}
+internal fun chartOrder(initial:String="Как в отчёте"):String {
+    var order by rememberSaveable {mutableStateOf(initial)}
     Choice("Сортировка",order,listOf("Как в отчёте","По сумме","По названию"),{it}) {order=it}
     return order
 }
