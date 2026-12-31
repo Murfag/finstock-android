@@ -190,6 +190,10 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         table("Авансы покупателей сейчас",a.buyerAdvances)
         table("За отправку сейчас",a.carrierDues)
     }
+    if(client.isEmpty()) {
+        val cards=a.book.cardCalendar(last)
+        if(cards.isNotEmpty()) sheets.add(cardTable(last,cards))
+    }
     if(work!=null && work.entries.isNotEmpty()) {
         sheets.add(TableData("Журнал работ",listOf("Дата","Вид работы","Минуты","Основание","Комментарий","Код записи"),
             work.entries.map {entry->
@@ -197,6 +201,30 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             }))
     }
     return Snapshot(sheets,dataDay)
+}
+
+private const val CARD_SHEET="Кредитные карты на дату"
+
+// Keep one credit per statement. Both targets compare against that same
+// amount, so neither a cross-target nor a cross-currency sum is meaningful.
+private fun cardTable(day:String,cards:List<StatementReview>):TableData {
+    val rows=mutableListOf<List<String?>>()
+    for(c in cards) {
+        fun line(name:String,value:Long?,date:String?=null) {
+            rows.add(listOf(day,name,value?.let {display(it).replace(',','.')},c.wallet.currency,
+                c.wallet.name,c.terms.end,date,c.wallet.id))
+        }
+        line("Зачислено",c.credited)
+        fun target(name:String,t:StatementTarget) {
+            val date=t.due.takeIf {it.isNotEmpty()}
+            line(name+" · по выписке",t.amount,date)
+            line(name+" · осталось на дату",t.remaining,date)
+            if(date!=null && date<=day) line(name+" · недоставало в срок",t.gap,date)
+        }
+        target("Обязательный платёж",c.mandatory)
+        target("Для льготы",c.grace)
+    }
+    return TableData(CARD_SHEET,listOf("Дата","Показатель","Сумма","Валюта","Карта","Конец периода","Срок","Код счёта"),rows)
 }
 
 private fun Paint.nextLine(text:String,from:Int,width:Float):Int {
@@ -217,7 +245,7 @@ fun printReport(s:Snapshot):ByteArray {
     val quiet=Paint(body).apply {color=0xff46556a.toInt()}
     val band=Paint().apply {color=0xffe6f4f3.toInt()}
     val header=Paint(body).apply {isFakeBoldText=true}
-    var timePage=false
+    var units="Сумма, ₽"
     var index=0
     var page:PdfDocument.Page?=null
     var y=0f
@@ -242,9 +270,13 @@ fun printReport(s:Snapshot):ByteArray {
             y+=13f
         }
         canvas.drawText("Дата",30f,y+4,header)
-        canvas.drawText(if(timePage) "Работа, основание и комментарий" else "Статья и документ",112f,y+4,header)
-        val column=if(timePage) "Минуты" else "Сумма, ₽"
-        canvas.drawText(column,565f-header.measureText(column),y+4,header)
+        val description=when(units) {
+            "Минуты" -> "Работа, основание и комментарий"
+            "Сумма" -> "Карта, выписка и срок · суммы не складывать"
+            else -> "Статья и документ"
+        }
+        canvas.drawText(description,112f,y+4,header)
+        canvas.drawText(units,565f-header.measureText(units),y+4,header)
         y+=25f
     }
     fun title(table:TableData,continued:Boolean=false) {
@@ -261,22 +293,25 @@ fun printReport(s:Snapshot):ByteArray {
     }
     try {
         for(table in s.sheets) {
-            if(timePage!=(table.columns[2]=="Минуты")) {
+            if(units!=table.columns[2]) {
                 finish()
-                timePage=table.columns[2]=="Минуты"
+                units=table.columns[2]
             }
             // The context row is already printed on every page.
             val rows=if(table.name=="Итоги") table.rows.drop(1) else table.rows
             title(table)
             for(line in rows) {
-                val label=listOf(line[1],line[3],line.getOrNull(4)).filterNot {it.isNullOrBlank()}.joinToString("  ").replace('\n',' ')
+                val label=if(table.name==CARD_SHEET) {
+                    val deadline=if(line[1]=="Зачислено") "" else " · срок "+(line[6] ?: "не указан")
+                    (line[4]+" · "+line[3]+" · "+line[5]+" · "+line[1]+deadline).replace('\n',' ')
+                } else listOf(line[1],line[3],line.getOrNull(4)).filterNot {it.isNullOrBlank()}.joinToString("  ").replace('\n',' ')
                 var pos=0
                 do {
                     if(y>804f) {start();title(table,true)}
                     val canvas=requireNotNull(page).canvas
                     if(pos==0) {
                         canvas.drawText(line[0].orEmpty(),30f,y,quiet)
-                        val value=line[2] ?: if(timePage) "Нет данных" else ""
+                        val value=line[2] ?: if(units=="Сумма, ₽") "" else "Нет данных"
                         canvas.drawText(value,565f-body.measureText(value),y,body)
                     }
                     val end=body.nextLine(label,pos,317f)

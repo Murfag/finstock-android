@@ -612,6 +612,31 @@ class ReportDbTest {
         }
     }
 
+    @Test fun cardReportPreservesCutoffAndOmitsBankDataWhenFilteringCustomers()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dao=db.journal()
+            val c=Contract("credit",1,CREDIT,"money","2024-01-01","2024-01-31",
+                minimumDue=50000,due="2024-02-02",graceAmount=70000,graceDate="2024-02-10")
+            dao.setup(Profile(),Wallet("credit","Личная карта","RUB",-70000,c.start,type=CREDIT),
+                Wallet("money","Наличные","RUB",90000,c.start))
+            db.catalogDao().seed()
+            db.tradeDao().saveParty(Party("buyer","Клиент",supplier=false,customer=true))
+            dao.saveContract(c)
+            dao.settle("credit",1,c.end,"2024-02-06",50000,175,"")
+            val a=db.analytics()
+            fun report(day:String,party:String="")=statementRows(a,day,day,methods.first(),party)
+            val table="Кредитные карты на дату"
+            val before=report(c.due).table(table)
+            check(before.rows.map {it[2]}==listOf("0.00","500.00","500.00","500.00","700.00","700.00"))
+            val after=report(c.graceDate).table(table)
+            check(after.rows.map {it[2]}==listOf("500.00","500.00","0.00","500.00","700.00","200.00","200.00"))
+            check(after.rows.all {it[0]==c.graceDate && it[3]=="RUB" && it[5]==c.end && it[7]==c.wallet})
+            val customer=report(c.graceDate,"buyer")
+            check(customer.sheets.none {it.name==table})
+            check(customer.sheets.none {sheet->sheet.rows.any {row->row.any {it?.contains("Личная карта")==true}}})
+        }
+    }
+
     @Test fun closingExampleKeepsCustomerAndSupplierBalancesSeparate()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
             val snapshot=closingExample(db)

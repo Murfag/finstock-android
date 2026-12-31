@@ -97,7 +97,7 @@ object Exchange {
                             if(value==null) append("""<c r="$ref"/>""")
                             else if(report && i>0 && n>1 && t.columns[j]=="Минуты" && (value.toIntOrNull() ?: 0) in 1..1440)
                                 append("""<c r="$ref" t="n"><v>$value</v></c>""")
-                            else if(report && i>0 && n>1 && t.columns[j]=="Сумма, ₽" && value.matches(Regex("-?[0-9]{1,12}[.][0-9]{2}")))
+                            else if(report && i>0 && n>1 && (t.columns[j]=="Сумма, ₽" || t.columns[j]=="Сумма") && value.matches(Regex("-?[0-9]{1,12}[.][0-9]{2}")))
                                 append("""<c r="$ref" s="3" t="n"><v>$value</v></c>""")
                             else append("""<c r="$ref"$textStyle t="inlineStr"><is><t xml:space="preserve">${safe(if(!report && i>0 && n>1) encodeText(value) else value)}</t></is></c>""")
                         }

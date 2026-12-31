@@ -290,8 +290,8 @@ internal suspend fun closingExample(db:PilotDb):Snapshot {
 
 // Only this generated test report may leave the hosted CI sandbox for visual review.
 private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,balances:Boolean=false,
-                                lossText:List<String> = emptyList()) {
-    val layout=stage==null && !balances && lossText.isEmpty()
+                                lossText:List<String> = emptyList(),cards:Boolean=false) {
+    val layout=stage==null && !balances && !cards && lossText.isEmpty()
     val extra=TableData("Проверка переноса",report.table("Итоги").columns,
         listOf(listOf(report.day,"Проверка суммы","-92233720368547758.08","Пример"),
             listOf(report.day,"Без оценки","Нет полной оценки","Пример"),
@@ -340,7 +340,8 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
             } finally {bitmap.recycle()}
             if(android.os.Build.VERSION.SDK_INT>=35) {
                 val compact=text.filterNot {it.isWhitespace()}.toString()
-                val expected=if(lossText.isNotEmpty()) lossText else if(balances)
+                val expected=if(cards) listOf("Кредитныекартынадату","RUB","USD","250.00","12.25","Нетданных",
+                    "суммынескладывать","срокнеуказан") else if(lossText.isNotEmpty()) lossText else if(balances)
                     listOf("Сводка·Клиент","Сводка·Город","Сводка·Канал","Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
                         "Закупкинадату","Долгипозакупкамнадату","Предоплатыпозакупкамнадату",
                         "701.25","113.50","84.75","205.40","visit","stock",
@@ -358,7 +359,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
             }
         }
         if(android.os.Build.VERSION.SDK_INT==34 && lossText.isEmpty()) {
-            val name=if(balances) "balances.pdf" else if(stage==null) "qa-layout.pdf" else "stage-"+stage+".pdf"
+            val name=if(cards) "cards.pdf" else if(balances) "balances.pdf" else if(stage==null) "qa-layout.pdf" else "stage-"+stage+".pdf"
             file.copyTo(java.io.File(context.cacheDir,name),overwrite=true)
         }
     } finally {file.delete()}
@@ -381,5 +382,19 @@ private suspend fun verifyCardDates(context:Context) {
         val now=ledger.cardCalendar(c.graceDate).single()
         check(now.mandatory.remaining==0L && now.mandatory.gap==25000L && now.grace.gap==0L)
         check(!now.needsReview && ledger.balances["source"]==29850L)
+        db.catalogDao().seed()
+        dao.addWallet(Wallet("usd","Долларовая","USD",0,c.start,type=CREDIT))
+        dao.addWallet(Wallet("cash","Наличные","USD",0,c.start))
+        dao.saveContract(c.copy(wallet="usd",other="cash",minimumDue=1225,due="",
+            graceAmount=null,graceDate=""))
+        val stats=db.analytics()
+        val earlier=statementRows(stats,c.due,c.due,methods.first()).table("Кредитные карты на дату")
+        val obligations=earlier.rows.filter {it[7]=="c"}
+        check(obligations.size==6 && obligations.first()[2]=="100.00")
+        check(obligations.none {it[1]=="Для льготы · недоставало в срок"})
+        val full=statementRows(stats,c.graceDate,c.graceDate,methods.first())
+        verifyPrintedReport(context,full,cards=true)
+        if(android.os.Build.VERSION.SDK_INT==34)
+            java.io.File(context.cacheDir,"cards.xlsx").writeBytes(Exchange.write(full,true))
     } finally {db.close()}
 }

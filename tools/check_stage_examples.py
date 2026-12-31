@@ -138,19 +138,59 @@ def verify_balances(path):
         book.close()
 
 
+def verify_cards(path):
+    book = openpyxl.load_workbook(path)
+    try:
+        rows = list(book["Кредитные карты на дату"].rows)
+        require(tuple(c.value for c in rows[0]) == ("Дата", "Показатель", "Сумма", "Валюта",
+                "Карта", "Конец периода", "Срок", "Код счёта"), "Card columns")
+        require(len(rows) == 13, "Expected seven RUB and five USD metrics")
+        expected = {
+            "c": ("RUB", "Карта", ["900", "350", "0", "250", "900", "0", "0"],
+                  [None] + ["2024-02-01"] * 3 + ["2024-02-20"] * 3),
+            "usd": ("USD", "Долларовая", ["0", "12.25", "12.25", None, None], [None] * 5),
+        }
+        checked = {}
+        for account, (currency, name, amounts, deadlines) in expected.items():
+            lines = [r for r in rows[1:] if r[7].value == account]
+            require(len(lines) == len(amounts), "Wrong account or row count")
+            labels = ["Зачислено"]
+            for title in ("Обязательный платёж", "Для льготы"):
+                labels.extend([title + " · по выписке", title + " · осталось на дату"])
+                if account == "c":
+                    labels.append(title + " · недоставало в срок")
+            for line, value, due, label in zip(lines, amounts, deadlines, labels):
+                d, metric, amount, cur, card, end, date, key = line
+                require((d.value, metric.value, cur.value, card.value, end.value, date.value) ==
+                        ("2024-02-20", label, currency, name, "2024-01-31", due), "Wrong card metric")
+                if value is None:
+                    require(amount.value is None, "Unknown amount turned into a number")
+                else:
+                    require(amount.data_type == "n" and Decimal(str(amount.value)) == Decimal(value),
+                            "Wrong credit or gap")
+                checked[(account, label)] = amount.value
+        return checked
+    finally:
+        book.close()
+
+
 def main(folder):
     books = [folder / f"stage-{i}.xlsx" for i in range(3)]
     prices = [Decimal(60), Decimal(40), Decimal(20)]
     original = [verify(path, price) for path, price in zip(books, prices)]
     cutoff = folder / "balances.xlsx"
     verified = verify_balances(cutoff)
+    cards = folder / "cards.xlsx"
+    statements = verify_cards(cards)
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         result = root / "calc"
         result.mkdir()
         subprocess.run(["soffice", "-env:UserInstallation=" + (root / "profile").as_uri(),
                         "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
-                        "--outdir", result, *books, cutoff], timeout=120, check=True)
+                        "--outdir", result, *books, cutoff, cards], timeout=120, check=True)
+        require(verify_cards(result / cards.name) == statements, "Calc changed card statements")
+        print("PASS Android XLSX and Calc cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
         require(verify_balances(result / cutoff.name) == verified, "Calc changed balances or document links")
         print("PASS Android XLSX and Calc balances.xlsx 15 sections, 33 rows, dates, amounts and references")
         for i, path in enumerate(books):
