@@ -11,7 +11,7 @@ import kotlinx.coroutines.withContext
 internal data class ProfileCheck(
     val rows:Int,val cells:Int,val bytes:Int,val operations:Int,val detailRows:Int,
     val loadMs:Long,val fullMs:Long,val changeMs:Long,val detailMs:Long,
-    val backupMs:Long,val recoveryMs:Long,val alternativesMs:Map<String,Long>
+    val backupMs:Long,val recoveryMs:Long,val alternativesMs:Map<String,Long>,val business:BusinessPeriodCheck
 ) {
     fun summary(first:String,last:String,method:String)=listOf(
         "Пробное восстановление прошло",
@@ -28,6 +28,7 @@ internal data class ProfileCheck(
         "Расшифровка счетов · "+detailMs+" мс",
         "Создание копии в памяти · "+backupMs+" мс",
         "Восстановление и сверка · "+recoveryMs+" мс",
+        business.summary(),
         "Копия не сохранена. Для переноса на другое устройство сохраните файл и ключ отдельно."
     ).joinToString("\n")
 }
@@ -69,6 +70,8 @@ internal suspend fun PilotDb.checkProfile(context:Context,first:String,last:Stri
         val opened=FullBackup.open(backup,code)
         if(opened!=snapshot) throw ImportIssue("Содержимое копии изменилось при чтении. Текущий профиль сохранён.")
         val scratch=Room.inMemoryDatabaseBuilder(context.applicationContext,PilotDb::class.java).build()
+        val recoveryMs:Long
+        val business:BusinessPeriodCheck
         try {
             scratch.replace(scratch.inspect(opened))
             if(scratch.exportAll().sheets!=snapshot.sheets)
@@ -89,9 +92,11 @@ internal suspend fun PilotDb.checkProfile(context:Context,first:String,last:Stri
                 source.buyerAdvances!=fresh.buyerAdvances || source.supplierAdvances!=fresh.supplierAdvances ||
                 source.results.mapValues {it.value.due}!=fresh.results.mapValues {it.value.due})
                 throw ImportIssue("Расхождение в обязательствах или авансах. Текущий профиль сохранён.")
+            recoveryMs=since(restoreStart)
+            business=source.checkBusinessPeriods(fresh,first,last,method)
         } finally {scratch.close()}
         if(exportAll().sheets!=snapshot.sheets)
             throw ImportIssue("Профиль изменился во время проверки. Повторите сверку для новых данных.")
         ProfileCheck(snapshot.size(),snapshot.sheets.sumOf {it.columns.size*it.rows.size},backup.size,
-            source.book.live.size,count,loadMs,fullMs,changeMs,detailMs,backupMs,since(restoreStart),timings)
+            source.book.live.size,count,loadMs,fullMs,changeMs,detailMs,backupMs,recoveryMs,timings,business)
     }

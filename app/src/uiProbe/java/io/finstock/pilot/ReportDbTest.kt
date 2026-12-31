@@ -777,6 +777,83 @@ class ReportDbTest {
         }
     }
 
+    @Test fun profileRehearsalTracksDelayedPaymentTaxesAndTimeByWeek()=runBlocking {
+        val context=RuntimeEnvironment.getApplication()
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0].copy(name="PrivateWallet"))
+            val day="2026-03-01"
+            val next="2026-03-08"
+            val end="2026-03-14"
+            db.tradeDao().saveParty(Party("client","PrivateClient",customer=true))
+            val sales=Sales(db)
+            sales.create(Deal("work","client",day,service="PrivateService"),
+                listOf(Sold("work","svc","1","2500","услуга")))
+            sales.deliver(Handover("done","work",day),emptyMap())
+            sales.receipt("client",SettlementInput("",day,100000L,"card"),mapOf("work" to 100000L))
+            sales.receipt("client",SettlementInput("",next,150000L,"card"),mapOf("work" to 150000L))
+            j.commit(Draft(kind=0,wallet="card",label="Аренда",business=true,amount="250",day=day))
+            db.workshopDao().record(WorkLog("visit","work",day,"Услуга",120))
+            TaxBook(db).record(TaxBill("work",1,true,regimes[0],"ИП",day,end,end,"",15000L,
+                source="Пример",confirmed=true),emptyList())
+            val before=db.exportAll().sheets
+            val model=db.analytics()
+            val early=model.report(day,"2026-03-07","FIFO")
+            check(early.expected.single().document=="work" && early.net== -25000L)
+            val late=model.report(next,end,"FIFO")
+            check(late.earned.single().document=="work" && late.net==235000L)
+            check(model.explainsPeriod(next..end,late))
+            check(!model.explainsPeriod(next..end,late.copy(taxes=emptyList())))
+            check(!model.explainsPeriod(next..end,late.copy(earned=late.earned+late.earned)))
+            check(!model.explainsPeriod(next..end,late.copy(revenue=late.revenue.map {it.copy(value=1L)})))
+            val audit=db.checkProfile(context,day,end,"FIFO").business
+            check(audit.windows==2 && audit.pending==1 && audit.recognized==1 && audit.unvalued==0)
+            check(audit.reportUs>=0L && audit.relatedUs>=0L && "Private" !in audit.summary())
+            check(db.exportAll().sheets==before)
+        }
+    }
+
+    @Test fun weeklyAuditDetectsEarlierDebtEvenWithSameClosingTotals()=runBlocking {
+        val context=RuntimeEnvironment.getApplication()
+        val first="2026-04-01"
+        val last="2026-04-14"
+        suspend fun profile(partial:String):Analytics {
+            val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+            try {
+                db.journal().setup(Profile(),legacyWallets[0])
+                db.tradeDao().saveParty(Party("customer","PrivateClient",customer=true))
+                val sales=Sales(db)
+                sales.create(Deal("service","customer",first,service="Выезд"),
+                    listOf(Sold("service","svc","1","500","услуга")))
+                sales.deliver(Handover("delivery","service",first),emptyMap())
+                sales.receipt("customer",SettlementInput("",partial,20000L,"card"),mapOf("service" to 20000L))
+                sales.receipt("customer",SettlementInput("",last,30000L,"card"),mapOf("service" to 30000L))
+                return db.analytics()
+            } finally {db.close()}
+        }
+        val source=profile("2026-04-07")
+        val changed=profile("2026-04-08")
+        check(source.customerClosing(last)==changed.customerClosing(last))
+        check(source.report(first,last,"FIFO").net==changed.report(first,last,"FIFO").net)
+        val error=runCatching {source.checkBusinessPeriods(changed,first,last,"FIFO")}.exceptionOrNull()
+        check(error is ImportIssue && "Покупатели" in error.detail && "Private" !in error.detail)
+    }
+
+    @Test fun profileChecksSupplierCarrierAndStockOnIntermediateDays()=runBlocking {
+        val context=RuntimeEnvironment.getApplication()
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            closingExample(db)
+            val first="2026-03-01"
+            val last="2026-04-11"
+            val before=db.exportAll().sheets
+            val audit=db.checkProfile(context,first,last,methods.first()).business
+            check(audit.windows==6)
+            val model=db.analytics()
+            check(model.checkBusinessPeriods(db.analytics(),"2024-01-01","2026-12-31","FIFO").windows==12)
+            check(db.exportAll().sheets==before)
+        }
+    }
+
     @Test fun periodSamplesCoverLeapDayAndKeepBothEndsOfLongSelections() {
         val first=java.time.LocalDate.of(2024,2,26)
         for(days in listOf(1,6,7,8,28,84,85,365,366,1800)) {
