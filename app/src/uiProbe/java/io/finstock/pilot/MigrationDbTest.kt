@@ -61,6 +61,8 @@ class MigrationDbTest {
 
     @Test fun reopeningNotebookKeepsEditsButRequiresNewCountsWithoutCurrencyCodes()=runBlocking {
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
             val form=MigrationForm().apply {
                 raw="ПНД Белая\n14см45мк 280р/кг 4кг\n14см45мк 280р/кг 6кг"
                 day="30.12.2026"
@@ -84,7 +86,7 @@ class MigrationDbTest {
             check(next.cutoff=="2026-12-31" && next.counts.keys==setOf(2))
             check(next.counts.getValue(2).amounts==listOf("5"))
             check(form.strict && form.counts.isEmpty() && !form.canApprove())
-            check(db.journal().wallets().isEmpty())
+            check(db.exportAll().sheets==before.sheets)
         }
     }
 
