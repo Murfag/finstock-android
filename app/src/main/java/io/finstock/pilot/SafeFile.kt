@@ -3,10 +3,11 @@ package io.finstock.pilot
 import android.database.sqlite.SQLiteFullException
 import android.system.ErrnoException
 import android.system.OsConstants
-import android.util.AtomicFile
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 private class FullStorage:IOException()
 
@@ -36,17 +37,20 @@ internal fun saveWeekly(target:File,bytes:ByteArray,
                         available:Long=availableBytes(target),
                         write:(OutputStream,ByteArray)->Unit={stream,data->stream.write(data)}) {
     if(available>0 && available<bytes.size) throw FullStorage()
-    val file=AtomicFile(target)
-    val stream=file.startWrite()
+    // MailPlan serializes writes. Reuse the sibling path after an interruption.
+    val pending=File(target.parentFile,target.name+".new")
     try {
-        write(stream,bytes)
-        stream.flush()
-        stream.fd.sync()
-        check(stream.channel.size()==bytes.size.toLong())
-        file.finishWrite(stream)
-    } catch(e:Exception) {
-        file.failWrite(stream)
-        throw e
+        pending.outputStream().use {stream->
+            write(stream,bytes)
+            stream.flush()
+            stream.fd.sync()
+            check(stream.channel.size()==bytes.size.toLong())
+        }
+        // A same-length damaged file must never replace a usable backup.
+        check(pending.readBytes().contentEquals(bytes))
+        Files.move(pending.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
+    } finally {
+        pending.delete()
     }
-    check(file.readFully().contentEquals(bytes))
+    check(target.readBytes().contentEquals(bytes))
 }

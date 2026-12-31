@@ -312,6 +312,9 @@ class ReportDbTest {
                 check(out[2]==display(diff-252000L).replace(',','.'))
                 check(report.table("Поступления запасов").rows.map {it[3]}==listOf("first","second"))
                 val filtered=statementRows(a,day,date,method,"client")
+                check(filtered.sheets.none {it.name=="Сверка налогов ИП"})
+                check(filtered.table("Прибыль по месяцам").rows.single()==
+                    listOf(date,"Результат сделок",display(102000L+diff).replace(',','.'),""))
                 check(filtered.table("Расчёт сделок").rows==breakdown)
                 check(filtered.sheets.none {it.name in setOf("Поступления запасов","Выбытия запасов")})
                 if(i==0) check(report.sheets.none {it.name.startsWith("Изменение ")})

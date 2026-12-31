@@ -2,7 +2,6 @@
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 import openpyxl
@@ -213,6 +212,20 @@ def verify_materials(paths):
                 require(not any(c.data_type == "f" for row in rows for c in row), "Unexpected material formula")
                 return rows
 
+            comparison = "Сравнение дат потерь"
+            moved = "Потери с разными датами"
+            if index == 0:
+                require(not {comparison, moved}.intersection(book.sheetnames), "Future loss comparison in March")
+            else:
+                timing = material_rows(comparison)
+                require([(r[0].value, r[2].value) for r in timing] ==
+                        [("2026-04-30", -57), ("2026-04-30", 0)], "Loss date comparison")
+                require("по подтверждению" in timing[0][1].value and "по списанию" in timing[1][1].value,
+                        "Loss comparison labels")
+                detail, = material_rows(moved)
+                require((detail[0].value, detail[2].value, detail[3].value) == ("2026-04-04", -57, "zero")
+                        and "31.03.2026" in detail[1].value and "до периода" in detail[1].value,
+                        "Link to earlier issue")
             totals = material_rows("Сверка сырья без выпуска")
             require(len(totals) == len(expected[index]), "Wrong number of material totals")
             last = ("2026-03-31", "2026-04-30")[index]
@@ -265,7 +278,7 @@ def verify_materials(paths):
     return verified
 
 
-def main(folder):
+def main(folder, excel=None):
     books = [folder / f"stage-{i}.xlsx" for i in range(3)]
     prices = [Decimal(60), Decimal(40), Decimal(20)]
     original = [verify(path, price) for path, price in zip(books, prices)]
@@ -277,30 +290,39 @@ def main(folder):
     carried = verify_materials(materials)
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
-        result = root / "calc"
-        result.mkdir()
-        subprocess.run(["soffice", "-env:UserInstallation=" + (root / "profile").as_uri(),
-                        "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
-                        "--outdir", result, *books, cutoff, cards, *materials], timeout=120, check=True)
+        result = excel or root / "calc"
+        if excel is None:
+            result.mkdir()
+            subprocess.run(["soffice", "-env:UserInstallation=" + (root / "profile").as_uri(),
+                            "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
+                            "--outdir", result, *books, cutoff, cards, *materials], timeout=120, check=True)
+        else:
+            require(not result.samefile(folder), "Use the directory of Excel copies")
+        editor = "Excel" if excel else "Calc"
         converted = verify_materials([result / p.name for p in materials])
         for i, (before, after) in enumerate(zip(carried, converted)):
             for j, (left, right) in enumerate(zip(before, after)):
                 for col, (x, y) in enumerate(zip(left, right)):
-                    require(x == y, f"Calc changed {materials[i].name} row {j} column {col}: {x!r} -> {y!r}")
-        require(converted == carried, "Calc changed material table dimensions")
-        print("PASS Android XLSX and Calc materials: March 50 pending, April -57 profit, one issue, stock +100 -50 once")
-        require(verify_cards(result / cards.name) == statements, "Calc changed card statements")
-        print("PASS Android XLSX and Calc cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
-        require(verify_balances(result / cutoff.name) == verified, "Calc changed balances or document links")
+                    require(x == y, f"{editor} changed {materials[i].name} row {j} column {col}: {x!r} -> {y!r}")
+        require(converted == carried, f"{editor} changed material table dimensions")
+        print(f"PASS Android XLSX and {editor} materials: March 50 pending, April -57 profit, one issue, stock +100 -50 once")
+        require(verify_cards(result / cards.name) == statements, f"{editor} changed card statements")
+        print(f"PASS Android XLSX and {editor} cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
+        require(verify_balances(result / cutoff.name) == verified, f"{editor} changed balances or document links")
         sections = len(verified)
         rows = sum(len(entries) for entries in verified.values())
         require((sections, rows) == (21, 57), "Unexpected closing fixture coverage")
-        print(f"PASS Android XLSX and Calc balances.xlsx {sections} sections, {rows} rows, dates, amounts and references")
+        print(f"PASS Android XLSX and {editor} balances.xlsx {sections} sections, {rows} rows, dates, amounts and references")
         for i, path in enumerate(books):
-            require(verify(result / path.name, prices[i]) == original[i], "Calc changed export")
-            print("PASS Android XLSX and Calc", path.name, prices[i] + Decimal("3.50"),
+            require(verify(result / path.name, prices[i]) == original[i], f"{editor} changed export")
+            print(f"PASS Android XLSX and {editor}", path.name, prices[i] + Decimal("3.50"),
                   "included waste", original[i]["В том числе потери сырья"][0][1], "work minutes 30 and blank")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--excel", type=Path, help="Compare books saved by verify_excel_windows.ps1")
+    args = parser.parse_args()
+    main(args.folder, args.excel)

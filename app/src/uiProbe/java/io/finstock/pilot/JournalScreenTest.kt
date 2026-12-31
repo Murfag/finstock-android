@@ -545,6 +545,13 @@ class JournalScreenTest {
             db.workshopDao().record(WorkLog("time",d.id,day,"Услуга",120,"Визит"))
             sales.deliver(Handover("done",d.id,day),emptyMap())
             sales.receipt("client",SettlementInput("",day,250000L,"card"),mapOf(d.id to 250000L))
+            db.journal().commit(Draft(wallet="card",kind=0,label="Аренда",business=true,amount="300",day=day))
+            TaxBook(db).record(TaxBill("month",1,true,regimes[0],"Сбор",day,day,day,"",15000L,
+                source="Пример",confirmed=true),emptyList())
+        }
+        fun findChartRow(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).assertExists()
         }
         fun tap(label:String) {
             ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
@@ -565,6 +572,19 @@ class JournalScreenTest {
         tap("Назад")
         ui.waitUntil(15000) {ui.onAllNodesWithText(day.take(7)+" · 2500,00 ₽").fetchSemanticsNodes().size==1}
         ui.onNodeWithTag("monthly-results").assertExists()
+        tap("По месяцам · Результат сделок")
+        tap("До налогов")
+        findChartRow(day.take(7)+" · 2200,00 ₽")
+        tap("По месяцам · До налогов")
+        tap("Чистая прибыль")
+        tap(day.take(7)+" · 2050,00 ₽")
+        awaitText("Расшифровка · 2050,00 ₽")
+        tap(dateLabel(day)+" · Налог ИП · Сбор · -150,00 ₽")
+        awaitText("Начислено · 150,00 ₽")
+        tap("Назад")
+        tap("Назад")
+        findChartRow("По месяцам · Чистая прибыль")
+        findChartRow(day.take(7)+" · 2050,00 ₽")
     }
 
     @Test fun accountPurposeAndTagKeepOneExpenseAndTheFullClosingBalance() {

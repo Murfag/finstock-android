@@ -40,6 +40,8 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         }
     }
     table("Итоги",lines)
+    val monthly=r.monthlyExport(last,client.isNotBlank())
+    if(monthly.isNotEmpty()) table("Прибыль по месяцам",monthly)
     if(delta!=null) {
         fun changes(name:String,rows:List<Figure>) {
             if(rows.isNotEmpty()) table(name,rows.map {
@@ -113,6 +115,8 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         }
         val payments=a.tax.businessPayments(first..last)
         if(payments.isNotEmpty()) table("Платежи по налогам ИП",payments)
+        val balances=a.tax.positions(first,last).flatMap {it.lines(first)}
+        if(balances.isNotEmpty()) table("Сверка налогов ИП",balances)
         table("Остатки",a.sales.stock.positions(last,r.inventory).map {it.line()})
         val flow=a.stockTurnover(first,last,method)
         fun inventoryRows(name:String,rows:List<Figure>) {
@@ -131,6 +135,10 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         }
         val values=a.closing(method,last).movements
         val materials=a.materialPeriod(first,last,method)
+        a.lossTiming(first,r)?.let {example->
+            table("Сравнение дат потерь",example.monthly(last))
+            table("Потери с разными датами",example.moved)
+        }
         if(materials.visible) {
             val parts=materials.sections()
             table("Сверка сырья без выпуска",parts.map {(name,rows)->Figure(last,name,rows.sumKnown())})

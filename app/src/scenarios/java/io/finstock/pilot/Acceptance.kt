@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.room.Room
 
 /** Full reference scenario with synthetic values only. Compiled into test targets. */
-suspend fun acceptance(context:Context,device:Boolean) {
+suspend fun acceptance(context:Context,device:Boolean,prepaid:Boolean=false) {
     val first="2026-03-01"
     val last="2026-03-31"
     val database="qa-"+uid()+".db"
@@ -26,8 +26,12 @@ suspend fun acceptance(context:Context,device:Boolean) {
             val docs=dao.documents(item.id)
             check(docs.map {it.production ?: it.sale}==listOf("batch","d"))
         }
-        check(a.sales.data.credits.size==2 && a.results.values.single().due==0L)
+        check(a.sales.data.credits.size==(if(prepaid) 1 else 2) && a.results.values.single().due==0L)
         for(method in methods) {
+            if(prepaid) {
+                check(a.report(first,first,method).earned.isEmpty())
+                check(a.report("2026-03-02",last,method).earned.single().value==400000L)
+            }
             val r=a.report(first,last,method)
             check(r.earned.size==1 && r.gross==400000L && r.hourly==100000L)
             check(r.net==300000L && r.personal==300000L && r.before==320000L)
@@ -81,12 +85,22 @@ suspend fun acceptance(context:Context,device:Boolean) {
         val sales=Sales(db)
         val d=Deal("d","buyer",first)
         sales.create(d,listOf(Sold("d","50","200","15","шт"),Sold("d","40","250","12","шт")))
-        sales.deliver(Handover("ship","d",first,"s"),bags.associate {it.item.id to it.quantity.label()})
-        sales.receipt("buyer",pay(200000),mapOf("d" to 200000L))
-        val r=db.salesState().result(d)
-        check(balance()==4800000L && r.due==400000L && r.expected==400000L && r.earned==null)
-        check(db.analytics().report(first,last,methods[0]).gross==0L)
-        sales.receipt("buyer",pay(400000),mapOf("d" to 400000L))
+        if(prepaid) {
+            sales.receipt("buyer",pay(600000),mapOf("d" to 600000L))
+            val before=db.analytics()
+            check(balance()==5200000L && before.results.getValue("d").earned==null)
+            check(before.sales.stock.active().count {it.item.variant!="v"}==2)
+            check(methods.all {before.report(first,last,it).gross==0L})
+        }
+        val shipped=if(prepaid) "2026-03-02" else first
+        sales.deliver(Handover("ship","d",shipped,"s"),bags.associate {it.item.id to it.quantity.label()})
+        if(!prepaid) {
+            sales.receipt("buyer",pay(200000),mapOf("d" to 200000L))
+            val r=db.salesState().result(d)
+            check(balance()==4800000L && r.due==400000L && r.expected==400000L && r.earned==null)
+            check(db.analytics().report(first,last,methods[0]).gross==0L)
+            sales.receipt("buyer",pay(400000),mapOf("d" to 400000L))
+        }
         val paid=db.salesState().result(d)
         check(balance()==5200000L && paid.due==0L && paid.earned==400000L && paid.hourly==100000L)
         j.commit(Draft(kind=0,wallet="business",label="Аренда",business=true,amount="800",day=first))
@@ -103,6 +117,7 @@ suspend fun acceptance(context:Context,device:Boolean) {
         check(report.table("Итоги").rows.single {it[1]=="Чистая прибыль"}[2]=="3000.00")
         check(report.table("Итоги").rows.single {it[1]?.startsWith("После налогов за час")==true}[2]=="750.00")
         check(report.table("Состав чистой прибыли").rows.map {it[2]}==listOf("4000.00","-800.00","-200.00"))
+        check(report.table("Прибыль по месяцам").rows.map {it[2]}==listOf("4000.00","3200.00","3000.00"))
         if(device) {
             verifyIndependentReturn(context)
             verifyFinanceCutoff(context)
@@ -143,7 +158,7 @@ suspend fun acceptance(context:Context,device:Boolean) {
                 }
             } finally {stages.close()}
         }
-        else System.getenv("FINSTOCK_TEST_XLSX")?.let {java.io.File(it+".report.xlsx").writeBytes(Exchange.write(report,true))}
+        else if(!prepaid) System.getenv("FINSTOCK_TEST_XLSX")?.let {java.io.File(it+".report.xlsx").writeBytes(Exchange.write(report,true))}
         val snapshot=db.exportAll()
         val local=db.checkProfile(context,first,last,"FIFO")
         check(local.operations>0 && local.detailRows>0 && local.rows==snapshot.size())

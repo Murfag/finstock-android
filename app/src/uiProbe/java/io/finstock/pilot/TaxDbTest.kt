@@ -13,6 +13,56 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TaxDbTest {
+    @Test fun earlierDeadlineAppearsInDebtsButDoesNotMoveProfit()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val bill=TaxBill("early",1,true,regimes.first(),"Проверка","2026-01-01","2026-03-31",
+                "2026-02-10","Пример",50000L,source="Условный пример")
+            TaxBook(db).record(bill,emptyList())
+            val a=db.analytics()
+            check(a.tax.positions(bill.start,"2026-02-09").isEmpty())
+            val due=a.tax.positions(bill.start,bill.due).single()
+            check(due.charge==50000L && !due.advance && !due.overdue && due.closing==50000L)
+            check(due.lines(bill.start).first().day==bill.due)
+            val march=a.tax.positions("2026-03-01",bill.end).single()
+            check(march.opening==50000L && march.charge==0L && march.overdue)
+            check(a.tax.closingTaxes(bill.end).single().late.single().value==march.closing)
+            check(a.report(bill.start,bill.due,methods.first()).net==0L)
+            check(a.report("2026-03-01",bill.end,methods.first()).net== -50000L)
+        }
+    }
+
+    @Test fun paymentBeforeRecognitionIsAnAdvanceAndLaterPaymentsDoNotLeakBack()=runBlocking {
+        val context=RuntimeEnvironment.getApplication()
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val taxes=TaxBook(db)
+            val bill=TaxBill("t",1,true,regimes[0],"Обязательство","2026-01-01","2026-03-31",
+                "2026-04-10","Пример",50000L,source="Пример")
+            taxes.record(bill,emptyList())
+            taxes.pay(SettlementInput("","2026-02-28",12000L,"card"),mapOf("t" to 12000L))
+            taxes.pay(SettlementInput("","2026-04-12",39000L,"card"),mapOf("t" to 39000L))
+            val state=db.taxes()
+            check(state.positions("2026-01-01","2026-02-27").isEmpty())
+            val pre=state.positions("2026-02-01","2026-02-28").single()
+            check(pre.opening==0L && pre.advance && pre.closing== -12000L && !pre.overdue)
+            val march=state.positions("2026-03-01","2026-03-31").single()
+            check(march.opening== -12000L && march.charge==50000L && march.paid==0L && march.closing==38000L)
+            check(!state.positions("2026-04-01","2026-04-10").single().overdue)
+            val late=state.positions("2026-04-01","2026-04-11").single()
+            check(late.overdue && late.needsReview && late.figure().value==38000L)
+            check(state.reviewFor(late.figure(),late.through).remaining.toLong()==38000L)
+            val paid=state.positions("2026-04-01","2026-04-12").single()
+            check(!paid.advance && !paid.overdue && paid.closing== -1000L)
+            check(paid.lines("2026-04-01").map {it.value}==listOf(38000L,-39000L,-1000L))
+            val controls=db.controlTotals().single {it.startsWith("Обязательство · ИП")}
+            check("Переплата 10,00 ₽" in controls && "требует сверки" in controls)
+            val before=db.exportAll()
+            val probe=db.checkProfile(context,"2026-03-01","2026-04-11","FIFO")
+            check(probe.alternativesMs.keys==methods.take(2).toSet() && db.exportAll()==before)
+        }
+    }
+
     @Test fun retainProfileHistoryAndRejectInvalidAssignmentBeforeWriting()=runBlocking {
         fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         val db=fresh()
@@ -102,6 +152,9 @@ class TaxDbTest {
             check(parts.filter {it[3]=="a"}.map {it[2]}==listOf("12000.00","-500.00"))
             check(parts.none {it[3]=="l"})
             val april=statementRows(restored.analytics(),"2026-04-01","2026-04-30",methods.first())
+            val closing=april.table("Сверка налогов ИП").rows.filter {it[1]!!.startsWith("На конец")}
+            check(closing.associate {it[3] to it[2]}==mapOf("a" to "0.00","p" to "-500.00"))
+            check(loaded.positions("2026-04-01","2026-04-15").map {it.closing}==listOf(650000L,-50000L))
             check(april.table("Платежи по налогам ИП").rows.map {it[2]}==listOf("5000.00","3500.00","6500.00"))
             check(april.table("Налоги").rows.isEmpty())
             check(loaded.book.balances.getValue("card")==500000L)

@@ -15,6 +15,9 @@ internal data class StatementReview(
     val mandatory:StatementTarget, val grace:StatementTarget, val payments:List<Posted>
 ) {
     val needsReview get()=mandatory.needsReview || grace.needsReview
+    val missedDeadline get()=(mandatory.gap ?: 0L)>0 || (grace.gap ?: 0L)>0
+    fun creditedAt(target:StatementTarget,through:String):Long? =
+        target.due.takeIf {it.isNotEmpty() && it<=through}?.let {payments.creditedThrough(it)}
     val firstOpenDate get()=listOf(mandatory,grace)
         .filter {it.needsReview && it.due.isNotEmpty()}.minOfOrNull {it.due}
 }

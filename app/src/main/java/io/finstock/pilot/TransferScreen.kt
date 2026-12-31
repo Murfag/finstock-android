@@ -131,10 +131,10 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,warehouse:Stock
                     rehearse()
                 }
                 "weekly"->withContext(Dispatchers.IO) {
-                    val bytes=requireNotNull(copy).inputStream().use {it.bounded()}
+                    val (bytes,verification)=MailPlan(app).readForExport(requireNotNull(copy))
                     requireNotNull(resolver.openOutputStream(uri,"wt")).use {it.write(bytes)}
                     check(read(uri).contentEquals(bytes))
-                    "Копия сохранена"
+                    "Копия сохранена и прочитана обратно · "+bytes.size+" байт. "+verification
                 }
                 "open","restore"->{
                     form.reset()
@@ -374,7 +374,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,warehouse:Stock
             OutlinedButton({reportInput.launch(arrayOf("*/*"))},enabled=!pending && clients!=null && (client.isEmpty() || client in names)) {
                 Text("Сверить отчёт Excel с журналом")
             }
-            Text("Берутся все клиенты, даты и метод оценки выше. Копия восстанавливается во временной базе без сохранения файла и отправки. Проверка может занять несколько минут.")
+            Text("Проверяются все клиенты за выбранный период. Сначала применяется выбранная оценка, затем две остальные. Копия восстанавливается во временной базе без сохранения файла и отправки. Проверка может занять несколько минут.")
             OutlinedButton({task {
                 val first=parseDate(from)
                 val last=parseDate(to)

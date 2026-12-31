@@ -33,6 +33,20 @@ class TaxRulesTest {
         check(RuleBook(listOf(sample(),sample("other"))).available(scope,bill,totals,whenChecked)==null)
     }
 
+    @Test fun explainWhyCalculationIsBlockedWithoutSelectingAnUnverifiedRate() {
+        val rules=RuleBook(listOf(sample()))
+        check(approvedRules.decide(null,bill,null,whenChecked).blocks.containsAll(
+            listOf(RuleBlock.NO_RULE,RuleBlock.PROFILE,RuleBlock.BASIS)))
+        check(rules.decide(scope,bill,totals,whenChecked).blocks.isEmpty())
+        check(rules.decide(scope,bill,totals,whenChecked.plusDays(1)).blocks.single()==RuleBlock.EXPIRED)
+        check(rules.decide(scope,bill,totals,whenChecked.minusDays(2)).blocks.single()==RuleBlock.EARLY)
+        check(rules.decide(scope,bill.copy(start=""),totals,whenChecked).blocks.single()==RuleBlock.PERIOD)
+        check(rules.decide(scope,bill,totals.copy(overlaps=setOf("1"),unresolved=setOf("2")),whenChecked)
+            .blocks==listOf(RuleBlock.UNRESOLVED,RuleBlock.OVERLAP))
+        val conflict=RuleBook(listOf(sample(),sample("other"))).decide(scope,bill,totals,whenChecked)
+        check(conflict.quote==null && conflict.blocks.single()==RuleBlock.AMBIGUOUS)
+    }
+
     @Test fun originalCalculationRemainsVerifiableAfterManualCorrection() {
         fun entry(doc:String,kind:Int,value:Long,included:Boolean=true):Pair<TaxBasis,Posted> {
             val item=TaxBasis("a",1,doc,1,value,included,"Пример")

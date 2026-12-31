@@ -14,6 +14,9 @@ import org.robolectric.annotation.SQLiteMode
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class AcceptanceDbTest {
     @Test fun k01ThroughK08()=runBlocking {acceptance(RuntimeEnvironment.getApplication(),false)}
+    @Test fun k01ThroughK08PaidInFullBeforeShipment()=runBlocking {
+        acceptance(RuntimeEnvironment.getApplication(),false,prepaid=true)
+    }
     @Test fun delayedFreightAndUnknownOpeningValue()=runBlocking {
         for(delayed in listOf(true,false)) {
             Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->

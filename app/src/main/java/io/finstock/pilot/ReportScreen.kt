@@ -24,26 +24,25 @@ import kotlinx.coroutines.*
 fun rubles(value:Long?)=value?.let {display(it)+" ₽"} ?: "Нет полной оценки"
 
 @Composable
-private fun Bars(rows:List<Figure>,select:(List<Figure>)->Unit) {
-    val years=remember(rows) {rows.groupBy {it.day.take(4)}.toSortedMap()}
+private fun Bars(rows:List<GroupTotal>,metric:ProfitMetric,select:(List<Figure>)->Unit) {
+    val years=remember(rows) {rows.groupBy {it.name.take(4)}.toSortedMap()}
     if(years.isEmpty()) {Text("Нет операций за период");return}
     var year by rememberSaveable {mutableStateOf(years.lastKey())}
     val shown=year.takeIf {it in years} ?: years.lastKey()
     if(years.size>1) Choice("Год графика",shown,years.keys.toList(),{it}) {year=it}
-    val months=remember(rows,shown) {years.getValue(shown).groupBy {it.day.take(7)}.toSortedMap()}
-    val groups=remember(months) {months.values.toList()}
-    val series=remember(groups) {groups.map {it.sumKnown()}}
+    val months=years.getValue(shown)
+    val series=months.map {it.value}
     val max=series.filterNotNull().maxOfOrNull {kotlin.math.abs(it.toDouble())}?.coerceAtLeast(1.0) ?: 1.0
     val positive=MaterialTheme.colorScheme.primary
     val negative=MaterialTheme.colorScheme.error
     val gray=MaterialTheme.colorScheme.outline
-    Text("Месяцы со сделками · "+shown+". Нажмите столбец или сумму ниже.")
+    Text("Месяцы с записями · "+shown+". Нажмите столбец или сумму ниже.")
     if(series.any {it==null}) Text("Точка означает неполную оценку. Откройте месяц для проверки.")
     Canvas(Modifier.fillMaxWidth().height(132.dp).testTag("monthly-results")
-        .semantics {contentDescription="График результата сделок за "+shown+". Суммы по месяцам ниже."}
-        .pointerInput(groups) {
+        .semantics {contentDescription=metric.title+" за "+shown+". Суммы по месяцам ниже."}
+        .pointerInput(months) {
         detectTapGestures {point->
-            if(size.width>0) select(groups[(point.x/size.width*groups.size).toInt().coerceIn(groups.indices)])
+            if(size.width>0) select(months[(point.x/size.width*months.size).toInt().coerceIn(months.indices)].rows)
         }
     }) {
         val w=size.width/series.size
@@ -57,7 +56,7 @@ private fun Bars(rows:List<Figure>,select:(List<Figure>)->Unit) {
             }
         }
     }
-    months.forEach {(period,list)->TextButton({select(list)}) {Text(period+" · "+rubles(list.sumKnown()))}}
+    months.forEach {m->TextButton({select(m.rows)}) {Text(m.name+" · "+rubles(m.value))}}
 }
 
 @Composable
@@ -119,6 +118,8 @@ internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((Stoc
     val stockRows=remember(model,mode,applied,site) {ReportLoad<StockSummary>()}
     val materialRows=remember(model,mode,applied) {ReportLoad<MaterialPeriod>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
+    val profitRows=remember(comparison) {ReportLoad<List<GroupTotal>>()}
+    val periodTaxRows=remember(model,applied) {ReportLoad<List<TaxPosition>>()}
     val rows=details
     holder.SaveableStateProvider(when {
         creditEntry!=null->"payment"
@@ -180,7 +181,7 @@ internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((Stoc
                         ReportOrigin.LOSS -> s.shop.stages.find {it.id==doc && it.totalLoss}?.let {c->
                             StageDetails(a,c,applied[2],parseDate(applied[1]))
                         }
-                        ReportOrigin.TAX -> TaxReportDetails(a.tax,current,parseDate(applied[1]))
+                        ReportOrigin.TAX -> TaxReportDetails(a.tax,current,parseDate(applied[1]),parseDate(applied[0]))
                     }
                 }
                 return@Sheet
@@ -279,8 +280,18 @@ internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((Stoc
                     TextButton({details=r.timed},enabled=r.timed.isNotEmpty()) {
                         Text("За час по признанным сделкам до общих расходов · "+rubles(r.hourly)+" · сделок без времени "+r.noTime)
                     }
-                    Text("Результат сделок по месяцам",style=MaterialTheme.typography.titleMedium)
-                    Bars(r.earned,::selectRows)
+                    var selected by rememberSaveable {mutableStateOf(ProfitMetric.DEALS)}
+                    val metric=if(client.isBlank()) selected else ProfitMetric.DEALS
+                    if(client.isBlank()) {
+                        Choice("По месяцам",metric,ProfitMetric.entries,{it.title}) {selected=it}
+                        if(metric!=ProfitMetric.DEALS) Text("Общие расходы включают полные потери по дате этапа.")
+                        if(metric==ProfitMetric.NET) Text("Налоги учтены на конец периода начисления. Оплата повторно не вычитается.")
+                    } else Text("Результат сделок по месяцам",style=MaterialTheme.typography.titleMedium)
+                    val months by profitRows.read(metric) {
+                        withContext(Dispatchers.Default) {r.monthly(metric)}
+                    }
+                    val data=months
+                    if(data==null) LinearProgressIndicator() else Bars(data,metric,::selectRows)
                 }
                 "Деньги"-> {
                     val periods by accountRows.read(range) {
@@ -418,6 +429,16 @@ internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((Stoc
                         }
                         if(period.impact.isNotEmpty())
                             Text("Потери уже учтены в общих расходах в день подтверждения. Повторно вычитать их не нужно.")
+                        if(client.isBlank()) remember(a,range,r) {a.lossTiming(range.start,r)}?.let {example->
+                            Text("Если учитывать потерю в день списания",style=MaterialTheme.typography.titleMedium)
+                            Text("Только для сравнения. Переносится весь расход подтверждённого этапа, включая прямые затраты. Списание до начала периода исключается из варианта. Журнал и прибыль не меняются.")
+                            metric("Этапы с разными датами",example.moved)
+                            metric("Чистая прибыль по подтверждению",example.confirmed)
+                            metric("Для сравнения по списанию",example.issued)
+                            ReportPage(remember(example) {example.monthly(range.endInclusive)}) {line->
+                                Text(line.day.take(7)+" · "+line.title+" · "+rubles(line.value))
+                            }
+                        }
                     }
                     var expanded by rememberSaveable(applied) {mutableStateOf("")}
                     val targets=remember(s) {s.shop.plans.groupBy {it.batch to it.stage}}
@@ -491,7 +512,7 @@ internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((Stoc
                         TextButton({details=g.timed},enabled=g.timed.isNotEmpty()) {Text("За час · "+rubles(g.hourly))}
                         val goal=s.shop.goal
                         if(goal!=null && g.hourly!=null) Text("Отклонение от цели · "+rubles(g.hourly-goal))
-                        Bars(g.earned,::selectRows)
+                        Bars(remember(g.earned) {g.earned.monthlyTotals()},ProfitMetric.DEALS,::selectRows)
                     }
                 }
                 "Сверка расходов"->ReconcilePanel(a,range,busy) {target,row,party,remove->
@@ -530,6 +551,13 @@ internal fun ReportScreen(db:PilotDb,resume:StockExport?=null,exportStock:((Stoc
                             }
                             HorizontalDivider()
                         }
+                    }
+                    if(client.isBlank() && a.tax.latest.isNotEmpty()) {
+                        val positions by periodTaxRows.read(range) {
+                            withContext(Dispatchers.Default) {a.tax.positions(range.start,range.endInclusive)}
+                        }
+                        val closed=positions.orEmpty().filter {it.closing==0L}.map {it.figure()}
+                        if(closed.isNotEmpty()) metric("ИП · Закрыто за период",closed)
                     }
                     if(client.isBlank() && a.book.contracts.any {it.type==CREDIT}) {
                         val cutoff=range.endInclusive

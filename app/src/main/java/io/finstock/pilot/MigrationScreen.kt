@@ -18,6 +18,17 @@ class MigrationForm {
     var edits by mutableStateOf(emptyMap<Int,String>())
     var ignored by mutableStateOf(emptySet<Int>())
     var loans by mutableStateOf(emptySet<Int>())
+    var loanAmounts by mutableStateOf(emptyMap<String,String>())
+        private set
+    fun checkLoan(id:String,value:String) {
+        loanAmounts=if(value.isBlank()) loanAmounts-id else loanAmounts+(id to value)
+        approved=false
+    }
+    private fun loanDifference():Boolean {
+        if(loanAmounts.isEmpty()) return false
+        val rows=result?.loans.orEmpty().associateBy {it.id}
+        return loanAmounts.any {(id,value)->rows[id]?.matches(value)!=true}
+    }
     var massLines by mutableStateOf(emptySet<Int>())
     var retry by mutableStateOf(false)
     var approved by mutableStateOf(false)
@@ -40,7 +51,7 @@ class MigrationForm {
         approved=false
     }
     internal fun countProblems()=counts.filter {(line,value)->value.difference(result?.counts?.get(line))!=null}
-    fun hasDifferences()=countProblems().isNotEmpty() || result?.statements.orEmpty().any {row->
+    fun hasDifferences()=loanDifference() || countProblems().isNotEmpty() || result?.statements.orEmpty().any {row->
         balances[row.id]?.let {!row.matches(it)}==true
     }
     fun readyToApply()=approved && !retry && !pendingRub && !hasDifferences()
@@ -56,6 +67,7 @@ class MigrationForm {
         importValue(value) ?: throw ImportIssue("Проверьте сумму в рублях · строка "+line)
     }
     fun reset() {
+        loanAmounts=emptyMap()
         counts=emptyMap()
         retry=false;manual=emptyMap();balances=emptyMap();pendingRub=false
         loans=emptySet();massLines=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList();approved=false
@@ -120,7 +132,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
     val edit=migration!=null && !form.pm && !migration.trial.same
     Text("Контрольная ведомость",style=MaterialTheme.typography.titleLarge)
     if(migration!=null) {
-        Text("Проверена запись полной книги · "+migration.workbookBytes+" байт")
+        Text("Полная книга записана в памяти и прочитана без расхождений · "+migration.workbookBytes+" байт")
         Text("Ячеек данных · "+migration.cells+" из "+MAX_CELLS+" · доступно "+(MAX_CELLS-migration.cells))
         if(migration.cells>=MAX_CELLS*9/10)
             Text("Для новых операций осталось мало места в книге. Перед переносом сохраните исходные файлы.",color=MaterialTheme.colorScheme.error)
@@ -130,6 +142,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         }
         if(migration.cutoff.isNotEmpty()) Text("Дата среза · "+dateLabel(migration.cutoff))
         if(migration.statements.isNotEmpty()) WalletCheck(form,migration.statements)
+        if(migration.loans.isNotEmpty() || form.loanAmounts.isNotEmpty()) LoanChecks(form,migration.loans)
         val split=migration.totals.indexOf("После переноса")
         var mode by remember(migration) {mutableStateOf("Изменения")}
         Choice("Сравнение",mode,listOf("Изменения","До переноса","После переноса"),{it}) {mode=it}

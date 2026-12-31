@@ -56,7 +56,7 @@ internal fun Taxes.chargeComponents(rows:List<Figure>):List<Figure> {
 }
 
 @Composable
-internal fun TaxReportDetails(taxes:Taxes,row:Figure,through:String) {
+internal fun TaxReportDetails(taxes:Taxes,row:Figure,through:String,first:String) {
     val result by rememberLoad<TaxReview>(taxes,row,through) {
         withContext(Dispatchers.Default) {taxes.reviewFor(row,through)}
     }
@@ -75,10 +75,23 @@ internal fun TaxReportDetails(taxes:Taxes,row:Figure,through:String) {
         Text("Изменение · "+rubles(b.total-b.amount))
     }
     if(b.reason.isNotBlank()) Text("Причина · "+b.reason)
-    Text("Начислено · "+rubles(b.total))
+    val future=b.pendingAt(through)
+    Text((if(future) "За пределами отчёта · " else "Начислено · ")+rubles(b.total))
     if(!b.confirmed || review.changed)
         Text("Требуется сверка начисления или исходных данных",color=MaterialTheme.colorScheme.error)
 
+    val position by rememberLoad<TaxPosition?>(taxes,b.id,first,through) {
+        withContext(Dispatchers.Default) {taxes.positions(first,through).find {it.bill.id==b.id}}
+    }
+    position?.let {p->
+        HorizontalDivider()
+        Text("Сверка за период",style=MaterialTheme.typography.titleMedium)
+        Text("На начало · "+rubles(p.opening))
+        Text((if(b.due<b.end) "По сроку обязательства за период · " else "Начислено за период · ")+rubles(p.charge))
+        Text("Уплачено за период · "+rubles(p.paid))
+        Text("На конец · "+rubles(p.closing))
+        Text("Отрицательный остаток означает аванс или переплату.")
+    }
     HorizontalDivider()
     Text("Оплаты по "+dateLabel(through),style=MaterialTheme.typography.titleMedium)
     Text("Учитываются платежи с начала учёта. Начисление приведено по последней версии.")
