@@ -109,6 +109,15 @@ suspend fun acceptance(context:Context,device:Boolean) {
                 if(android.os.Build.VERSION.SDK_INT==34)
                     java.io.File(context.cacheDir,"balances.xlsx").writeBytes(Exchange.write(closing,true))
             } finally {audit.close()}
+            Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {loss->
+                splitLossExample(loss)
+                val a=loss.analytics()
+                val gap=statementRows(a,"2026-03-01","2026-03-31",methods.first())
+                val settled=statementRows(a,"2026-04-01","2026-04-30",methods.first())
+                verifyPrintedReport(context,gap,lossText=listOf("Сырьёдозакрытияэтапа","50.00"))
+                verifyPrintedReport(context,settled,lossText=listOf("Этапыпроизводства","потеря","57.00"))
+                check(loss.inspect(Exchange.read(Exchange.write(loss.exportAll()))).same)
+            }
             val stages=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
             try {
                 stageExports(stages) {index,example->
@@ -167,6 +176,65 @@ suspend fun <T> PilotDb.withDatabase(block:suspend (PilotDb)->T):T {
 
 // The month-end statement is built after April settlement. Both sides have
 // debt AND advances in March. Keep this isolated from the transfer profile.
+// Same three historical valuations on Room under Robolectric and on both Android emulators.
+internal suspend fun splitLossExample(db:PilotDb) {
+    val day="2026-03-29"
+    val issue="2026-03-31"
+    val confirmed="2026-04-04"
+    val cat=db.catalogDao()
+    cat.seed()
+    val stock=db.stockDao()
+    stock.savePlace(Place("s","Зал"))
+    for(id in listOf("raw","item")) cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
+    val raw=stock.receive("in","raw","s",day,"",START_STOCK,listOf(Intake("2"))).single()
+    val rules=listOf(Rule(role=STAGE,name="Этап"),
+        Rule(role=INPUT,name="Сырьё",variant="raw",unit="шт",formula="1"),
+        Rule(role=OUTPUT,name="Продукт",variant="item",unit="шт",formula="1"))
+    db.recipeDao().save(ProcessPlan(Recipe("p",0,"Процесс"),rules),stock.snapshot(cat.catalog()),"s","1",false)
+    val batch=Production("b","p",1,"1","s","s")
+    val work=Workshop(db)
+    work.start(batch)
+    val dao=db.workshopDao()
+    val c=Completion("zero","b",1,confirmed,700,"Причина из будущего",totalLoss=true)
+    val inputs=listOf(Usage("zero",raw,"1"))
+    suspend fun snapshot()=stock.snapshot(cat.catalog())
+    val before=db.exportAll()
+    for(bad in listOf("2026-03-28","2026-04-05","2026-02-29")) {
+        check(runCatching {work.finish(batch,c,inputs,emptyList(),bad)}.exceptionOrNull() is ProductionIssue)
+    }
+    check(runCatching {work.finish(batch,c.copy(totalLoss=false),inputs,listOf(OutputPart("item","1")),issue)}
+        .exceptionOrNull() is ProductionIssue)
+    check(db.exportAll().sheets==before.sheets)
+    val review=reviewProduction(batch,c,inputs,emptyList(),dao.plan(batch.id),snapshot(),issue)
+    work.confirm(review)
+    check(snapshot().on(day).single().quantity.label()=="2")
+    check(snapshot().on(issue).single().quantity.label()=="1")
+    val unknown=db.analytics()
+    check(unknown.pendingMaterials(methods.first(),issue).single().value==null)
+    check(unknown.report(confirmed,confirmed,methods.first()).net==null)
+    db.completeOpeningCost(raw,10000,"Сверено")
+    val stats=db.analytics()
+    for(method in methods) {
+        check(stats.pendingMaterials(method,day).isEmpty())
+        val march=stats.report(day,issue,method)
+        check(march.inventory.single().value==5000L && march.common.isEmpty() && march.net==0L)
+        val info=statementRows(stats,day,issue,method)
+        val row=info.table("Сырьё до закрытия этапа").rows.single()
+        check(row[0]==issue && row[2]=="50.00" && !row[1].orEmpty().contains(c.note))
+        check(info.sheets.none {it.name=="Этапы производства"})
+        check(stats.pendingMaterials(method,"2026-04-03").single().value==5000L)
+        check(stats.pendingMaterials(method,confirmed).isEmpty())
+        val april=stats.report("2026-04-01",confirmed,method)
+        check(april.common.single().day==confirmed && april.net== -5700L)
+        check(stats.report(day,confirmed,method).net== -5700L)
+        check(stats.report("2026-04-05","2026-04-30",method).net==0L)
+        val audit=stats.stageAudit(c,method,confirmed)
+        check(audit.consumptionDay==issue && audit.inputs.single().cost==5000L && audit.total==5700L)
+        val summary=statementRows(stats,confirmed,confirmed,method).table("Этапы производства").rows.single()
+        check(summary[0]==confirmed && summary[1].orEmpty().contains(lossDates(issue,confirmed)) && summary[2]=="57.00")
+    }
+}
+
 internal suspend fun closingExample(db:PilotDb):Snapshot {
     val feb="2026-02-10"
     val mar="2026-03-03"
@@ -215,8 +283,9 @@ internal suspend fun closingExample(db:PilotDb):Snapshot {
 }
 
 // Only this generated test report may leave the hosted CI sandbox for visual review.
-private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,balances:Boolean=false) {
-    val layout=stage==null && !balances
+private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,balances:Boolean=false,
+                                lossText:List<String> = emptyList()) {
+    val layout=stage==null && !balances && lossText.isEmpty()
     val extra=TableData("Проверка переноса",report.table("Итоги").columns,
         listOf(listOf(report.day,"Проверка суммы","-92233720368547758.08","Пример"),
             listOf(report.day,"Без оценки","Нет полной оценки","Пример"),
@@ -252,7 +321,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
             } finally {bitmap.recycle()}
             if(android.os.Build.VERSION.SDK_INT>=35) {
                 val compact=text.filterNot {it.isWhitespace()}.toString()
-                val expected=if(balances)
+                val expected=if(lossText.isNotEmpty()) lossText else if(balances)
                     listOf("Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
                         "Закупкинадату","Долгипозакупкамнадату","Предоплатыпозакупкамнадату",
                         "701.25","113.50","84.75","205.40","visit","stock",
@@ -269,7 +338,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                     check(compact.contains(value)) {"PDF missing "+value}
             }
         }
-        if(android.os.Build.VERSION.SDK_INT==34) {
+        if(android.os.Build.VERSION.SDK_INT==34 && lossText.isEmpty()) {
             val name=if(balances) "balances.pdf" else if(stage==null) "qa-layout.pdf" else "stage-"+stage+".pdf"
             file.copyTo(java.io.File(context.cacheDir,name),overwrite=true)
         }

@@ -190,61 +190,13 @@ class WorkshopDbTest {
 
     @Test fun earlierMaterialIssueKeepsProfitOnLossConfirmationAndSurvivesCorrection()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase { db->
-            val day="2026-03-29"
-            val issue="2026-03-31"
-            val confirmed="2026-04-04"
-            val cat=db.catalogDao()
-            cat.seed()
-            val stock=db.stockDao()
-            stock.savePlace(Place("s","Зал"))
-            for(id in listOf("raw","item")) cat.createVariant(Variant(id,"pack",1,id,"","шт"),emptyMap())
-            val raw=stock.receive("in","raw","s",day,"",START_STOCK,listOf(Intake("2"))).single()
-            val rules=listOf(Rule(role=STAGE,name="Этап"),
-                Rule(role=INPUT,name="Сырьё",variant="raw",unit="шт",formula="1"),
-                Rule(role=OUTPUT,name="Продукт",variant="item",unit="шт",formula="1"))
-            db.recipeDao().save(ProcessPlan(Recipe("p",0,"Процесс"),rules),stock.snapshot(cat.catalog()),"s","1",false)
-            val batch=Production("b","p",1,"1","s","s")
-            val work=Workshop(db)
-            work.start(batch)
+            splitLossExample(db)
             val dao=db.workshopDao()
-            val c=Completion("zero","b",1,confirmed,700,"Причина из будущего",totalLoss=true)
-            val inputs=listOf(Usage("zero",raw,"1"))
-            suspend fun snapshot()=stock.snapshot(cat.catalog())
-            val before=db.exportAll()
-            for(bad in listOf("2026-03-28","2026-04-05","2026-02-29")) {
-                check(runCatching {work.finish(batch,c,inputs,emptyList(),bad)}.exceptionOrNull() is ProductionIssue)
-            }
-            check(runCatching {work.finish(batch,c.copy(totalLoss=false),inputs,listOf(OutputPart("item","1")),issue)}
-                .exceptionOrNull() is ProductionIssue)
-            check(db.exportAll().sheets==before.sheets)
-            val review=reviewProduction(batch,c,inputs,emptyList(),dao.plan(batch.id),snapshot(),issue)
-            work.confirm(review)
-            check(snapshot().on(day).single().quantity.label()=="2")
-            check(snapshot().on(issue).single().quantity.label()=="1")
-            val unknown=db.analytics()
-            check(unknown.pendingMaterials(methods.first(),issue).single().value==null)
-            check(unknown.report(confirmed,confirmed,methods.first()).net==null)
-            db.completeOpeningCost(raw,10000,"Сверено")
-            val stats=db.analytics()
-            for(method in methods) {
-                check(stats.pendingMaterials(method,day).isEmpty())
-                val march=stats.report(day,issue,method)
-                check(march.inventory.single().value==5000L && march.common.isEmpty() && march.net==0L)
-                val info=statementRows(stats,day,issue,method)
-                val row=info.table("Сырьё до закрытия этапа").rows.single()
-                check(row[0]==issue && row[2]=="50.00" && !row[1].contains(c.note))
-                check(info.sheets.none {it.name=="Этапы производства"})
-                check(stats.pendingMaterials(method,"2026-04-03").single().value==5000L)
-                check(stats.pendingMaterials(method,confirmed).isEmpty())
-                val april=stats.report("2026-04-01",confirmed,method)
-                check(april.common.single().day==confirmed && april.net== -5700L)
-                check(stats.report(day,confirmed,method).net== -5700L)
-                check(stats.report("2026-04-05","2026-04-30",method).net==0L)
-                val audit=stats.stageAudit(c,method,confirmed)
-                check(audit.consumptionDay==issue && audit.inputs.single().cost==5000L && audit.total==5700L)
-                val summary=statementRows(stats,confirmed,confirmed,method).table("Этапы производства").rows.single()
-                check(summary[0]==confirmed && summary[1].contains(lossDates(issue,confirmed)) && summary[2]=="57.00")
-            }
+            val c=dao.finished().single()
+            val day="2026-03-29"
+            val confirmed=c.day
+            val raw=dao.used(c.id).single().item
+            suspend fun snapshot()=db.stockDao().snapshot(db.catalogDao().catalog())
             val saved=db.exportAll()
             check(db.inspect(Exchange.read(Exchange.write(saved))).same)
             val damaged=saved.copy(sheets=saved.sheets.map {sheet->

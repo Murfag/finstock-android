@@ -20,14 +20,16 @@ internal fun lossDates(issued:String,confirmed:String)=
 // Show the historical gap without disclosing a future reason, result or direct charge.
 internal fun Analytics.pendingMaterials(method:String,end:String):List<Figure> {
     val values=closing(method,end).movements
-    return sales.shop.stages.asSequence().filter {it.totalLoss && it.day>end}.mapNotNull {c->
-        val issues=events[c.id].orEmpty().filter {it.reason==USE && it.day<=end}
-        if(issues.isEmpty()) return@mapNotNull null
-        val cost=issues.fold<StockMove,Long?>(0L) {sum,m->
-            val value=values[m.id]
-            if(sum==null || value==null) null else Math.addExact(sum,value)
+    return sales.shop.stages.asSequence().filter {it.totalLoss && it.day>end}.flatMap {c->
+        events[c.id].orEmpty().asSequence().filter {it.reason==USE && it.day<=end}.map {m->
+            val item=sales.items.getValue(m.item)
+            val variant=sales.trade.item(item.variant)
+            val unit=sales.stock.catalog.typeOf(variant).unit
+            val qty=(number(m.before)-number(m.after)).label()
+            val title="Партия "+c.batch+" · этап "+c.stage+" · "+variant.name+" · "+qty+" "+unit+
+                " · "+places.getValue(item.place).name+" · "+item.id+" · без влияния на прибыль"
+            Figure(m.day,title,values[m.id],c.id)
         }
-        Figure(issues.first().day,"Партия "+c.batch+" · этап "+c.stage+" · без влияния на прибыль",cost,c.id)
     }.sortedByDescending {it.day}.toList()
 }
 
