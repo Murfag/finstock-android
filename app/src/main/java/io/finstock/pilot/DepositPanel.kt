@@ -43,27 +43,43 @@ internal fun DepositCloseDialog(quote:DepositClosure,dismiss:()->Unit,submit:()-
 @Composable
 fun DepositPanel(c:Contract,book:Ledger,account:Wallet,target:Wallet,busy:Boolean,finish:(Contract,Long)->Unit) {
     val now=LocalDate.now().toString()
-    val today=now.coerceIn(c.start,c.end)
+    val today=maxOf(now,c.start)
     var asOf by remember(c) {mutableStateOf(dateLabel(today))}
-    Field(asOf,"Прогноз на дату") {asOf=it}
-    val forecast by rememberLoad<Pair<String,DepositView?>>(c,book,asOf) {
+    Field(asOf,"Дата сверки процентов") {asOf=it}
+    if(today>c.end) {
+        val atMaturity=asOf==dateLabel(c.end)
+        TextButton({asOf=dateLabel(if(atMaturity) today else c.end)}) {
+            Text(if(atMaturity) "Сверить на сегодня" else "Сверить на конец срока")
+        }
+    }
+    val forecast by rememberLoad<Pair<String,DepositCutoff?>>(c,book,asOf) {
         val requested=asOf
         requested to withContext(Dispatchers.Default) {
-            runCatching {c.depositView(book,parseDate(requested))}.getOrNull()
+            runCatching {c.depositCutoff(book,parseDate(requested))}.getOrNull()
         }
     }
     val result=forecast?.takeIf {it.first==asOf}
     val f=result?.second
     if(result==null) LinearProgressIndicator()
-    else if(f==null) Text("Проверьте дату в пределах договора и интервалы ставок.")
+    else if(f==null) Text("Проверьте дату, начало договора и интервалы ставок.")
     else {
-        Text("Остаток на дату · "+display(f.balance)+" "+account.currency)
-        Text("Начислено по плану к этой дате · "+display(f.planned))
-        Text("Получено к этой дате · "+display(f.confirmed))
-        Text("Ожидается до конца срока · "+display(f.remaining))
-        Text("На вкладе к концу срока · "+display(f.atEnd)+" "+account.currency)
-        Text(if(c.capitalise) "С учётом капитализации, без последующих пополнений и снятий." else
-            "При неизменном остатке. Проценты зачисляются отдельно на счёт "+target.name+".")
+        fun amount(value:Long)=display(value)+" "+account.currency
+        Text("Остаток на дату · "+amount(f.balance))
+        Text("Начислено по плану · "+amount(f.planned))
+        Text("Получено к этой дате · "+amount(f.received))
+        if(f.afterTerm!=0L) Text("Из них после окончания срока · "+amount(f.afterTerm))
+        if(f.variance!=0L) {
+            Text("План по подтверждённым выплатам · "+amount(f.matchedPlan))
+            Text("Факт минус план по этим выплатам · "+amount(f.variance))
+        }
+        if(f.due!=0L) Text("Завершённые периоды без подтверждения · "+amount(f.due))
+        if(f.future!=0L) Text("План по будущим датам выплат · "+amount(f.future))
+        if(f.atEnd==null) Text("Расчёт процентов заканчивается "+dateLabel(c.end)+". Поздние зачисления учтены по дате поступления.")
+        else {
+            Text("На вкладе к концу срока · "+amount(f.atEnd))
+            Text(if(c.capitalise) "С учётом капитализации, без последующих пополнений и снятий." else
+                "При неизменном остатке. Проценты зачисляются отдельно на счёт "+target.name+".")
+        }
     }
     if(now>=c.start && c.start<c.end) EarlyForm(c,book,account,target,busy,finish)
 }

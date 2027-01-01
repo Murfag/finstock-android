@@ -1215,4 +1215,50 @@ class LedgerTest {
             check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
         }
     }
+
+    @Test fun depositCutoffSeparatesLatePaymentFromUnconfirmedAndFuturePeriods()=runBlocking {
+        open("cutoff-late").use {db->
+            val dao=db.journal()
+            val c=Contract("s",1,SAVINGS,"card","2026-01-30","2026-02-01",
+                "30.01.2026 01.02.2026 10",calendar=365)
+            dao.setup(Profile(),legacyWallets[0],Wallet("s","Накопления","RUB",3650000,c.start))
+            dao.saveContract(c)
+            val first="2026-01-31"
+            val later="2026-02-02"
+            dao.settle("s",1,c.end,later,980,0,"По выписке")
+            val paid=dao.ledger()
+            val jan=c.depositCutoff(paid,first)
+            check(jan.planned==2000L && jan.received==0L && jan.due==2000L && jan.future==1000L)
+            val atEnd=c.depositCutoff(paid,c.end)
+            check(atEnd.due==3000L && atEnd.future==0L && atEnd.atEnd==3650000L)
+            val after=c.depositCutoff(paid,later)
+            check(after==DepositCutoff(3650000,3000,980,1000,2000,0,980,null))
+            check(after.variance== -20L && after.outstanding==2000L)
+            check(c.depositCutoff(paid,"2026-12-31")==after && paid.live.single().wallet=="card")
+            check(runCatching {c.depositCutoff(paid,"2026-01-29")}.isFailure)
+            check(dao.ledger()==paid)
+            dao.commit(requireNotNull(paid.payment("s",c.end)).edit(),true)
+            val reopened=c.depositCutoff(dao.ledger(),later)
+            check(reopened.received==0L && reopened.afterTerm==0L && reopened.due==3000L && reopened.variance==0L)
+        }
+    }
+
+    @Test fun capitalisedLatePaymentNeverAddsFurtherDaysOrDoubleCountsTheBalance()=runBlocking {
+        open("cutoff-capital").use {db->
+            val dao=db.journal()
+            val c=Contract("s",1,DEPOSIT,"card","2026-01-30","2026-01-31",
+                "30.01.2026 31.01.2026 10",calendar=365,capitalise=true)
+            dao.setup(Profile(),legacyWallets[0],Wallet("s","Вклад","RUB",3650000,c.start))
+            dao.saveContract(c)
+            dao.settle("s",1,c.end,"2026-02-02",2050,0,"По выписке")
+            val paid=dao.ledger()
+            val before=c.depositCutoff(paid,"2026-02-01")
+            check(before.balance==3650000L && before.due==2000L && before.atEnd==null)
+            val after=c.depositCutoff(paid,"2026-02-02")
+            check(after==DepositCutoff(3652050,2000,2050,2000,0,0,2050,null))
+            check(after.variance==50L && c.depositCutoff(paid,"2026-03-01")==after)
+            check(c.depositView(paid,c.end).atEnd==3652000L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
 }

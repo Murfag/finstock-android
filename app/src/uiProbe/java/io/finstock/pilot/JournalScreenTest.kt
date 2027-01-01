@@ -2712,4 +2712,30 @@ class JournalScreenTest {
         tapBatch("Статьи прибыли в Excel и PDF")
         ui.onNodeWithText("Отчёт PDF").assertIsNotEnabled()
     }
+
+    @Test fun depositStatementSwitchesBetweenMaturityAndLateCreditWithoutReposting() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("card",1,DEPOSIT,"out","2024-02-28","2024-02-29",
+            "28.02.2024 29.02.2024 10",calendar=0,capitalise=true)
+        val initial=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("out","Получатель","RUB",0,c.start))
+            dao.saveContract(c)
+            dao.settle("card",1,c.end,"2024-03-01",550L,0,"По выписке")
+            dao.ledger()
+        }
+        click("Настройки")
+        tapBatch("Банковские продукты")
+        revealBatch("Из них после окончания срока · 5,50 RUB")
+        revealBatch("Факт минус план по этим выплатам · 0,04 RUB")
+        tapBatch("Сверить на конец срока")
+        revealBatch("Завершённые периоды без подтверждения · 5,46 RUB")
+        revealBatch("Получено к этой дате · 0,00 RUB")
+        ui.onNodeWithText("Из них после окончания срока · 5,50 RUB").assertDoesNotExist()
+        tapBatch("Сверить на сегодня")
+        revealBatch("Получено к этой дате · 5,50 RUB")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.journal().ledger()==initial)
+        }
+    }
 }

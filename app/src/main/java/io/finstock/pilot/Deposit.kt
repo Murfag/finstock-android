@@ -38,17 +38,40 @@ fun Contract.until(day:String):Contract {
     }
     return copy(end=day,terms=payoutTerms(spans,payoutEnds().filter {it<limit}))
 }
-fun Contract.depositView(book:Ledger,day:String):DepositView {
-    val truncated=until(day)
+// Dates after maturity can include actual postings, never extra days of interest.
+// Compare only settled periods with their quote saved at confirmation.
+internal data class DepositCutoff(
+    val balance:Long, val planned:Long, val received:Long, val matchedPlan:Long,
+    val due:Long, val future:Long, val afterTerm:Long, val atEnd:Long?
+) {
+    val variance get()=Math.subtractExact(received,matchedPlan)
+    val outstanding get()=Math.addExact(due,future)
+}
+
+internal fun Contract.depositCutoff(book:Ledger,day:String):DepositCutoff {
+    require(LocalDate.parse(day)>=LocalDate.parse(start))
     val snapshot=book.copy(rows=book.rows.filter {it.revision.day<=day})
-    val interim=truncated.projection(snapshot)
     val full=projection(snapshot)
+    val interim=if(day>=end) full else until(day).projection(snapshot)
     fun sum(rows:List<ModelPeriod>,amount:(ModelPeriod)->Long)=rows.fold(0L) {a,p->Math.addExact(a,amount(p))}
-    val credited=sum(full) {it.actual ?: 0L}
-    val unpaid=sum(full) {if(it.actual==null) it.expected else 0L}
+    val received=sum(full) {it.actual ?: 0L}
+    val matched=sum(full) {if(it.actual!=null) it.expected else 0L}
+    val due=sum(full) {if(it.actual==null && it.date<=day) it.expected else 0L}
+    val future=sum(full) {if(it.actual==null && it.date>day) it.expected else 0L}
+    val late=sum(full) {if(it.paidDay!=null && it.paidDay>end) it.actual ?: 0L else 0L}
     val balance=snapshot.balances.getValue(wallet)
-    return DepositView(sum(interim) {it.expected},credited,unpaid,balance,
-        if(capitalise) Math.addExact(balance,unpaid) else balance)
+    val forecast=when {
+        day>end -> null
+        capitalise -> Math.addExact(balance,Math.addExact(due,future))
+        else -> balance
+    }
+    return DepositCutoff(balance,sum(interim) {it.expected},received,matched,due,future,late,forecast)
+}
+
+fun Contract.depositView(book:Ledger,day:String):DepositView {
+    require(day in start..end)
+    val f=depositCutoff(book,day)
+    return DepositView(f.planned,f.received,f.outstanding,f.balance,requireNotNull(f.atEnd))
 }
 
 // The owner enters the bank's actual early termination terms. A replacement
