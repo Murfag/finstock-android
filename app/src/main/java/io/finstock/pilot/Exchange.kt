@@ -232,6 +232,20 @@ object Exchange {
         }
     }
 
+    private val plainCell=Regex("""-?[0-9]{1,15}(?:[.][0-9]{1,12})?""")
+    private val scientificCell=Regex("""-?[0-9]{1,15}(?:[.][0-9]{1,15})?[Ee][+-]?[0-9]{1,3}""")
+
+    // Editors can re-serialize small report numbers using exponents.
+    // Check bounds before expansion and compare without a floating conversion.
+    internal fun cellNumber(raw:String,report:Boolean,loc:String):String {
+        if(plainCell.matches(raw)) return raw
+        if(report && scientificCell.matches(raw)) {
+            val n=raw.toBigDecimal().stripTrailingZeros()
+            if(n.precision()<=15 && n.scale()<=12 && n.precision()-n.scale()<=15) return n.toPlainString()
+        }
+        throw ImportIssue(loc+" · запишите точное значение текстом")
+    }
+
     private fun rows(parser:XmlPullParser,sheet:String,limit:Int,shared:List<String>,report:TableData?=null):List<List<String?>> {
         val result=mutableListOf<List<String?>>()
         var cells=0
@@ -275,7 +289,7 @@ object Exchange {
                     val raw=parser.nextText()
                     value=when(cellType) {
                         "s"->shared.getOrNull(raw.toIntOrNull() ?: -1) ?: throw ImportIssue(loc+" · нет строки")
-                        "n"->if(raw.matches(Regex("-?[0-9]{1,15}([.][0-9]{1,12})?"))) raw else throw ImportIssue(loc+" · запишите точное значение текстом")
+                        "n"->cellNumber(raw,report!=null,loc)
                         else->throw ImportIssue(loc+" · тип ячейки")
                     }
                 }

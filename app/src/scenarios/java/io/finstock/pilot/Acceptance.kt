@@ -141,6 +141,12 @@ suspend fun acceptance(context:Context,device:Boolean,prepaid:Boolean=false) {
             println("PASS API "+android.os.Build.VERSION.SDK_INT+" stock pieces XLSX and PDF · 10 kg, catalog price 295")
             verifyPrintedReport(context,report)
             Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {test->
+                val detail=stockPiecesExample(test)
+                Exchange.checkReport(Exchange.write(detail,true),detail)
+                verifyPrintedReport(context,detail,expectedText=listOf("Экземплярыипартии","ценасейчас0.000295",
+                    "позамеру","расчётно","650.00"),sampleName="stock")
+            }
+            Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {test->
                 val payments=customerPaymentsExample(test)
                 Exchange.checkReport(Exchange.write(payments,true),payments)
                 verifyPrintedReport(context,payments,expectedText=listOf(
@@ -585,7 +591,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
             }
         }
         if(android.os.Build.VERSION.SDK_INT==34 && sampleName.isNotEmpty()) {
-            require(sampleName in listOf("materials-march","materials-april","revenue","profit"))
+            require(sampleName in listOf("materials-march","materials-april","revenue","profit","stock"))
             file.copyTo(java.io.File(context.cacheDir,sampleName+".pdf"),overwrite=true)
             java.io.File(context.cacheDir,sampleName+".xlsx").writeBytes(Exchange.write(report,true))
         }
@@ -742,5 +748,32 @@ internal suspend fun customerPaymentsExample(db:PilotDb):Snapshot {
     val report=RevenueExport("2024-02-01","2024-02-29",methods.first(),"one","Первый клиент").snapshot(db.analytics())
     check(report.table("Итоги").rows.drop(1).map {it[2]}==listOf("750.00","50.00","200.00","900.00","900.00"))
     check(report.table("Доли по сделкам").rows.map {it[2]}==listOf("200.00","700.00"))
+    return report
+}
+
+internal suspend fun stockPiecesExample(db:PilotDb):Snapshot {
+    db.journal().setup(Profile(),legacyWallets[0])
+    val cat=db.catalogDao()
+    cat.seed()
+    cat.addUnit(Measure("мг","Масса","0.000001",0))
+    val card=Variant("film","film",1,"Плёнка","0,000295","мг")
+    cat.createVariant(card,mapOf("material" to "ПВД","width" to "18","gauge" to "75"))
+    val stock=db.stockDao()
+    stock.savePlace(Place("s","Цех"))
+    stock.savePlace(Place("h","Другой склад"))
+    val from="2026-03-01"
+    val end="2026-03-31"
+    val length=LengthResult(number("4"),number("80"),null,"Замер")
+    val pair=stock.receive("in","film","s","2026-02-28","",START_STOCK,
+        listOf(Intake("4",40000,length),Intake("4",40000,length)))
+    stock.receive("other","film","h",from,"",START_STOCK,listOf(Intake("3")))
+    stock.issue("cut","s",end,USE,mapOf(pair.first() to "1.5"))
+    val model=db.analytics()
+    val report=stockStatement(model,StockExport(from,end,methods.first(),"s","Цех","По сумме"))
+    val pieces=report.table(STOCK_PIECES).rows
+    check(pieces.size==2 && pieces.map {it[4]}.toSet()==pair.toSet() && pieces.all {it[7]=="0.000295" && it[8]=="мг"})
+    check(report.table("Итоги").rows[1][2]=="650.00")
+    val units=requireNotNull(cat.catalog().priceUnits(card))
+    check(units.total(number("6.5"),card.price)==191750L)
     return report
 }

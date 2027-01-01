@@ -1421,4 +1421,16 @@ class ReportDbTest {
             check(db.exportAll()==live)
         }
     }
+
+    @Test fun physicalStockSampleMatchesPriceUnitsAndIndependentCost()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val report=stockPiecesExample(db)
+            val rows=report.table(STOCK_PIECES).rows.associateBy {it[2]}
+            check(rows.keys==setOf("2.5","4"))
+            check(rows.getValue("2.5")[6]!!.toBigDecimal().label()=="50")
+            check(rows.getValue("4")[5]!!.toBigDecimal().label()=="80")
+            Exchange.checkReport(Exchange.write(report,true),report)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
 }

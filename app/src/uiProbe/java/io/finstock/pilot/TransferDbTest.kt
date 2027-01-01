@@ -62,6 +62,9 @@ class TransferDbTest {
         }
         check(Exchange.checkReport(source,snap.copy(day="2026-04-03")).contains("2026-04-01"))
         Exchange.checkReport(edit("<v>-15.30</v>","<v>-15.3</v>"),snap)
+        Exchange.checkReport(edit("<v>-15.30</v>","<v>-1.53E+01</v>"),snap)
+        reject(edit("<v>-15.30</v>","<v>-1.531e1</v>"),"Долги · C2")
+        reject(edit("<v>-15.30</v>","<v>-1.53E999</v>"),"Долги · C2")
         Exchange.checkReport(edit("""<c r="E2" s="2" t="inlineStr"><is><t xml:space="preserve"></t></is></c>""",""),snap)
         reject(edit("<v>-15.30</v>","<v>-15.31</v>"),"Долги · C2")
         reject(edit("""t="n"><v>-15.30</v>""","""t="inlineStr"><is><t>-15.30</t></is>"""),"ожидается число")
@@ -610,5 +613,19 @@ class TransferDbTest {
                 break
             }
         }
+    }
+
+    @Test fun reportExponentsStayExactAndNeverConvertBackupIdentifiers() {
+        val cell="Экземпляры и партии · H2"
+        fun parse(text:String)=Exchange.cellNumber(text,true,cell)
+        check(parse("2.95E-04")=="0.000295")
+        check(parse("1e-12")=="0.000000000001")
+        check(parse("9.99999999999999E+14")=="999999999999999")
+        check(parse("0.00E+00")=="0")
+        for(text in listOf("1e-13","1e15","1.234567890123456E0","1e+99999","NaN","Infinity","=1E0","1e-")) {
+            val error=runCatching {parse(text)}.exceptionOrNull()
+            check(error is ImportIssue && cell in error.detail)
+        }
+        check(runCatching {Exchange.cellNumber("2.95E-04",false,cell)}.exceptionOrNull() is ImportIssue)
     }
 }

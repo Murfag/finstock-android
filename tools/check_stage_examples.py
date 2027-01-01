@@ -424,6 +424,31 @@ def verify_revenue(path):
         book.close()
 
 
+def verify_stock(path):
+    book = openpyxl.load_workbook(path)
+    try:
+        require(all(c.data_type not in ("f", "e") for sheet in book for row in sheet for c in row),
+                "Unexpected stock formula or error")
+        data = {sheet.title: [tuple(None if c.value == "" else c.value for c in row)
+                              for row in sheet] for sheet in book}
+        require("Другой склад" not in str(data), "Stock site filter")
+        rows = data["Экземпляры и партии"][1:]
+        require(len(rows) == 2 and len({row[4] for row in rows}) == 2, "Physical roll IDs")
+        lengths = {row[2]: row[5:7] for row in rows}
+        require(lengths == {2.5: (None, 50), 4: (80, None)}, "Estimated vs measured length")
+        for row in rows:
+            require(row[0] == "2026-03-31" and "Плёнка" in row[1] and "Цех" in row[1], "Stock date and site")
+            require(row[3] == "кг" and isinstance(row[4], str) and row[4], "Stock unit and ID")
+            require(isinstance(row[7], (float, int)) and Decimal(str(row[7])) == Decimal("0.000295")
+                    and row[8:] == ("мг", "2026-02-28", 4), "Price, unit and initial receipt")
+        amount = sum(Decimal(str(r[2])) * 1000000 * Decimal(str(r[7])) for r in rows)
+        require(amount == Decimal("1917.50") and book["Итоги"]["C3"].value == 650,
+                "Catalog price and remaining cost")
+        return data
+    finally:
+        book.close()
+
+
 def main(folder, excel=None):
     books = [folder / f"stage-{i}.xlsx" for i in range(3)]
     prices = [Decimal(60), Decimal(40), Decimal(20)]
@@ -439,6 +464,11 @@ def main(folder, excel=None):
     if excel is not None and not any(path.exists() for path in trials):
         trials = []
         print("SKIP trial workbooks absent in legacy desktop sample bundle")
+    stocks = [folder / "stock.xlsx"]
+    if excel is not None and not stocks[0].exists():
+        stocks = []
+        print("SKIP stock workbook absent in legacy desktop sample bundle")
+    stock = verify_stock(stocks[0]) if stocks else None
     profits = [folder / "profit.xlsx"]
     if excel is not None and not profits[0].exists():
         profits = []
@@ -457,10 +487,13 @@ def main(folder, excel=None):
             result.mkdir()
             subprocess.run(["soffice", "-env:UserInstallation=" + (root / "profile").as_uri(),
                             "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
-                            "--outdir", result, *books, cutoff, cards, *materials, *trials, *sales, *profits], timeout=120, check=True)
+                            "--outdir", result, *books, cutoff, cards, *materials, *trials, *sales, *profits, *stocks], timeout=120, check=True)
         else:
             require(not result.samefile(folder), "Use the directory of Excel copies")
         editor = "Excel" if excel else "Calc"
+        if stocks:
+            require(verify_stock(result / stocks[0].name) == stock, f"{editor} changed stock workbook")
+            print(f"PASS Android XLSX and {editor} stock.xlsx 6.5 kg, two IDs, price per mg, 650 RUB")
         if profits:
             require(verify_profit(result / profits[0].name) == profit, f"{editor} changed profit workbook")
             print(f"PASS Android XLSX and {editor} profit.xlsx gross 2200 before 1843 net 1693 personal 1743")
