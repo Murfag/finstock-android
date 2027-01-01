@@ -15,7 +15,8 @@ private data class CountedRoll(val kg:String,val metres:String="") {
 }
 
 data class NotebookCount(val title:String,val rolls:Boolean,val amounts:List<String>,
-                         val metres:List<String> = emptyList(),val salePrice:String="",val priceUnit:String="") {
+                         val metres:List<String> = emptyList(),val salePrice:String="",val priceUnit:String="",
+                         val priorStock:String="",internal val receiptIds:List<String> = emptyList()) {
     init { require(metres.isEmpty() || rolls && metres.size==amounts.size) }
     val priceLabel get()=if(salePrice.isEmpty()) "Цена продажи не указана"
         else "Цена продажи · "+salePrice.replace('.',',')+" ₽/"+priceUnit
@@ -62,15 +63,46 @@ data class NotebookCount(val title:String,val rolls:Boolean,val amounts:List<Str
     }
 }
 
+// A size match is a reason to review a receipt, not proof of a duplicate.
+// Only the built-in v1 templates have known dimension keys and units.
+private data class StockSize(val place:String,val type:String,val material:String,
+                             val width:String,val gauge:String,val length:String)
+
+private fun Catalog.stockSize(place:String,v:Variant):StockSize? {
+    if(v.version!=1 || v.type !in listOf("film","bag")) return null
+    val fields=values[v.id] ?: return null
+    val material=fields["material"]?.trim()?.takeIf {it.isNotEmpty()} ?: return null
+    fun dimension(key:String)=fields[key]?.let {number(it).label()}
+    return try {
+        val width=dimension("width") ?: return null
+        val gauge=dimension("gauge") ?: return null
+        val length=if(v.type=="bag") dimension("length") ?: return null else ""
+        StockSize(place,v.type,material,width,gauge,length)
+    } catch(e:IllegalArgumentException) {null}
+}
+
 internal suspend fun PilotDb.proposedCounts(key:String,rows:List<SourceRow>):Map<Int,NotebookCount> {
     val included=rows.filter {it.type==PRESENT}
     if(included.isEmpty()) return emptyMap()
-    val stock=stockDao()
-    val places=stock.places().associateBy {it.id}
-    val items=stock.items().associateBy {it.id}
-    val cards=catalogDao().catalog().variants.associateBy {it.id}
+    val cutoff=included.first().day
+    require(included.all {it.day==cutoff})
+    val catalog=catalogDao().catalog()
+    val stock=stockDao().snapshot(catalog)
+    val places=stock.places.associateBy {it.id}
+    val items=stock.items.associateBy {it.id}
+    val cards=catalog.variants.associateBy {it.id}
     val prefix="note-$key-"
-    val receipts=stock.moves().filter {it.action.startsWith(prefix) && it.reason==START_STOCK}.groupBy {it.action}
+    val receipts=stock.moves.filter {it.action.startsWith(prefix) && it.reason==START_STOCK}.groupBy {it.action}
+    // Exclude every new item, including other lines with the same size.
+    val staged=receipts.values.flatten().mapTo(hashSetOf()) {it.item}
+    val prior=if(staged.size==items.size) emptyMap() else stock.on(cutoff).mapNotNull {held->
+        if(held.quantity.signum()<=0 || held.item.id in staged) return@mapNotNull null
+        val size=catalog.stockSize(held.item.place,cards.getValue(held.item.variant)) ?: return@mapNotNull null
+        size to held.quantity
+    }.groupBy({it.first},{it.second}).mapValues {(size,quantities)->
+        val total=quantities.sumOf {it}.label()
+        if(size.type=="film") "${quantities.size} рул. · $total кг" else "$total шт"
+    }
     return included.associate {row->
         val lines=receipts.getValue(prefix+row.line)
         val first=items.getValue(lines.first().item)
@@ -86,7 +118,8 @@ internal suspend fun PilotDb.proposedCounts(key:String,rows:List<SourceRow>):Map
         val metres=if(rolls) lines.map {items.getValue(it.item).measured} else emptyList()
         // The price belongs to the catalog, never to acquisition cost or cash flows.
         val sale=number(card.price,2).setScale(2).toPlainString()
-        row.line to NotebookCount(title,rolls,amounts,metres,sale,card.priceUnit)
+        val previous=catalog.stockSize(first.place,card)?.let {prior[it]}.orEmpty()
+        row.line to NotebookCount(title,rolls,amounts,metres,sale,card.priceUnit,previous,lines.map {it.item})
     }
 }
 
@@ -105,6 +138,10 @@ internal data class PhysicalCount(val title:String,val rolls:Boolean,val value:S
 internal fun NotebookCountField(form:MigrationForm,line:Int,proposed:NotebookCount,direct:Boolean=false) {
     val entered=form.counts[line]
     Text(proposed.priceLabel)
+    if(proposed.priorStock.isNotEmpty()) {
+        Text("На складе до переноса · "+proposed.priorStock,style=MaterialTheme.typography.titleMedium)
+        Text("Совпали материал и размеры. Цвет, форма и цена могут отличаться. Проверьте, не внесли ли вы этот товар раньше. В поле сверки укажите только новую строку.")
+    }
     var open by remember(proposed) {mutableStateOf(false)}
     if(!direct && entered==null && !open) {
         TextButton({open=true}) {Text("Сверить наличие · "+proposed.summary())}
@@ -149,6 +186,7 @@ internal fun NotebookCounting(form:MigrationForm,migration:MigrationTrial,back:(
     val metreLine=nextCountLine(lines,index) {it in lengths.outstanding}
     val line=lines[index]
     val pending=nextCountLine(lines,index) {it !in entered}
+    val overlap=nextCountLine(lines,index) {counts.getValue(it).priorStock.isNotEmpty()}
     val problem=nextCountLine(lines,index) {it in issues}
     key(line) {
         Sheet {
@@ -161,6 +199,7 @@ internal fun NotebookCounting(form:MigrationForm,migration:MigrationTrial,back:(
             if(index>0) OutlinedButton({index--}) {Text("Предыдущая позиция")}
             if(pending!=null && pending!=index) TextButton({index=pending}) {Text("К непроверенной позиции")}
             if(problem!=null && problem!=index) TextButton({index=problem}) {Text("К расхождению")}
+            if(overlap!=null && overlap!=index) TextButton({index=overlap}) {Text("К совпадению на складе")}
             if(line in lengths.outstanding) Text("Метраж этой строки ещё не сверен")
             if(metreLine!=null && metreLine!=index) TextButton({index=metreLine}) {Text("К несверенному метражу")}
             if(issues.keys.any {it !in counts})

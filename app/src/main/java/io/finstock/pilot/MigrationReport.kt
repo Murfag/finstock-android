@@ -32,9 +32,23 @@ internal fun MigrationForm.trialReport():Snapshot {
     fun lines(name:String,items:List<String>) {
         tables+=TableData(name,listOf("Запись"),items.map {listOf(it)})
     }
+    // A fresh sandbox allocates fresh item IDs. Only in the portable report,
+    // address proposed items by source line and ordinal. Never mask existing
+    // inventory IDs or alter the exact snapshot used by the restore check.
+    val proposedIds=buildMap {
+        for((line,count) in stage.counts) count.receiptIds.forEachIndexed {index,id->
+            put(id,"строка № $line · экземпляр "+(index+1))
+        }
+    }
+    fun portable(text:String):String {
+        if(proposedIds.isEmpty() || !(text.startsWith("Экземпляр · ") || text.startsWith("Стало · Экземпляр · "))) return text
+        val id=text.substringAfterLast(" · ")
+        val label=proposedIds[id] ?: return text
+        return text.dropLast(id.length)+label
+    }
     lines("До переноса",stage.totals.subList(1,split))
-    lines("После переноса",stage.totals.drop(split+1))
-    lines("Изменения",stage.changes)
+    lines("После переноса",stage.totals.drop(split+1).map(::portable))
+    lines("Изменения",stage.changes.map(::portable))
     fun status(value:String?,old:Boolean,ok:Boolean)=when {
         value==null->"Без сверки"
         old->"Проверить заново"
@@ -80,6 +94,11 @@ internal fun MigrationForm.trialReport():Snapshot {
                 }
                 listOf(line.toString(),item.title,item.summary(),entry?.value ?: "—",item.salePrice,item.priceUnit,state)
             })
+        val overlaps=stage.counts.toSortedMap().mapNotNull {(line,item)->
+            if(item.priorStock.isBlank()) null else listOf(line.toString(),item.title,item.priorStock,item.summary())
+        }
+        if(overlaps.isNotEmpty()) tables+=TableData("На складе до пробы",
+            listOf("Строка","Позиция в блокноте","Тот же материал и размер до переноса (не суммировать)","Добавится"),overlaps)
         val removed=(issues.keys-stage.counts.keys).sorted().map {"Строка · "+it}
         if(removed.isNotEmpty()) lines("Вне текущей пробы",removed)
         val rolls=stage.counts.toSortedMap().flatMap {(line,item)->

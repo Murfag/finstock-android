@@ -1987,12 +1987,19 @@ class MigrationDbTest {
             check(form.readyToApply())
             val file=Exchange.write(form.trialReport(),true)
             db.compareTrialReport(form,first,file)
+            val repeat=db.migrate(context,source,false,opts)
+            form.result=repeat
+            check(repeat.counts.getValue(2).receiptIds!=stock.receiptIds)
+            check(form.trialReport().table("После переноса").rows.any {it.single()?.endsWith("строка № 2 · экземпляр 1")==true})
+            db.compareTrialReport(form,repeat,file)
+            form.approved=true
+            check(form.readyToApply())
             val edit=mapOf(2 to line.replace("280р","280,01р"))
             val next=db.migrate(context,source,false,opts.copy(edits=edit))
             form.result=next
             check(!form.readyToApply() && form.coverage().matched==2 && form.lengthCoverage().verified==2)
             val mismatch=runCatching {db.compareTrialReport(form,next,file)}.exceptionOrNull()
-            check(mismatch is ImportIssue && "Наличие · E2" in mismatch.detail)
+            check(mismatch is ImportIssue && "Наличие · E2" in mismatch.detail) {mismatch.toString()}
             val revised=form.trialReport()
             check(revised.table("Наличие").rows.map {it[4]}==listOf("280.01","285.50"))
             db.compareTrialReport(form,next,Exchange.write(revised,true))
@@ -2101,6 +2108,62 @@ class MigrationDbTest {
             val summary=form.trialReport().table("Итоги").rows.associate {it.first() to it.last()}
             check(summary["Сверено по метражу"]=="2" && summary["Обязательная сверка метража"]=="Да")
             check(form.canApprove() && !form.approved && db.stockDao().items().isEmpty())
+        }
+    }
+
+    @Test fun priorStockIsComparedOnceAtCutoffWithoutCombiningNewReceipts()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val c=db.catalogDao()
+            c.seed()
+            c.createVariant(Variant("v","film",1,"Свой рулон","215","кг"),
+                mapOf("material" to "ПНД","width" to "14","gauge" to "45"))
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Склад"))
+            stock.savePlace(Place("b","Дом"))
+            stock.receive("one","v","s",opts.day,"А",START_STOCK,listOf(Intake("5"),Intake("7")))
+            stock.receive("other","v","b",opts.day,"Б",START_STOCK,listOf(Intake("8")))
+            stock.receive("future","v","s","2026-12-31","В",START_STOCK,listOf(Intake("9")))
+            val before=db.exportAll()
+            val raw="ПНД Белая\n14см45мк 280р/кг 4кг(190м)\n14см45мк 290р/кг 5кг\n17см45мк 220р/кг 2кг"
+            val stage=db.migrate(context,raw,false,opts)
+            val form=MigrationForm().apply {result=stage}
+            val item=stage.counts.getValue(2)
+            check(item.priorStock=="2 рул. · 12 кг" && item.summary()=="1 рул. · 4 кг")
+            check(item.difference("4(190)")==null && item.difference("4;5;7")!=null)
+            check(stage.counts.getValue(3).priorStock==item.priorStock)
+            check(stage.counts.getValue(4).priorStock.isEmpty())
+            val book=form.trialReport()
+            val rows=book.table("На складе до пробы").rows
+            check(rows.map {it[0]}==listOf("2","3") && rows.all {it[2]==item.priorStock})
+            db.compareTrialReport(form,stage,Exchange.write(book,true))
+            val kept=db.migrate(context,raw,false,opts.copy(ignored=setOf(2,3)))
+            form.result=kept
+            check(form.trialReport().sheets.none {it.name=="На складе до пробы"})
+            check(db.exportAll()==before)
+            db.replace(kept.trial)
+            check(stock.items().size==5 && stock.snapshot(c.catalog()).on(opts.day).size==4)
+        }
+    }
+
+    @Test fun priorBagsRequireMatchingLengthMaterialAndWarehouse()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val c=db.catalogDao()
+            c.seed()
+            c.createVariant(Variant("v","bag",1,"Свой пакет","5","шт"),
+                mapOf("material" to "ПВД","width" to "18","length" to "43","gauge" to "65"))
+            val stock=db.stockDao()
+            stock.savePlace(Place("s","Склад"))
+            stock.receive("one","v","s",opts.day,"А",START_STOCK,listOf(Intake("25"),Intake("10")))
+            val line="ПВД 18см*43см 65мк 70шт 3,74р."
+            val raw=listOf("Пакет",line,line.replace("43см","44см"),line.replace("ПВД","ПНД")).joinToString("\n")
+            val stage=db.migrate(context,raw,false,opts)
+            check(stage.counts.toSortedMap().values.map {it.priorStock}==listOf("35 шт","",""))
+            check(stage.counts.getValue(2).difference("70")==null)
+            val elsewhere=db.migrate(context,raw,false,opts.copy(place="Дом"))
+            check(elsewhere.counts.size==3 && elsewhere.counts.values.all {it.priorStock.isEmpty()})
+            check(stock.items().size==2 && stock.places().size==1)
         }
     }
 }

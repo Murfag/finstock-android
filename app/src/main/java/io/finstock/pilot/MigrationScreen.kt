@@ -318,6 +318,12 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         Text("Строки на сверку останутся в архиве. Их суммы и количества не включены в остатки.")
         if(migration.valuations.isNotEmpty()) ReviewCurrencies(form,migration.valuations,recheck)
         if(edit && (migration.counts.isNotEmpty() || form.counts.isNotEmpty())) {
+            val overlaps=remember(migration) {migration.counts.filterValues {it.priorStock.isNotEmpty()}.keys.sorted()}
+            if(overlaps.isNotEmpty()) {
+                Text("Проверьте возможные повторы · строк "+overlaps.size,style=MaterialTheme.typography.titleMedium)
+                Text("На этом складе уже есть товар того же материала и размера. Проверьте строки в сверке наличия. Повторы можно исключить вручную. При переносе количества сложатся.")
+                Text("Строки № "+overlaps.take(10).joinToString(", ")+if(overlaps.size>10) "…" else "")
+            }
             val problems=form.countProblems()
             Text("Контроль наличия · введено "+form.counts.size+" · расхождений "+problems.size)
             Text("Для сверки выберите «Остатки» и нужную строку. Контрольные значения необязательны и не меняют склад.")
