@@ -161,7 +161,7 @@ def verify_balances(path):
         book.close()
 
 
-def verify_cards(path):
+def verify_cards(path, allow_legacy=False):
     book = openpyxl.load_workbook(path)
     try:
         rows = list(book["Кредитные карты на дату"].rows)
@@ -192,6 +192,23 @@ def verify_cards(path):
                     require(amount.data_type == "n" and Decimal(str(amount.value)) == Decimal(value),
                             "Wrong credit or gap")
                 checked[(account, label)] = amount.value
+        days = "Зачисления по выпискам"
+        if days not in book.sheetnames and allow_legacy:
+            print("SKIP daily card credits absent in legacy desktop sample")
+            return checked
+        daily = list(book[days].rows)
+        require(len(daily) == 3 and tuple(c.value for c in daily[0]) ==
+                ("Дата", "Показатель", "Сумма", "Валюта", "Карта", "Конец периода", "С начала выписки",
+                 "Код счёта", "Обязательный платёж", "Сумма для льготы"), "Daily credits layout")
+        for row, date, amount, total, mandatory, grace in (
+                (daily[1], "2024-02-01", 100, 100, None, None),
+                (daily[2], "2024-02-20", 800, 900, "Сумма набрана 20.02.2024 · позже срока на 19 дн.",
+                 "Сумма набрана 20.02.2024 · в день срока")):
+            values = tuple(c.value for c in row)
+            require(values == (date, "Зачислено за день", amount, "RUB", "Карта", "2024-01-31",
+                               total, "c", mandatory, grace), "Daily credit timing or total")
+            require(row[2].data_type == row[6].data_type == "n", "Daily credits must remain numeric")
+            checked[("day", date)] = values
         return checked
     finally:
         book.close()
@@ -406,7 +423,7 @@ def main(folder, excel=None):
     cutoff = folder / "balances.xlsx"
     verified = verify_balances(cutoff)
     cards = folder / "cards.xlsx"
-    statements = verify_cards(cards)
+    statements = verify_cards(cards, allow_legacy=excel is not None)
     materials = [folder / f"materials-{month}.xlsx" for month in ("march", "april")]
     carried = verify_materials(materials)
     trials = [folder / name for name in ("trial-accounts.xlsx", "trial-rolls.xlsx")]
@@ -445,6 +462,8 @@ def main(folder, excel=None):
         for name, before in checked.items():
             require(verify_trial(result / name, allow_legacy=excel is not None) == before, f"{editor} changed {name}")
             print(f"PASS Android XLSX and {editor} {name} all cells and numeric controls")
+        if ("day", "2024-02-20") in statements:
+            print(f"PASS Android XLSX and {editor} daily card credits 100 + 800, both thresholds, 19 days")
         converted = verify_materials([result / p.name for p in materials])
         for i, (before, after) in enumerate(zip(carried, converted)):
             for j, (left, right) in enumerate(zip(before, after)):
@@ -452,7 +471,7 @@ def main(folder, excel=None):
                     require(x == y, f"{editor} changed {materials[i].name} row {j} column {col}: {x!r} -> {y!r}")
         require(converted == carried, f"{editor} changed material table dimensions")
         print(f"PASS Android XLSX and {editor} materials: March 50 pending, April -57 profit, one issue, stock +100 -50 once")
-        require(verify_cards(result / cards.name) == statements, f"{editor} changed card statements")
+        require(verify_cards(result / cards.name, allow_legacy=excel is not None) == statements, f"{editor} changed card statements")
         print(f"PASS Android XLSX and {editor} cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
         require(verify_balances(result / cutoff.name) == verified, f"{editor} changed balances or document links")
         sections = len(verified)

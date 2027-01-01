@@ -655,6 +655,42 @@ class LedgerTest {
         }
     }
 
+    @Test fun statementCreditDaysGroupByPostingDayAndReopenAfterCancellation()=runBlocking {
+        val c=Contract("cc",1,CREDIT,"bank","2024-01-01","2024-01-31",
+            minimumDue=35000,due="2024-02-28",graceAmount=90000,graceDate="2024-03-01")
+        open("credit-days").use {db->
+            val dao=db.journal()
+            dao.setup(Profile(),Wallet("cc","Карта","RUB",-100000,c.start,type=CREDIT),
+                Wallet("bank","Счёт","RUB",150000,c.start))
+            dao.saveContract(c)
+            dao.settle("cc",1,c.end,c.graceDate,50000,109,"Первый ввод")
+            dao.settle("cc",1,c.end+"/2",c.due,10000,100,"За февраль")
+            dao.settle("cc",1,c.end+"/3",c.graceDate,30000,250,"Второй перевод")
+            val book=dao.ledger()
+            val first=CreditDay(c.due,10000,10000,false,false)
+            val early=book.cardCalendar("2024-02-29").single()
+            check(early.days==listOf(first) && early.mandatory.gap==25000L)
+            val settled=book.cardCalendar("2024-03-12").single()
+            check(settled.days==listOf(first,CreditDay(c.graceDate,80000,90000,true,true)))
+            check(settled.mandatory.completion(c.graceDate)=="Сумма набрана 01.03.2024 · позже срока на 2 дн.")
+            check(settled.grace.completion(c.graceDate)=="Сумма набрана 01.03.2024 · в день срока")
+            check(book==dao.ledger())
+            dao.commit(requireNotNull(book.payment("cc",c.end+"/3")).edit(),true)
+            val corrected=dao.ledger().cardCalendar(c.graceDate).single()
+            check(corrected.days.last()==CreditDay(c.graceDate,50000,60000,true,false))
+            check(corrected.grace.gap==30000L && corrected.mandatory.gap==25000L)
+        }
+    }
+
+    @Test fun statementCompletionKeepsUnknownZeroAndEarlyTargetsDistinct() {
+        val t=StatementTarget(10000L,"2024-03-01",0L,null)
+        check(t.completion("2024-02-29")=="Сумма набрана 29.02.2024 · до срока")
+        check(t.copy(due="").completion("2024-02-29")=="Сумма набрана 29.02.2024")
+        check(t.copy(amount=null).completion(null)==null)
+        check(t.copy(amount=0).completion(null)=="Платёж не требуется по указанной сумме")
+        check(t.copy(remaining=100L).completion(null)==null)
+    }
+
     @Test fun cardCalendarSeparatesLateMoneyAndUnknownTermsAcrossWallets()=runBlocking {
         val jan=Contract("a",1,CREDIT,"bank","2024-01-01","2024-01-31",
             minimumDue=30000,due="2024-02-04",graceAmount=70000,graceDate="2024-02-12")

@@ -14,12 +14,48 @@ internal data class StatementReview(
     val wallet:Wallet, val terms:Contract, val credited:Long,
     val mandatory:StatementTarget, val grace:StatementTarget, val payments:List<Posted>
 ) {
+    // Posting order within a day is not guaranteed, especially after import.
+    // Compute each crossing once, after grouping the net credits by day.
+    val days:List<CreditDay> by lazy {
+        val daily=sortedMapOf<String,Long>()
+        for(payment in payments) {
+            val date=payment.revision.day
+            val value=requireNotNull(payment.received)
+            require(value>0L)
+            daily[date]=Math.addExact(daily[date] ?: 0L,value)
+        }
+        var running=0L
+        daily.map { (date,value)->
+            val before=running
+            running=Math.addExact(before,value)
+            fun reached(target:StatementTarget)=target.amount?.let {it>before && it<=running}==true
+            CreditDay(date,value,running,reached(mandatory),reached(grace))
+        }.also {check(running==credited)}
+    }
     val needsReview get()=mandatory.needsReview || grace.needsReview
     val missedDeadline get()=(mandatory.gap ?: 0L)>0 || (grace.gap ?: 0L)>0
     fun creditedAt(target:StatementTarget,through:String):Long? =
         target.due.takeIf {it.isNotEmpty() && it<=through}?.let {payments.creditedThrough(it)}
     val firstOpenDate get()=listOf(mandatory,grace)
         .filter {it.needsReview && it.due.isNotEmpty()}.minOfOrNull {it.due}
+}
+
+internal data class CreditDay(val date:String,val amount:Long,val total:Long,
+                              val metMandatory:Boolean,val metGrace:Boolean)
+
+// Compare calendar dates only. This is not a decision on the bank's grace period.
+internal fun StatementTarget.completion(day:String?):String? {
+    if(amount==null) return null
+    if(amount==0L) return "Платёж не требуется по указанной сумме"
+    if(day==null) return null
+    val label="Сумма набрана "+dateLabel(day)
+    if(due.isEmpty()) return label
+    val days=LocalDate.parse(day).toEpochDay()-LocalDate.parse(due).toEpochDay()
+    return label+when {
+        days==0L -> " · в день срока"
+        days<0L -> " · до срока"
+        else -> " · позже срока на "+days+" дн."
+    }
 }
 
 // Date filters payments and period starts. A correction replaces the

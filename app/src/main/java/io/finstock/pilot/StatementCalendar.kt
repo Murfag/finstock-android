@@ -77,6 +77,12 @@ private fun BankCheck(row:StatementReview,through:String) {
     TextButton({show=!show}) {Text(if(show) "Скрыть сверку" else "Сверить зачисления с банком")}
     if(!show) return
     Text("Сравните сумму всех зачислений по этой выписке с начала периода до каждой даты включительно. Сверка временная, платежи не создаются.")
+    if(row.days.isNotEmpty()) {
+        Text("Зачисления за день и с начала выписки без комиссий",style=MaterialTheme.typography.titleSmall)
+        ReportPage(row.days) {day->
+            Text(dateLabel(day.date)+" · за день "+display(day.amount)+" · всего "+display(day.total)+" "+row.wallet.currency)
+        }
+    }
     val totals=remember(row,through) {
         buildMap {
             put(through,row.credited)
@@ -97,16 +103,17 @@ internal fun StatementAmounts(row:StatementReview,through:String) {
     val c=row.terms
     Text("Период "+dateLabel(c.start)+" – "+dateLabel(c.end))
     Text("Зачислено на "+dateLabel(through)+" · "+display(row.credited)+" "+row.wallet.currency)
-    Deadline("Обязательный платёж",row.mandatory,row.wallet.currency)
-    Deadline("Для льготы",row.grace,row.wallet.currency)
+    Deadline("Обязательный платёж",row.mandatory,row.wallet.currency,row.days.firstOrNull {it.metMandatory}?.date)
+    Deadline("Для льготы",row.grace,row.wallet.currency,row.days.firstOrNull {it.metGrace}?.date)
 }
 
 @Composable
-private fun Deadline(title:String,t:StatementTarget,currency:String) {
+private fun Deadline(title:String,t:StatementTarget,currency:String,met:String?) {
     val amount=t.amount?.let {display(it)+" "+currency} ?: "сумма неизвестна"
     val date=if(t.due.isEmpty()) "срок не указан" else "до "+dateLabel(t.due)+" включительно"
     Text(title+" · "+amount+" · "+date,style=MaterialTheme.typography.titleSmall)
     t.remaining?.let {Text("Осталось на выбранную дату · "+display(it)+" "+currency)}
+    t.completion(met)?.let {Text(it)}
     t.gap?.let {gap->
         if(gap==0L) Text("К "+dateLabel(t.due)+" сумма внесена")
         else Text("На "+dateLabel(t.due)+" не хватало "+display(gap)+" "+currency,

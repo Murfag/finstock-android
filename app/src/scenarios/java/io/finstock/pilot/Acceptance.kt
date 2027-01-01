@@ -554,7 +554,8 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
             } finally {bitmap.recycle()}
             if(android.os.Build.VERSION.SDK_INT>=35) {
                 val compact=text.filterNot {it.isWhitespace()}.toString()
-                val expected=if(cards) listOf("Кредитныекартынадату","RUB","USD","250.00","12.25","Нетданных",
+                val expected=if(cards) listOf("Кредитныекартынадату","Зачисленияповыпискам","сначалавыписки900.00",
+                    "позжесрокана19дн.","вденьсрока","RUB","USD","250.00","12.25","Нетданных",
                     "суммынескладывать","срокнеуказан") else if(expectedText.isNotEmpty()) expectedText else if(balances)
                     listOf("Налогинадату","Остаткипоналогам","200.00","77.50","45.70","tax-a","tax-l",
                         "Сводка·Клиент","Сводка·Город","Сводка·Канал","Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
@@ -648,6 +649,12 @@ private suspend fun verifyCardDates(context:Context) {
         check(obligations.size==6 && obligations.first()[2]=="100.00")
         check(obligations.none {it[1]=="Для льготы · недоставало в срок"})
         val full=statementRows(stats,c.graceDate,c.graceDate,methods.first())
+        val days=full.table(CARD_DAYS).rows
+        check(days.map {it[0]}==listOf(c.due,c.graceDate))
+        check(days.map {it[2]}==listOf("100.00","800.00") && days.map {it[6]}==listOf("100.00","900.00"))
+        check(days.first().drop(8)==listOf(null,null))
+        check(days.last().drop(8)==listOf("Сумма набрана 20.02.2024 · позже срока на 19 дн.",
+            "Сумма набрана 20.02.2024 · в день срока"))
         Exchange.checkReport(Exchange.write(full,true),full)
         verifyPrintedReport(context,full,cards=true)
         if(android.os.Build.VERSION.SDK_INT==34)

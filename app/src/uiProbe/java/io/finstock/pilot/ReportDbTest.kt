@@ -763,13 +763,17 @@ class ReportDbTest {
             val paid=a.book.cardCalendar(c.graceDate).single()
             check(paid.payments.single().fee==175L && paid.credited==50000L)
             check(paid.payments.single()==a.book.payment(c.wallet,c.end))
+            check(report(c.due).sheets.none {it.name==CARD_DAYS})
+            val detail=report(c.graceDate).table(CARD_DAYS).rows.single()
+            check(detail.take(7)==listOf("2024-02-06","Зачислено за день","500.00","RUB","Личная карта",c.end,"500.00"))
+            check(detail[8]=="Сумма набрана 06.02.2024 · позже срока на 4 дн." && detail[9]==null)
             val before=report(c.due).table(table)
             check(before.rows.map {it[2]}==listOf("0.00","500.00","500.00","500.00","700.00","700.00"))
             val after=report(c.graceDate).table(table)
             check(after.rows.map {it[2]}==listOf("500.00","500.00","0.00","500.00","700.00","200.00","200.00"))
             check(after.rows.all {it[0]==c.graceDate && it[3]=="RUB" && it[5]==c.end && it[7]==c.wallet})
             val customer=report(c.graceDate,"buyer")
-            check(customer.sheets.none {it.name==table})
+            check(customer.sheets.none {it.name==table || it.name==CARD_DAYS})
             check(customer.sheets.none {sheet->sheet.rows.any {row->row.any {it?.contains("Личная карта")==true}}})
         }
     }

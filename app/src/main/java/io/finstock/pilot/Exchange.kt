@@ -65,6 +65,7 @@ object Exchange {
     internal fun reportNumber(table:TableData,column:Int,value:String):String? {
         val header=table.columns[column]
         if(numeric(header,value)) return value
+        if(table.name==CARD_DAYS && header=="С начала выписки" && money.matches(value)) return value
         val measure=productionMeasures[table.name]?.contains(header)==true ||
             table.name=="Рулоны" && (header=="Вес, кг" || header=="Длина, м")
         val amount=table.name=="Счета" && header in accountAmounts ||

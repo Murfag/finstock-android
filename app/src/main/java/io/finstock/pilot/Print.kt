@@ -233,7 +233,10 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     }
     if(client.isEmpty()) {
         val cards=a.book.cardCalendar(last)
-        if(cards.isNotEmpty()) sheets.add(cardTable(last,cards))
+        if(cards.isNotEmpty()) {
+            sheets.add(cardTable(last,cards))
+            cardDays(cards)?.let {sheets.add(it)}
+        }
     }
     if(work!=null && work.entries.isNotEmpty()) {
         sheets.add(TableData("Журнал работ",listOf("Дата","Вид работы","Минуты","Основание","Комментарий","Код записи"),
@@ -245,6 +248,21 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
 }
 
 private const val CARD_SHEET="Кредитные карты на дату"
+internal const val CARD_DAYS="Зачисления по выпискам"
+
+private fun cardDays(cards:List<StatementReview>):TableData? {
+    val rows=cards.flatMap {card->
+        card.days.map {d->
+            listOf(d.date,"Зачислено за день",display(d.amount).replace(',','.'),card.wallet.currency,
+                card.wallet.name,card.terms.end,display(d.total).replace(',','.'),card.wallet.id,
+                if(d.metMandatory) card.mandatory.completion(d.date) else null,
+                if(d.metGrace) card.grace.completion(d.date) else null)
+        }
+    }
+    if(rows.isEmpty()) return null
+    return TableData(CARD_DAYS,listOf("Дата","Показатель","Сумма","Валюта","Карта","Конец периода",
+        "С начала выписки","Код счёта","Обязательный платёж","Сумма для льготы"),rows)
+}
 
 // Keep one credit per statement. Both targets compare against that same
 // amount, so neither a cross-target nor a cross-currency sum is meaningful.
@@ -362,7 +380,11 @@ fun printReport(s:Snapshot):ByteArray {
             val rows=if(table.name=="Итоги") table.rows.drop(1) else table.rows
             if(rows.isEmpty()) title(table)
             for((i,line) in rows.withIndex()) {
-                val label=if(table.name==CARD_SHEET) {
+                val label=if(table.name==CARD_DAYS) {
+                    listOfNotNull(line[4],line[3],"выписка "+line[5],"с начала выписки "+line[6],
+                        line[8]?.let {"обязательный платёж · "+it},
+                        line[9]?.let {"для льготы · "+it}).joinToString(" · ").replace('\n',' ')
+                } else if(table.name==CARD_SHEET) {
                     val deadline=if(line[1]=="Зачислено") "" else " · срок "+(line[6] ?: "не указан")
                     (line[4]+" · "+line[3]+" · "+line[5]+" · "+line[1]+deadline).replace('\n',' ')
                 } else listOf(line[1],line[3],line.getOrNull(4)).filterNot {it.isNullOrBlank()}.joinToString("  ").replace('\n',' ')
