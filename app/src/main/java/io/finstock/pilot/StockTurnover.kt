@@ -57,8 +57,8 @@ internal fun Analytics.stockTurnover(first:String,last:String,method:String):Sto
     return StockTurnover(incoming,outgoing,arrivals,departures,routes)
 }
 
-private fun Analytics.routeName(arrival:StockMove):String {
-    require(arrival.reason==SITE_IN)
+internal fun Analytics.routeName(arrival:StockMove):String {
+    require(arrival.reason==SITE_IN || arrival.reason==RELOCATE)
     return places.getValue(arrival.fromPlace).name+" → "+places.getValue(arrival.place).name
 }
 

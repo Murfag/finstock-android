@@ -54,7 +54,7 @@ internal fun Analytics.materialPeriod(first:String,last:String,method:String):Ma
             val unit=sales.stock.catalog.typeOf(variant).unit
             val qty=(number(m.before)-number(m.after)).label()
             val title="Партия "+c.batch+" · этап "+c.stage+" · "+variant.name+" · "+qty+" "+unit+
-                " · "+places.getValue(item.place).name+" · "+item.id
+                " · "+places.getValue(m.place).name+" · "+item.id
             val row=Figure(m.day,title,valuation.movements[m.id],c.id,origin=ReportOrigin.LOSS,materialMove=m.id)
             if(m.day<first) opening.add(row) else issued.add(row)
             if(c.day<=last) confirmed.add(row.copy(day=c.day,title=title+" · расход "+dateLabel(m.day)))
@@ -128,7 +128,7 @@ internal fun MaterialSource(a:Analytics,initial:IssueKey,method:String,end:Strin
         val ready=result
         if(ready==null) LinearProgressIndicator()
         else ready.fold({(trail,inputs)->
-            TraceBody(trail,method)
+            TraceBody(a,trail,method)
             trail.made?.let {stage->
                 Text("Выпуск "+dateLabel(stage.day)+" · партия "+stage.batch+" · этап "+stage.stage)
                 ReportPage(inputs) {line->
@@ -144,11 +144,12 @@ internal fun MaterialSource(a:Analytics,initial:IssueKey,method:String,end:Strin
 }
 
 @Composable
-private fun TraceBody(trail:IssueTrace,method:String) {
+private fun TraceBody(a:Analytics,trail:IssueTrace,method:String) {
     val m=trail.move
     Text("Списание "+dateLabel(m.day)+" · "+m.before+" → "+m.after+" "+trail.unit,
         style=MaterialTheme.typography.titleMedium)
     Text("Экземпляр "+m.item,style=MaterialTheme.typography.bodySmall)
+    Text("Место списания · "+a.places.getValue(m.place).name)
     Text("Движение "+m.id)
     Text("Оценка списания · "+method+" · "+rubles(trail.selected))
     Text("Стоимость по экземпляру · "+rubles(trail.physical))
@@ -160,9 +161,14 @@ private fun TraceBody(trail:IssueTrace,method:String) {
     Text("История экземпляра до выбранного списания включительно")
     Text("Для каждого движения указана стоимость по экземпляру.")
     ReportPage(trail.history) {event->
-        Text(dateLabel(event.day)+" · "+event.reasonLabel+" · "+event.before+" → "+event.after+" "+trail.unit+
-            " · "+rubles(event.amount))
-        Text("Основание · "+event.reference.ifBlank {event.action},style=MaterialTheme.typography.bodySmall)
+        if(event.reason==RELOCATE) {
+            Text(dateLabel(event.day)+" · "+a.routeName(event)+" · "+event.after+" "+trail.unit)
+            Text("Основание · "+event.action,style=MaterialTheme.typography.bodySmall)
+        } else {
+            Text(dateLabel(event.day)+" · "+event.reasonLabel+" · "+event.before+" → "+event.after+" "+trail.unit+
+                " · "+rubles(event.amount))
+            Text("Основание · "+event.reference.ifBlank {event.action},style=MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

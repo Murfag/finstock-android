@@ -439,6 +439,53 @@ class WorkshopDbTest {
         }
     }
 
+    @Test fun delayedLossUsesIssueSiteEvenAfterRemainderWentBack()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            val stock=db.stockDao()
+            stock.savePlace(Place("a","Склад"))
+            stock.savePlace(Place("b","Цех"))
+            cat.createVariant(Variant("film","film",1,"Плёнка","","кг"),
+                mapOf("width" to "15","gauge" to "50","material" to "ПВД"))
+            cat.createVariant(Variant("bag","pack",1,"Пакет","","шт"),emptyMap())
+            val issue="2026-03-31"
+            val confirmation="2026-04-02"
+            val roll=stock.receive("first","film","a",issue,"",START_STOCK,listOf(Intake("4",4000L))).single()
+            suspend fun move(id:String,from:String,to:String,date:String) {
+                val s=stock.snapshot(cat.catalog())
+                stock.relocate(Relocation(id,s.places.single {it.id==from},s.places.single {it.id==to},date,s.active()))
+            }
+            move("there","a","b",issue)
+            val rules=listOf(Rule(role=STAGE,name="Нарезка"),
+                Rule(role=INPUT,name="Плёнка",variant="film",unit="кг",formula="1"),
+                Rule(role=OUTPUT,name="Пакеты",variant="bag",unit="шт",formula="10"))
+            db.recipeDao().save(ProcessPlan(Recipe("cut",0,"Раскрой"),rules),stock.snapshot(cat.catalog()),"b","1",false)
+            val batch=Production("p","cut",1,"1","b","b")
+            val work=Workshop(db)
+            work.start(batch)
+            work.finish(batch,Completion("lost","p",1,confirmation,100,"Брак",totalLoss=true),
+                listOf(Usage("lost",roll,"1")),emptyList(),issue)
+            move("back","b","a","2026-04-01")
+            val a=db.analytics()
+            for(method in methods) {
+                val march=a.materialPeriod(issue,issue,method)
+                val april=a.materialPeriod("2026-04-01",confirmation,method)
+                val pending=march.closing.single()
+                val trace=a.issueTrace(pending,method,confirmation)
+                check(trace.history.map {it.place}==listOf("a","b","b"))
+                check(a.routeName(trace.history[1])=="Склад → Цех")
+                check(listOf(pending,march.issued.single(),april.opening.single(),april.confirmed.single())
+                    .all {it.title.contains(" · Цех · "+roll) && it.value==1000L})
+                check(march.impact.isEmpty() && april.impact.sumKnown()== -1100L)
+                val file=statementRows(a,issue,issue,method)
+                check(file.table("Сырьё до закрытия этапа").rows.single()[1]!!.contains(" · Цех · "+roll))
+                check(file.table(STOCK_ROUTES).rows.single()[3]=="move/there")
+                check(a.closing(method,confirmation).stockValues["film" to "a"]==3000L)
+            }
+        }
+    }
+
     @Test fun productionPricesTransferredFilmAndKeepsOriginalOutputSiteInReports()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
             val cat=db.catalogDao()
