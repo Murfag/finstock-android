@@ -408,3 +408,57 @@ internal fun remainderChoices(row:SourceRow,value:String):List<UsageChoice> {
         }
     }.getOrDefault(emptyList())
 }
+
+internal data class NotebookDay(val line:Int,val month:Int,val day:Int) {
+    fun inYear(year:Int)=LocalDate.of(year,month,day)
+    val caption get()=day.toString().padStart(2,'0')+"."+month.toString().padStart(2,'0')
+}
+
+internal data class NotebookDates(val headings:List<NotebookDay>,val untilLine:Int) {
+    val first get()=headings.first()
+    val last get()=headings.last()
+    fun corrected(year:Int,cutoff:String):Map<Int,String> {
+        require(year in 1900..2200)
+        val limit=LocalDate.parse(cutoff)
+        return headings.associate {day->
+            val date=day.inYear(year)
+            require(date<=limit)
+            day.line to day.caption+"."+year
+        }
+    }
+}
+
+// Split on backward dates, explicit years and manual choices. A split is
+// only a prompt to check the source, never an inference that a year changed.
+internal fun notebookDates(rows:List<SourceRow>,edits:Map<Int,String>,ignored:Set<Int>):List<NotebookDates> {
+    val groups=mutableListOf<NotebookDates>()
+    val days=mutableListOf<NotebookDay>()
+    fun finish(until:Int) {
+        if(days.isNotEmpty()) groups.add(NotebookDates(days.toList(),until))
+        days.clear()
+    }
+    for(row in rows) {
+        val original=cleanNote(row.raw)
+        val current=cleanNote(edits[row.line] ?: row.raw)
+        val mark=dateMark.matchEntire(current)
+        if(mark==null) {
+            if(uncertainDate.matches(current) || dateMark.matches(original)) finish(row.line)
+            continue
+        }
+        if(row.line in edits || row.line in ignored || mark.groupValues[3].isNotEmpty() ||
+            row.type !in listOf(GUIDE,REVIEW)) {
+            finish(row.line)
+            continue
+        }
+        val day=NotebookDay(row.line,mark.groupValues[2].toInt(),mark.groupValues[1].toInt())
+        if(runCatching {day.inYear(2000)}.isFailure) {
+            finish(row.line)
+            continue
+        }
+        val last=days.lastOrNull()
+        if(last!=null && (day.month<last.month || (day.month==last.month && day.day<last.day))) finish(row.line)
+        days.add(day)
+    }
+    finish((rows.lastOrNull()?.line ?: 0)+1)
+    return groups
+}

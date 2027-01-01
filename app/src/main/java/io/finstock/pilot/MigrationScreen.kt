@@ -56,6 +56,18 @@ class MigrationForm {
     var massLines by mutableStateOf(emptySet<Int>())
     var editingOptions by mutableStateOf(false)
         private set
+    internal fun assignArchiveYear(group:NotebookDates,chosen:Int) {
+        val current=requireNotNull(result)
+        check(!pm && !retry && !current.trial.same && current.cutoff==parseDate(day))
+        val key="note-"+digestSource(raw.removePrefix("\uFEFF").replace("\r\n","\n").trimEnd())
+        check(current.archive.all {it.source==key})
+        check(group in notebookDates(current.archive,edits,ignored))
+        val changes=group.corrected(chosen,current.cutoff)
+        beginTrial()
+        edits=edits+changes
+        // A changed date requires a fresh decision on ambiguous consumption.
+        massLines=massLines.filterNot {it in group.first.line until group.untilLine}.toSet()
+    }
     fun beginTrial() {
         editingOptions=false
         retry=true
@@ -234,6 +246,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             Text("Повтор не изменил журнал. Исправления, исключения и последующие операции сохранены.")
         }
         if(migration.cutoff.isNotEmpty()) Text("Дата среза · "+dateLabel(migration.cutoff))
+        if(edit && !form.retry) NotebookYearReview(form,migration,recheck)
         for(id in form.staleAccounts()) {
             Text("Счёт, валюта или дата изменились. Проверьте остаток заново.",color=MaterialTheme.colorScheme.error)
             TextButton({form.compareBalance(id,"")}) {Text("Убрать прежнюю сверку счёта "+id)}
@@ -456,5 +469,42 @@ private fun ReviewCurrencies(form:MigrationForm,records:List<PmBasis>,recheck:()
     if(form.pendingRub) {
         Text(if(invalid) "Исправьте суммы в разделе стоимости валюты" else "Оценки изменены. Пересчитайте ведомость перед подтверждением.")
         Button(recheck,enabled=!invalid) {Text("Пересчитать с оценками")}
+    }
+}
+
+@Composable
+private fun NotebookYearReview(form:MigrationForm,trial:MigrationTrial,recheck:()->Unit) {
+    val groups=remember(trial,form.edits,form.ignored) {
+        notebookDates(trial.archive,form.edits,form.ignored)
+    }
+    if(groups.isEmpty()) return
+    var open by remember(trial) {mutableStateOf(false)}
+    if(groups.size>1) Text("Короткие даты разделены на группы. Сверьте годы, особенно после декабря.")
+    TextButton({open=!open}) {Text(if(open) "Скрыть годы" else "Проверить годы · групп "+groups.size)}
+    if(!open) return
+    Text("Общий год · "+form.year.ifBlank {"не указан"}+". Выберите год только по исходным документам. Год не меняется автоматически.")
+    Text("Показаны строки заголовков. Для своего года у одной даты исправьте её отдельно в списке. После изменения повторно проверьте спорный расход.")
+    ReportPage(groups) {group->
+        key(group) {
+            var value by remember {mutableStateOf("")}
+            var confirmed by remember(value) {mutableStateOf(false)}
+            var failed by remember(value) {mutableStateOf(false)}
+            val year=value.toIntOrNull()
+            val edits=remember(year,trial.cutoff) {
+                runCatching {group.corrected(requireNotNull(year),trial.cutoff)}.getOrNull()
+            }
+            HorizontalDivider()
+            Text("Заголовки "+group.first.line+"–"+group.last.line+" · "+group.first.caption+" — "+group.last.caption+" · дат "+group.headings.size)
+            Field(value,"Год для группы со строки "+group.first.line) {value=it}
+            if(value.isNotEmpty() && edits==null) Text("Проверьте год, 29 февраля и дату среза. Группа целиком должна помещаться в период.")
+            if(edits!=null && year!=null) {
+                Text("После пересчёта · "+edits.getValue(group.first.line)+" — "+edits.getValue(group.last.line))
+                ToggleLabel("Проверил даты группы со строки "+group.first.line,confirmed) {confirmed=it}
+                Button({
+                    if(runCatching {form.assignArchiveYear(group,year)}.isSuccess) recheck() else failed=true
+                },enabled=confirmed) {Text("Пересчитать со строки "+group.first.line)}
+            }
+            if(failed) Text("Параметры изменились. Повторите пробу.")
+        }
     }
 }

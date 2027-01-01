@@ -1769,4 +1769,51 @@ class MigrationDbTest {
             check(before==dao.snapshot(c.catalog()))
         }
     }
+
+    @Test fun twoNotebookYearsRequireExplicitChoicesAndSurviveReplayWithoutPosting()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val form=MigrationForm().apply {
+                raw="\uFEFF30.12\r\n12см70мк 5кг (40шт.25см)\r\n31.12\r\n12см70мк 4кг (30шт.25см)\r\n1.1\r\n12см70мк 2кг (20шт.25см)\r\n"
+                day="02.01.2025"
+                year=""
+            }
+            suspend fun trial():MigrationTrial {
+                val x=db.migrate(context,form.raw,false,form.options())
+                form.result=x
+                form.retry=false
+                return x
+            }
+            val untouched=db.exportAll()
+            val first=trial()
+            check(historyTotals(first.archive).isEmpty())
+            val groups=notebookDates(first.archive,form.edits,form.ignored)
+            check(groups.size==2)
+            form.approved=true
+            check(runCatching {form.assignArchiveYear(groups[0],2025)}.isFailure)
+            check(form.edits.isEmpty() && form.approved)
+            val source=form.raw
+            form.raw+="другое"
+            check(runCatching {form.assignArchiveYear(groups[0],2024)}.isFailure)
+            form.raw=source
+            form.assignArchiveYear(groups[0],2024)
+            check(form.retry && !form.approved && !form.readyToApply())
+            check(form.edits==mapOf(1 to "30.12.2024",3 to "31.12.2024"))
+            val second=trial()
+            check(runCatching {form.assignArchiveYear(groups[0],2023)}.isFailure)
+            check(second.archive.last().type==REVIEW)
+            check(historyTotals(second.archive).single().startsWith("2024-12 · записей 2 · 9 кг · 70 шт"))
+            form.assignArchiveYear(notebookDates(second.archive,form.edits,form.ignored).single(),2025)
+            val final=trial()
+            val totals=historyTotals(final.archive)
+            check(totals.size==2 && totals.last().startsWith("2025-01 · записей 1 · 2 кг · 20 шт"))
+            check(final.archive.first().raw=="30.12" && final.archive.first().day=="2024-12-30")
+            check(db.exportAll().sheets==untouched.sheets)
+            db.replace(final.trial)
+            check(db.journal().ledger().live.isEmpty() && db.stockDao().items().isEmpty())
+            check(db.migrate(context,source,false,opts).trial.same)
+            check(historyTotals(db.sourceDao().rows())==totals)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
 }

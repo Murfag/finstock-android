@@ -151,4 +151,17 @@ class NotebookTest {
         check(rows[1].type==PRESENT && rows[3].type==REVIEW)
         check(rows.last().product=="ПНД" && rows.last().width=="17,5" && rows.last().type==PRESENT)
     }
+
+    @Test fun yearlessBlocksNeverOverwriteExplicitEditedOrIgnoredDates() {
+        val source="30.12\n31.12\n1.1\n1.1\n02.01.2025\n03.01\n04.01\n05.01\n06.01\n07.01\n31.02\n29.02"
+        val rows=notebook(source,null).map {SourceRow("note-test",it.line,it.day,it.type,it.raw,it.issue)}
+        val groups=notebookDates(rows,mapOf(7 to "04.01.2025"),setOf(9))
+        check(groups.map {g->g.headings.map {it.line}}==listOf(listOf(1,2),listOf(3,4),listOf(6),listOf(8),listOf(10),listOf(12)))
+        check(groups[0].untilLine==3 && groups[1].untilLine==5)
+        check(groups[1].corrected(2025,"2025-01-01")==mapOf(3 to "01.01.2025",4 to "01.01.2025"))
+        check(runCatching {groups[0].corrected(2025,"2025-12-30")}.isFailure)
+        check(runCatching {groups[0].corrected(1899,"2025-12-31")}.isFailure)
+        check(runCatching {groups.last().corrected(2025,"2025-12-31")}.isFailure)
+        check(groups.last().corrected(2024,"2024-02-29")==mapOf(12 to "29.02.2024"))
+    }
 }
