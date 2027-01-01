@@ -66,7 +66,8 @@ object Exchange {
         val header=table.columns[column]
         if(numeric(header,value)) return value
         if(table.name==CARD_DAYS && header=="С начала выписки" && money.matches(value)) return value
-        val measure=productionMeasures[table.name]?.contains(header)==true ||
+        val measure=table.name==STOCK_PIECES && (column in 5..7 || column==10) ||
+            productionMeasures[table.name]?.contains(header)==true ||
             table.name=="Рулоны" && (header=="Вес, кг" || header=="Длина, м")
         val amount=table.name=="Наличие" && header=="Цена продажи, ₽" ||
             table.name=="Счета" && header in accountAmounts ||
@@ -133,7 +134,7 @@ object Exchange {
                             val number=if(report && i>0 && n>1 && value!=null) reportNumber(t,j,value) else null
                             if(value==null) append("""<c r="$ref"/>""")
                             else if(number!=null) {
-                                val style=if(t.columns[j]=="Минуты" || t.columns[j]=="Количество" || t.name=="Рулоны" || t.name in productionMeasures) "" else " s=\"3\""
+                                val style=if(t.columns[j]=="Минуты" || t.columns[j]=="Количество" || t.name=="Рулоны" || t.name==STOCK_PIECES || t.name in productionMeasures) "" else " s=\"3\""
                                 append("""<c r="$ref"$style t="n"><v>$number</v></c>""")
                             }
                             else append("""<c r="$ref"$textStyle t="inlineStr"><is><t xml:space="preserve">${safe(if(!report && i>0 && n>1) encodeText(value) else value)}</t></is></c>""")

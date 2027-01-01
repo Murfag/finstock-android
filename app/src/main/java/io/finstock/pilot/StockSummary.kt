@@ -17,8 +17,11 @@ internal data class StockPosition(
     }
 }
 
-internal fun Stock.positions(day:String,inventory:List<Figure>):List<StockPosition> {
-    val groups=on(day).filter {it.quantity.signum()>0}.groupBy {it.item.variant to it.item.place}
+internal fun Stock.availableGroups(day:String)=on(day).filter {it.quantity.signum()>0}
+    .groupBy {it.item.variant to it.item.place}
+
+internal fun Stock.positions(day:String,inventory:List<Figure>,
+    groups:Map<Pair<String,String>,List<OnHand>> = availableGroups(day)):List<StockPosition> {
     val variants=catalog.variants.associateBy {it.id}
     val types=catalog.types.associateBy {it.id to it.version}
     return inventory.map {line->

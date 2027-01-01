@@ -126,6 +126,8 @@ suspend fun acceptance(context:Context,device:Boolean,prepaid:Boolean=false) {
             val stockOnly=stockStatement(db.analytics(),StockExport(first,last,methods.first(),"s","Склад","По сумме"))
             check(stockOnly.table("Итоги").rows[1][2]=="2000.00")
             check(stockOnly.table("Сводка по единицам").rows.any {it[2]=="10" && it[3]=="кг"})
+            val piece=stockOnly.table(STOCK_PIECES).rows.single {it[3]=="кг"}
+            check(piece[2]=="10" && piece[7]=="295" && piece[8]=="кг")
             Exchange.checkReport(Exchange.write(stockOnly,true),stockOnly)
             val cashOnly=cashStatement(j.ledger(),CashExport(first,last,methods.first(),
                 CashSelection("business"),"ИП · RUB","День","По сумме"))
@@ -134,7 +136,9 @@ suspend fun acceptance(context:Context,device:Boolean,prepaid:Boolean=false) {
             verifyPrintedReport(context,cashOnly,expectedText=listOf("Остаткипосчетам","Движенияпосчетам",
                 "Погруппам","49500.00","Группировка·День"))
             verifyPrintedReport(context,stockOnly,expectedText=listOf("Местохранения·Склад","Сводкапоединицам",
-                "Количествопопозициям","2000.00","Поступлениязапасов","Выбытиязапасов"))
+                "Количествопопозициям","2000.00","Поступлениязапасов","Выбытиязапасов",
+                "Экземплярыипартии","ценасейчас295"))
+            println("PASS API "+android.os.Build.VERSION.SDK_INT+" stock pieces XLSX and PDF · 10 kg, catalog price 295")
             verifyPrintedReport(context,report)
             Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {test->
                 val payments=customerPaymentsExample(test)

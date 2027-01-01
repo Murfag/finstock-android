@@ -1034,13 +1034,23 @@ class ReportDbTest {
                 val request=StockExport(start,end,method,"s","Цех","По сумме","hidden-client")
                 val report=stockStatement(model,request)
                 check(report.sheets.map {it.name}==listOf("Итоги","Остатки","Поступления запасов",
-                    "Выбытия запасов","Сводка по единицам","Количество по позициям"))
+                    "Выбытия запасов","Сводка по единицам","Количество по позициям",STOCK_PIECES))
                 check(listOf("Чужая партия","Второй склад","outside","hidden-client").none {it in report.toString()})
                 val totals=report.table("Итоги").rows
                 check(totals.first()[1]==request.heading)
                 check(totals.drop(1).map {it[2]}==listOf("710.00","60.00","-150.00"))
                 check(report.table("Остатки").rows.first()[1]!!.startsWith("Лента"))
                 val units=report.table("Сводка по единицам").rows
+                val pieces=report.table(STOCK_PIECES).rows.associateBy {it[4]}
+                check(pieces.size==3 && outside !in pieces)
+                val cut=pieces.getValue(rolls.first())
+                check(cut[2]=="2.5" && cut[5]==null && cut[6]!!.toBigDecimal().label()=="50")
+                check(cut.subList(7,11)==listOf("210","кг","2026-02-28","4"))
+                check("расчётно" in physicalStockLabel(cut) && "по замеру" !in physicalStockLabel(cut))
+                val whole=pieces.getValue(rolls.last())
+                check(whole[2]=="4" && whole[5]!!.toBigDecimal().label()=="80" && whole[6]==null)
+                val bag=pieces.values.single {it[3]=="шт"}
+                check(bag[2]=="120" && bag[7]==null && "цена не задана" in physicalStockLabel(bag))
                 check(units.map {it[2]!!.toBigDecimal().label()+" "+it[3]}.toSet()==setOf("6,5 кг","120 шт","80 м","50 м"))
                 check(report.table("Поступления запасов").rows.single()[3]=="bags")
                 val bytes=Exchange.write(report,true)
@@ -1372,6 +1382,43 @@ class ReportDbTest {
                 check(file.table("Итоги").rows.last()[2]=="Нет полной оценки")
                 check(Exchange.checkReport(Exchange.write(file,true),file).contains(method))
             }
+        }
+    }
+
+    @Test fun stockFileKeepsIdenticalRollsDistinctAndDetectsChangedIdAndPrice()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val catalog=db.catalogDao()
+            catalog.seed()
+            catalog.createVariant(Variant("stock","film",1,"Рукав","245,75","кг"),
+                mapOf("material" to "ПВД","width" to "18","gauge" to "75"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Полка"))
+            val day="2026-03-01"
+            val end="2026-03-31"
+            val ids=dao.receive("rolls","stock","s",day,"",START_STOCK,
+                listOf(Intake("4"),Intake("4"),Intake("4")))
+            dao.issue("sold","s",end,SHIP,mapOf(ids.last() to "4"))
+            val future=dao.receive("future","stock","s","2026-04-01","",START_STOCK,listOf(Intake("4")))
+            val live=db.exportAll()
+            val request=StockExport(day,end,methods.first(),"s","Полка","По названию")
+            val report=request.snapshot(db.analytics())
+            val sheet=report.table(STOCK_PIECES)
+            check(sheet.rows.map {it[4]}==ids.take(2) && future.single() !in report.toString())
+            check(sheet.rows.all {it[2]=="4" && it[5]==null && it[6]==null && it[7]=="245.75" && it[10]=="4"})
+            check(Exchange.reportNumber(sheet,7,"245.123456")=="245.123456")
+            check(Exchange.reportNumber(sheet,7,"1234567890.123456")==null)
+            check(Exchange.reportNumber(sheet,4,"123")==null)
+            check(Exchange.checkReport(Exchange.write(report,true),report).contains(request.heading))
+            for((column,value,cell) in listOf(Triple(4,ids[1],"E2"),Triple(7,"245.74","H2"))) {
+                val changed=report.copy(sheets=report.sheets.map {t->
+                    if(t.name!=STOCK_PIECES) t else t.copy(rows=t.rows.mapIndexed {index,row->
+                        if(index!=0) row else row.mapIndexed {i,old->if(i==column) value else old}
+                    })
+                })
+                val issue=runCatching {Exchange.checkReport(Exchange.write(changed,true),report)}.exceptionOrNull()
+                check(issue is ImportIssue && "$STOCK_PIECES · $cell" in issue.detail)
+            }
+            check(db.exportAll()==live)
         }
     }
 }

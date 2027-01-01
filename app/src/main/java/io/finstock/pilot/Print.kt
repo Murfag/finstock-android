@@ -380,7 +380,8 @@ fun printReport(s:Snapshot):ByteArray {
             val rows=if(table.name=="Итоги") table.rows.drop(1) else table.rows
             if(rows.isEmpty()) title(table)
             for((i,line) in rows.withIndex()) {
-                val label=if(table.name==CARD_DAYS) {
+                val label=if(table.name==STOCK_PIECES) physicalStockLabel(line)
+                else if(table.name==CARD_DAYS) {
                     listOfNotNull(line[4],line[3],"выписка "+line[5],"с начала выписки "+line[6],
                         line[8]?.let {"обязательный платёж · "+it},
                         line[9]?.let {"для льготы · "+it}).joinToString(" · ").replace('\n',' ')
