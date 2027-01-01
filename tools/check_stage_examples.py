@@ -331,6 +331,41 @@ def verify_trial(path, allow_legacy=False):
         book.close()
 
 
+def verify_revenue(path):
+    book = openpyxl.load_workbook(path)
+    try:
+        require(book.sheetnames == ["Описание", "Итоги", "Платежи периода", "Вне выручки",
+                                    "Из прежних оплат", "Признанные сделки", "Доли по сделкам"],
+                "Unexpected revenue workbook structure")
+        data = {}
+        for sheet in book:
+            lines = []
+            for row in sheet:
+                require(not any(c.data_type in ("f", "e") for c in row), "Formula or error in revenue report")
+                lines.append(tuple(None if c.value == "" else c.value for c in row))
+            data[sheet.title] = lines
+        expected = {"Итоги": [750, 50, 200, 900, 900], "Платежи периода": [750], "Вне выручки": [50],
+                    "Из прежних оплат": [200], "Признанные сделки": [900], "Доли по сделкам": [200, 700]}
+        for name, values in expected.items():
+            rows = data[name]
+            require(rows[0] == ("Дата", "Статья", "Сумма, ₽", "Документ"), "Revenue columns " + name)
+            require([row[2] for row in rows[2 if name == "Итоги" else 1:]] == values, "Amounts " + name)
+        earlier = data["Из прежних оплат"][1][3]
+        current = data["Платежи периода"][1][3]
+        require(earlier and current and current != earlier and data["Вне выручки"][1][3] == current,
+                "Payment references")
+        require(data["Признанные сделки"][1] == ("2024-02-04", "Первый клиент", 900, "sale-one"),
+                "Recognition date and deal")
+        shares = data["Доли по сделкам"][1:]
+        require([(row[0], row[3]) for row in shares] == [("2024-01-10", earlier), ("2024-02-04", current)]
+                and all("sale-one" in row[1] for row in shares), "Receipt-to-deal allocation")
+        require(all(token not in str(data) for token in ("Второй клиент", "Служебная заметка", "456.78",
+                                                       "456,78", "307.25", "307,25")), "Unrelated details")
+        return data
+    finally:
+        book.close()
+
+
 def main(folder, excel=None):
     books = [folder / f"stage-{i}.xlsx" for i in range(3)]
     prices = [Decimal(60), Decimal(40), Decimal(20)]
@@ -346,6 +381,11 @@ def main(folder, excel=None):
     if excel is not None and not any(path.exists() for path in trials):
         trials = []
         print("SKIP trial workbooks absent in legacy desktop sample bundle")
+    sales = [folder / "revenue.xlsx"]
+    if excel is not None and not sales[0].exists():
+        sales = []
+        print("SKIP revenue workbook absent in legacy desktop sample bundle")
+    revenue = verify_revenue(sales[0]) if sales else None
     checked = {path.name: verify_trial(path, allow_legacy=excel is not None) for path in trials}
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
@@ -354,10 +394,13 @@ def main(folder, excel=None):
             result.mkdir()
             subprocess.run(["soffice", "-env:UserInstallation=" + (root / "profile").as_uri(),
                             "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
-                            "--outdir", result, *books, cutoff, cards, *materials, *trials], timeout=120, check=True)
+                            "--outdir", result, *books, cutoff, cards, *materials, *trials, *sales], timeout=120, check=True)
         else:
             require(not result.samefile(folder), "Use the directory of Excel copies")
         editor = "Excel" if excel else "Calc"
+        if sales:
+            require(verify_revenue(result / sales[0].name) == revenue, f"{editor} changed revenue workbook")
+            print(f"PASS Android XLSX and {editor} revenue.xlsx earlier 200 received 750 outside 50 recognized 900")
         for name, before in checked.items():
             require(verify_trial(result / name, allow_legacy=excel is not None) == before, f"{editor} changed {name}")
             print(f"PASS Android XLSX and {editor} {name} all cells and numeric controls")

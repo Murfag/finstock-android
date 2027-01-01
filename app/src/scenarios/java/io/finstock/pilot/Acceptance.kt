@@ -131,11 +131,19 @@ suspend fun acceptance(context:Context,device:Boolean,prepaid:Boolean=false) {
                 CashSelection("business"),"ИП · RUB","День","По сумме"))
             check(cashOnly.table("Остатки по счетам").rows.last()[2]=="49500.00")
             Exchange.checkReport(Exchange.write(cashOnly,true),cashOnly)
-            verifyPrintedReport(context,cashOnly,lossText=listOf("Остаткипосчетам","Движенияпосчетам",
+            verifyPrintedReport(context,cashOnly,expectedText=listOf("Остаткипосчетам","Движенияпосчетам",
                 "Погруппам","49500.00","Группировка·День"))
-            verifyPrintedReport(context,stockOnly,lossText=listOf("Местохранения·Склад","Сводкапоединицам",
+            verifyPrintedReport(context,stockOnly,expectedText=listOf("Местохранения·Склад","Сводкапоединицам",
                 "Количествопопозициям","2000.00","Поступлениязапасов","Выбытиязапасов"))
             verifyPrintedReport(context,report)
+            Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {test->
+                val payments=customerPaymentsExample(test)
+                Exchange.checkReport(Exchange.write(payments,true),payments)
+                verifyPrintedReport(context,payments,expectedText=listOf(
+                    "Сверкавыручки","Платежипериода","Вневыручки","Изпрежнихоплат","Признанныесделки",
+                    "Долипосделкам","750.00","50.00","200.00","900.00","700.00","sale-one"),
+                    sampleName="revenue")
+            }
             val audit=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
             try {
                 val closing=closingExample(audit)
@@ -149,10 +157,10 @@ suspend fun acceptance(context:Context,device:Boolean,prepaid:Boolean=false) {
                 val a=loss.analytics()
                 val gap=statementRows(a,"2026-03-01","2026-03-31",methods.first())
                 val settled=statementRows(a,"2026-04-01","2026-04-30",methods.first())
-                verifyPrintedReport(context,gap,lossText=listOf("Сырьёдозакрытияэтапа","50.00","Сверкасырьябезвыпуска","Поступлениязапасов","Выбытиязапасов","-50.00"),
-                    lossName="materials-march")
-                verifyPrintedReport(context,settled,lossText=listOf("Этапыпроизводства","потеря","57.00","Влияниепотерьнаприбыль","-57.00"),
-                    lossName="materials-april")
+                verifyPrintedReport(context,gap,expectedText=listOf("Сырьёдозакрытияэтапа","50.00","Сверкасырьябезвыпуска","Поступлениязапасов","Выбытиязапасов","-50.00"),
+                    sampleName="materials-march")
+                verifyPrintedReport(context,settled,expectedText=listOf("Этапыпроизводства","потеря","57.00","Влияниепотерьнаприбыль","-57.00"),
+                    sampleName="materials-april")
                 check(loss.inspect(Exchange.read(Exchange.write(loss.exportAll()))).same)
             }
             val stages=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
@@ -444,8 +452,8 @@ internal suspend fun closingExample(db:PilotDb):Snapshot {
 
 // Only this generated test report may leave the hosted CI sandbox for visual review.
 private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,balances:Boolean=false,
-                                lossText:List<String> = emptyList(),cards:Boolean=false,lossName:String="") {
-    val layout=stage==null && !balances && !cards && lossText.isEmpty()
+                                expectedText:List<String> = emptyList(),cards:Boolean=false,sampleName:String="") {
+    val layout=stage==null && !balances && !cards && expectedText.isEmpty()
     val extra=TableData("Проверка переноса",report.table("Итоги").columns,
         listOf(listOf(report.day,"Проверка суммы","-92233720368547758.08","Пример"),
             listOf(report.day,"Без оценки","Нет полной оценки","Пример"),
@@ -514,7 +522,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
             if(android.os.Build.VERSION.SDK_INT>=35) {
                 val compact=text.filterNot {it.isWhitespace()}.toString()
                 val expected=if(cards) listOf("Кредитныекартынадату","RUB","USD","250.00","12.25","Нетданных",
-                    "суммынескладывать","срокнеуказан") else if(lossText.isNotEmpty()) lossText else if(balances)
+                    "суммынескладывать","срокнеуказан") else if(expectedText.isNotEmpty()) expectedText else if(balances)
                     listOf("Налогинадату","Остаткипоналогам","200.00","77.50","45.70","tax-a","tax-l",
                         "Сводка·Клиент","Сводка·Город","Сводка·Канал","Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
                         "Закупкинадату","Долгипозакупкамнадату","Предоплатыпозакупкамнадату",
@@ -529,16 +537,20 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                     listOf("32.50","22.50","12.50")[stage],
                     "Втомчислепотерисырья","1миз3м","ужевключено",
                     listOf("20.00","13.33","6.67")[stage])
+                if(sampleName=="revenue") {
+                    for(hidden in listOf("Второйклиент","Служебнаязаметка","456.78","456,78","307.25","307,25"))
+                        check(hidden !in compact) {"Unrelated information in revenue PDF"}
+                }
                 for(value in expected)
                     check(compact.contains(value)) {"PDF missing "+value}
             }
         }
-        if(android.os.Build.VERSION.SDK_INT==34 && lossName.isNotEmpty()) {
-            require(lossName in listOf("materials-march","materials-april"))
-            file.copyTo(java.io.File(context.cacheDir,lossName+".pdf"),overwrite=true)
-            java.io.File(context.cacheDir,lossName+".xlsx").writeBytes(Exchange.write(report,true))
+        if(android.os.Build.VERSION.SDK_INT==34 && sampleName.isNotEmpty()) {
+            require(sampleName in listOf("materials-march","materials-april","revenue"))
+            file.copyTo(java.io.File(context.cacheDir,sampleName+".pdf"),overwrite=true)
+            java.io.File(context.cacheDir,sampleName+".xlsx").writeBytes(Exchange.write(report,true))
         }
-        if(android.os.Build.VERSION.SDK_INT==34 && lossText.isEmpty()) {
+        if(android.os.Build.VERSION.SDK_INT==34 && expectedText.isEmpty()) {
             val name=if(cards) "cards.pdf" else if(balances) "balances.pdf" else if(stage==null) "qa-layout.pdf" else "stage-"+stage+".pdf"
             file.copyTo(java.io.File(context.cacheDir,name),overwrite=true)
         }
@@ -667,4 +679,23 @@ private suspend fun verifyFinanceCutoff(context:Context) {
         check(proof.archived==2 && trial.counts.getValue(2).amounts==listOf("4","4"))
         check(db.exportAll().sheets==before.sheets)
     } finally {db.close()}
+}
+
+// A single recognized service, an older receipt used in part and a second
+// customer deliberately omitted by the report filter.
+internal suspend fun customerPaymentsExample(db:PilotDb):Snapshot {
+    db.journal().setup(Profile(),legacyWallets[0])
+    db.tradeDao().saveParty(Party("one","Первый клиент",customer=true))
+    db.tradeDao().saveParty(Party("two","Второй клиент",customer=true))
+    val sales=Sales(db)
+    val deal=Deal("sale-one","one","2024-01-10",service="Служебная заметка")
+    sales.create(deal,listOf(Sold(deal.id,"service","1","900","услуга")))
+    sales.deliver(Handover("handed",deal.id,deal.day),emptyMap())
+    sales.receipt("one",SettlementInput("",deal.day,45678L,"card"),mapOf(deal.id to 20000L))
+    sales.receipt("two",SettlementInput("","2024-02-03",30725L,"card"),emptyMap())
+    sales.receipt("one",SettlementInput("","2024-02-04",75000L,"card"),mapOf(deal.id to 70000L))
+    val report=RevenueExport("2024-02-01","2024-02-29",methods.first(),"one","Первый клиент").snapshot(db.analytics())
+    check(report.table("Итоги").rows.drop(1).map {it[2]}==listOf("750.00","50.00","200.00","900.00","900.00"))
+    check(report.table("Доли по сделкам").rows.map {it[2]}==listOf("200.00","700.00"))
+    return report
 }

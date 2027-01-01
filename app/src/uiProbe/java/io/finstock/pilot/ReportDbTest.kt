@@ -1279,4 +1279,19 @@ class ReportDbTest {
             check(request.snapshot(db.analytics()).sheets==report.sheets)
         }
     }
+
+    @Test fun separateCustomerRevenueSampleMatchesSourcePayments()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val report=customerPaymentsExample(db)
+            val parts=report.table("Доли по сделкам").rows
+            check(parts.map {it.first()}==listOf("2024-01-10","2024-02-04"))
+            check(report.table("Признанные сделки").rows.single()==listOf("2024-02-04","Первый клиент","900.00","sale-one"))
+            check(parts.first()[3]==report.table("Из прежних оплат").rows.single()[3])
+            check(parts.last()[3]==report.table("Вне выручки").rows.single()[3])
+            check(parts.last()[3]==report.table("Платежи периода").rows.single()[3])
+            val text=report.sheets.flatMap {it.rows}.toString()
+            check(listOf("Второй клиент","Служебная заметка","456,78","456.78","307,25","307.25").none {it in text})
+            check(Exchange.checkReport(Exchange.write(report,true),report).contains("Первый клиент"))
+        }
+    }
 }
