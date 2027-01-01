@@ -577,4 +577,58 @@ class TaxDbTest {
             check(db.taxes().history==listOf(bill))
         }
     }
+
+    @Test fun unavailableTaxSourcesKeepOriginalDetailsAndPaymentsAcrossRestore()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val db=fresh()
+        val copy=fresh()
+        try {
+            val first="2026-03-01"
+            val last="2026-03-31"
+            val next="2026-04-01"
+            val j=db.journal()
+            j.setup(Profile(),Wallet("card","Рубли","RUB",1000000,first))
+            val revoked=Draft(kind=0,wallet="card",day=first,amount="90",business=true,label="Поставка")
+            val moved=Draft(kind=0,wallet="card",day=last,amount="55",business=true,label="Упаковка")
+            val kept=Draft(kind=1,wallet="card",day=last,amount="110",business=true,label="Оплата")
+            for(tx in listOf(revoked,moved,kept)) check(j.commit(tx))
+            val h=TaxBill("prior",1,true,regimes[0],"Март",first,last,next,"Торговля",1000,source="Пример")
+            val cancelled=TaxBasis(h.id,1,revoked.document,1,4200,true,"Доля")
+            val shifted=TaxBasis(h.id,1,moved.document,1,5500,false,"Не включать")
+            val active=TaxBasis(h.id,1,kept.document,1,11000,true,"Сверено")
+            val tax=TaxBook(db)
+            tax.record(h,listOf(cancelled,shifted,active))
+            tax.pay(SettlementInput("",next,300L,"card"),mapOf(h.id to 300L))
+            check(j.commit(j.history(revoked.document).first().edit(),cancel=true))
+            check(j.commit(j.history(moved.document).first().edit().copy(day=next,amount="70")))
+            suspend fun verify(target:PilotDb) {
+                val state=target.taxes()
+                val saved=target.taxDao().compareEvidence(state,h).after
+                val rows=state.sources(h)
+                val gaps=state.unavailableBasis(rows,saved,first,last).associateBy {it.line}
+                check(gaps.keys==setOf(cancelled,shifted))
+                val gone=gaps.getValue(cancelled)
+                check(gone.latest==null && gone.recorded?.label=="Поставка" && gone.recorded?.posting== -9000L)
+                check(gone.reasons==listOf("В журнале операция отменена"))
+                val out=gaps.getValue(shifted)
+                check(out.recorded?.posting== -5500L && out.latest?.amount== -7000L)
+                check(out.reasons==listOf("За пределами периода · 01.04.2026"))
+                check(state.unavailableBasis(rows,saved,first,next).single().line==cancelled)
+                // Returning to the period still requires review of the new revision.
+                check(shifted.document in state.preview(h.copy(end=next),rows).unresolved)
+                check(state.unavailableBasis(listOf(shifted.copy(revision=2)),saved,first,last).single().recorded==null)
+                check(state.due(h)==700L)
+            }
+            verify(db)
+            val snapshot=db.exportAll()
+            copy.replace(copy.inspect(Exchange.read(Exchange.write(snapshot))))
+            verify(copy)
+            val revised=h.copy(version=2,reason="Проверено",amount=800)
+            TaxBook(copy).record(revised,listOf(active.copy(version=2)))
+            val state=copy.taxes()
+            check(state.due(revised)==500L && state.paid(h.id)==300L)
+            check(state.sources(h).toSet()==setOf(cancelled,shifted,active))
+            check(state.book.live.map {it.revision.document}.toSet()==db.taxes().cash.keys)
+        } finally {copy.close();db.close()}
+    }
 }

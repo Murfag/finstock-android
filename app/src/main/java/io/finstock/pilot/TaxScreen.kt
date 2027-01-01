@@ -24,6 +24,8 @@ private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
     var reason by remember {mutableStateOf("")}
     var error by remember {mutableStateOf(false)}
     var chosen by remember {mutableStateOf(old?.let {state.sources(it).associateBy {r->r.document}}.orEmpty())}
+    var removed by remember {mutableStateOf<Map<String,TaxBasis>>(emptyMap())}
+    val saved=if(old!=null) rememberOriginalSelection(dao,state,old) else null
     var show by remember {mutableStateOf(false)}
     val version=(old?.version ?: 0)+1
     Text("Обязательство",style=MaterialTheme.typography.titleLarge)
@@ -91,6 +93,9 @@ private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
         if(current.unresolved.isNotEmpty()) Text("Нужно проверить строки · "+current.unresolved.size+". Их суммы временно исключены из сводки.")
         if(current.overlaps.isNotEmpty()) Text("В других обязательствах отмечено тех же операций · "+current.overlaps.size+". Сверьте распределение.")
     } else Text(if(validPeriod) "Суммы слишком велики для сводки" else "Уточните даты периода")
+    if(!show && current!=null && current.unresolved.isNotEmpty()) {
+        TextButton({show=true}) {Text("Проверить исходные операции")}
+    }
     if(validPeriod) SharedEvidencePanel(state,draft,chosen.values.toList())
     if(show && validPeriod) {
         var query by remember {mutableStateOf("")}
@@ -113,10 +118,15 @@ private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
         }
         Field(query,"Поиск по названию, категории и заметке") {query=it}
         ToggleLabel("Только выбранные",markedOnly) {markedOnly=it;reviewIds=null}
-        val choicesById=remember(all) {all.associateBy {it.revision.document}}
-        for(doc in chosen.keys.filterNot {it in choicesById}) {
-            TextButton({chosen=chosen-doc}) {Text("Убрать недоступную операцию "+doc.take(6))}
-        }
+        UnavailableBasisPanel(state,chosen,saved,start,end,removed,
+            remove={line->
+                removed=removed+(line.document to line)
+                chosen=chosen-line.document
+            },
+            restore={line->
+                if(line.document !in chosen) chosen=chosen+(line.document to line)
+                removed=removed-line.document
+            })
         val visible=remember(all,query,markedOnly,reviewIds,if(markedOnly) chosen.keys else null) {
             all.filter {r->
                 val rev=r.revision
@@ -134,6 +144,7 @@ private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
                     val purpose=if(r.revision.business) "ИП" else "Личное"
                     Text("Назначение · "+purpose+" · счёт "+accounts.getValue(r.wallet).name)
                     ToggleLabel(title,v!=null) {
+                        removed=removed-id
                         chosen=if(it) chosen+(id to TaxBasis(key,version,id,r.revision.version,kotlin.math.abs(r.amount),false,"")) else chosen-id
                     }
                     if(v!=null) {
@@ -161,7 +172,7 @@ private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
     }
     val lines=remember(chosen,version) {chosen.values.map {it.copy(version=version)}}
     if(old!=null) {
-        if(lines.isNotEmpty() || state.sources(old).isNotEmpty()) EvidencePreview(dao,state,old,current,lines)
+        if(lines.isNotEmpty() || state.sources(old).isNotEmpty()) EvidencePreview(saved,old,current,lines)
         if(old.adjustment!=null) Text("Прежняя ручная корректировка · "+rubles(old.adjustment)+". Проверьте сумму после изменения источников.")
         if(adjustment.isNotBlank()) TextButton({adjustment=""}) {Text("Снять корректировку и взять исходное начисление")}
         Text(runCatching {

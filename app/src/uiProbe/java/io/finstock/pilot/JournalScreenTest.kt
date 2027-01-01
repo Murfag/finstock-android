@@ -2738,4 +2738,40 @@ class JournalScreenTest {
             check(db.journal().ledger()==initial)
         }
     }
+
+    @Test fun cancelledExpenseCanBeReviewedRemovedAndRestoredInsideTaxDraft() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-01"
+        val h=TaxBill("removed",1,true,regimes[0],"Уточнение марта",day,day,"2024-03-31","Торговля",1000,source="Пример")
+        val cost=Draft(kind=0,wallet="card",day=day,business=true,amount="90",label="Поставка")
+        val line=TaxBasis(h.id,1,cost.document,1,4200,true,"Проверка доли")
+        val prefix=cost.document.take(8)
+        val before=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val j=db.journal()
+            check(j.commit(cost))
+            TaxBook(db).record(h,listOf(line))
+            check(j.commit(j.history(cost.document).first().edit(),cancel=true))
+            db.taxes()
+        }
+        click("Настройки")
+        tapBatch("Налоги")
+        tapBatch("31.03.2024 · ИП · Уточнение марта · Осталось 10,00 ₽")
+        tapBatch("Уточнить начисление")
+        ui.onNode(hasText("Причина изменения") and hasSetTextAction()).performTextReplacement("Отмена")
+        tapBatch("Проверить исходные операции")
+        revealBatch("Расход по документу · 90,00 ₽")
+        revealBatch("Включено · 42,00 ₽")
+        revealBatch("Основание · Проверка доли")
+        revealBatch("В журнале операция отменена")
+        ui.onNodeWithText("Записать начисление").assertIsNotEnabled()
+        tapBatch("Убрать из уточнения · "+prefix)
+        revealBatch("Убрано из уточнения · 1")
+        ui.onNodeWithText("Записать начисление").assertIsEnabled()
+        tapBatch("Вернуть в уточнение · Поставка · "+prefix)
+        revealBatch("Основание · Проверка доли")
+        ui.onNodeWithText("Записать начисление").assertIsNotEnabled()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.taxes()==before)
+        }
+    }
 }

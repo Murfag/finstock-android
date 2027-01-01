@@ -34,16 +34,20 @@ internal fun Taxes.retainedAdjustment(next:TaxBill,items:List<TaxBasis>,selected
         sharedEvidence(next,items))
 }
 
-private data class OriginalSelection(val value:RecordedSelection?)
+internal data class OriginalSelection(val value:RecordedSelection?)
 
 @Composable
-internal fun EvidencePreview(dao:TaxDao,state:Taxes,old:TaxBill,current:BasisSummary?,items:List<TaxBasis>) {
+internal fun rememberOriginalSelection(dao:TaxDao,state:Taxes,old:TaxBill):OriginalSelection? {
     val saved by rememberLoad<OriginalSelection>(dao,state,old) {
         try {OriginalSelection(dao.compareEvidence(state,old).after)}
         catch(e:CancellationException) {throw e}
         catch(_:Exception) {OriginalSelection(null)}
     }
-    val result=saved
+    return saved
+}
+
+@Composable
+internal fun EvidencePreview(result:OriginalSelection?,old:TaxBill,current:BasisSummary?,items:List<TaxBasis>) {
     when {
         result==null -> Text("Загружаем предыдущий состав…")
         result.value==null -> Text("Не удалось получить сохранённые суммы. Сверьте историю начисления.",
@@ -134,6 +138,81 @@ internal fun SharedEvidencePanel(state:Taxes,h:TaxBill,items:Collection<TaxBasis
                     delta.signum()<0 -> Text("Разница до полной суммы · "+delta.abs().calendarMoney())
                     else -> Text("Выбранные части совпадают с суммой операции.")
                 }
+            }
+        }
+    }
+}
+
+// The journal can change independently of a saved tax selection. A row that
+// has left the period needs a visible decision, even when a search is active.
+internal data class UnavailableBasis(
+    val line:TaxBasis, val recorded:RecordedEvidence?, val latest:Posted?, val reasons:List<String>
+)
+
+internal fun Taxes.unavailableBasis(
+    items:Collection<TaxBasis>,recorded:RecordedSelection?,start:String,end:String
+):List<UnavailableBasis> {
+    val currencies=book.wallets.associate {it.id to it.currency}
+    return items.mapNotNull {item->
+        val latest=cash[item.document]
+        val reasons=buildList {
+            if(latest==null) add("В журнале операция отменена")
+            else {
+                val rev=latest.revision
+                if(rev.day !in start..end) add("За пределами периода · "+dateLabel(rev.day))
+                if(rev.kind !in 0..1) add("В журнале теперь перевод")
+                if(currencies[latest.wallet]!="RUB") add("Счёт в другой валюте")
+            }
+        }
+        val original=recorded?.byId?.get(item.document)?.takeIf {it.line.revision==item.revision}
+        if(reasons.isEmpty()) null else UnavailableBasis(item,original,latest,reasons)
+    }
+}
+
+@Composable
+internal fun UnavailableBasisPanel(
+    state:Taxes,chosen:Map<String,TaxBasis>,saved:OriginalSelection?,start:String,end:String,
+    removed:Map<String,TaxBasis>,remove:(TaxBasis)->Unit,restore:(TaxBasis)->Unit
+) {
+    val issues=remember(state,chosen,saved,start,end) {
+        state.unavailableBasis(chosen.values,saved?.value,start,end)
+    }
+    if(issues.isEmpty() && removed.isEmpty()) return
+    val wallets=remember(state) {state.book.wallets.associateBy {it.id}}
+    if(issues.isNotEmpty()) {
+        Text("Недоступные операции · "+issues.size,style=MaterialTheme.typography.titleMedium)
+        Text("Проверьте период и исходную запись. Удаление из уточнения не меняет журнал и предыдущие начисления.")
+        ReportPage(issues) {row->
+            HorizontalDivider()
+            val item=row.line
+            val original=row.recorded
+            Text("Операция · "+item.document.take(8))
+            if(original!=null) {
+                Text(listOf(dateLabel(original.day),original.label,original.title,
+                    wallets[original.wallet]?.name.orEmpty()).filter {it.isNotBlank()}.joinToString(" · "))
+                Text((if(original.kind==1) "Поступление" else "Расход")+" по документу · "+
+                    original.posting.toBigInteger().abs().calendarMoney())
+            }
+            if(item.amount>=0) Text((if(item.included) "Включено" else "Исключено")+" · "+rubles(item.amount))
+            else Text("Сумма в уточнении не заполнена")
+            if(item.reason.isNotBlank()) Text("Основание · "+item.reason)
+            for(reason in row.reasons) Text(reason,color=MaterialTheme.colorScheme.error)
+            row.latest?.let {tx->
+                val account=wallets[tx.wallet]
+                Text(listOf("Сейчас",dateLabel(tx.revision.day),tx.revision.label,tx.revision.title,
+                    account?.name.orEmpty(),display(tx.amount)+" "+account?.currency.orEmpty())
+                    .filter {it.isNotBlank()}.joinToString(" · "))
+            }
+            OutlinedButton({remove(item)}) {Text("Убрать из уточнения · "+item.document.take(8))}
+        }
+    }
+    if(removed.isNotEmpty()) {
+        Text("Убрано из уточнения · "+removed.size)
+        ReportPage(removed.values.toList()) {line->
+            val original=saved?.value?.byId?.get(line.document)?.takeIf {it.line.revision==line.revision}
+            val name=original?.label ?: state.cash[line.document]?.revision?.label.orEmpty()
+            TextButton({restore(line)}) {
+                Text(listOf("Вернуть в уточнение",name,line.document.take(8)).filter {it.isNotBlank()}.joinToString(" · "))
             }
         }
     }
