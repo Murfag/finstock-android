@@ -22,6 +22,9 @@ internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes) {
             require(old.type==c.type && (c.type==CREDIT || old.start==c.start))
         }
     }
+    val loanSlots=mutableMapOf<Pair<String,String>,MutableSet<Int>>()
+    val loanTotals=mutableMapOf<Triple<String,Int,String>,Long>()
+    val schedules=mutableMapOf<Pair<String,Int>,Map<String,Installment>>()
     for(p in book.settlements) {
         val first=try {historical(p.document,1)} catch(_:NoSuchElementException) {
             throw ImportIssue("Settlement · не найдена исходная операция")
@@ -39,9 +42,29 @@ internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes) {
                     require(first.wallet==p.wallet && first.target==c.other && first.received==p.actual)
                 }
                 c.type==LOAN -> {
-                    val scheduled=c.schedule().single {it.date==p.period}
-                    require(first.wallet==c.other && first.target==c.wallet && first.received==scheduled.principal)
+                    val scheduled=schedules.getOrPut(key) {c.schedule().associateBy {it.date}}.getValue(p.statementEnd)
+                    val amount=requireNotNull(first.received)
+                    require(first.wallet==c.other && first.target==c.wallet && amount in 1..scheduled.principal)
                     require(p.forecast==scheduled.interest && p.actual==first.fee)
+                    require(amount==scheduled.principal || p.reason.isNotBlank())
+                    val slot=if(p.period==scheduled.date) {
+                        require(amount==scheduled.principal)
+                        1
+                    } else {
+                        val n=p.period.substringAfter("/").toInt()
+                        require(n>0 && p.period==scheduled.date+"/"+n && (n>1 || amount<scheduled.principal))
+                        require(p.day>=c.start)
+                        n
+                    }
+                    require(loanSlots.getOrPut(c.wallet to scheduled.date) {mutableSetOf()}.add(slot))
+                    // Later journal corrections and contract revisions are reconciled on screen.
+                    // Unchanged live payments under a single schedule may not overfill the row.
+                    if(!latest.revision.voided && latest.revision.version==1) {
+                        val row=Triple(c.wallet,c.version,scheduled.date)
+                        val paid=Math.addExact(loanTotals[row] ?: 0L,amount)
+                        require(paid<=scheduled.principal)
+                        loanTotals[row]=paid
+                    }
                 }
                 c.type==CREDIT -> {
                     val slot=p.period.removePrefix(c.end+"/").toIntOrNull()
@@ -55,6 +78,10 @@ internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes) {
                 }
             }
         }
+    }
+    for(slots in loanSlots.values) {
+        if(slots.maxOrNull()!=slots.size)
+            throw ImportIssue("Settlement · в последовательности платежей по кредиту пропущена часть")
     }
     tax.validateScopes()
     val bills=tax.history.associateBy {it.id to it.version}

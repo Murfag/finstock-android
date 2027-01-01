@@ -1433,6 +1433,42 @@ class JournalScreenTest {
         }
     }
 
+    @Test fun loanScreenOffersOnlyRemainingPrincipalAndShowsDeadlineGap() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("card",1,LOAN,"source","2024-02-01","2024-02-29","29.02.2024 1500 50")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.journal().addWallet(Wallet("source","Источник","RUB",250000,c.start))
+            db.journal().saveContract(c)
+        }
+        fun field(index:Int,text:String) {
+            ui.onAllNodes(hasSetTextAction())[index].performTextReplacement(text)
+            ui.mainClock.advanceTimeBy(100)
+        }
+        val confirm="Подтвердить по выписке"
+        click("Настройки")
+        tapBatch("Банковские продукты")
+        tapBatch("Погасить")
+        revealBatch("Остаток основного долга по графику · 1500,00 RUB")
+        field(0,"29.02.2024")
+        field(1,"1500,01")
+        ui.onNodeWithText(confirm).assertIsNotEnabled()
+        field(1,"600")
+        field(2,"20")
+        revealBatch("Спишется со счёта · 620,00 RUB")
+        ui.onNodeWithText(confirm).assertIsNotEnabled()
+        field(3,"Частично")
+        tapBatch(confirm)
+        tapBatch("Доплатить по графику")
+        revealBatch("Остаток основного долга по графику · 900,00 RUB")
+        revealBatch("Спишется со счёта · 930,00 RUB")
+        field(0,"02.03.2024")
+        field(3,"Доплата")
+        tapBatch(confirm)
+        revealBatch("Осталось по строке графика · 0,00 RUB")
+        revealBatch("К 29.02.2024 не хватало по основному долгу 900,00 RUB")
+        ui.onNodeWithText("Доплатить по графику").assertDoesNotExist()
+    }
+
     @Test fun newCardPaymentRecalculatesOnDateChangeAndRequiresPartialReason() {
         val db=(ui.activity.application as PilotApplication).db
         val terms=Contract("card",1,CREDIT,"source","2024-01-01","2024-01-31",

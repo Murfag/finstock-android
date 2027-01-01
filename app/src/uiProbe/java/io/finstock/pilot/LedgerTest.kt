@@ -414,6 +414,100 @@ class LedgerTest {
         }
     }
 
+    @Test fun splitInstalmentSeparatesChargesAndPreservesGapAfterLatePaymentAndRestore()=runBlocking {
+        open("loan-parts").use {db->
+            val dao=db.journal()
+            val date="2024-02-29"
+            val later="2024-03-02"
+            val c=Contract("loan",1,LOAN,"bank","2024-02-01","2024-03-31",
+                "29.02.2024 1500 50\n31.03.2024 500 10")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-200000,c.start,type=LOAN),
+                Wallet("bank","Банк","RUB",250000,c.start))
+            dao.saveContract(c)
+            suspend fun state()=c.loanSchedule(dao.ledger()).first()
+            suspend fun post(row:InstallmentReview,day:String,amount:Long,fee:Long,note:String) {
+                dao.settle(c.wallet,c.version,row.key(amount),day,amount,fee,note,reviewedLoan=row)
+            }
+            val empty=state()
+            check(empty.key(60000)==date+"/1" && empty.key(150000)==date)
+            check(runCatching {post(empty,date,60000,5000,"")}.isFailure)
+            check(runCatching {post(empty,date,150001,5000,"Лишнее")}.isFailure)
+            post(empty,date,60000,2000,"Часть")
+            check(runCatching {post(empty,date,60000,2000,"Повтор")}.isFailure)
+            val half=state()
+            check(half.principalLeft==90000L && half.chargeSuggestion==3000L && half.deadlineGap==90000L)
+            check(half.key(90000)==date+"/2")
+            check(dao.ledger().balances["loan"]== -140000L)
+            check(runCatching {post(half,later,90001,3000,"Лишнее")}.isFailure)
+            post(half,later,90000,3000,"Доплата")
+            val full=state()
+            check(full.principalLeft==0L && full.chargeSuggestion==0L && full.deadlineGap==90000L)
+            check(full.payments.size==2 && full.charges==5000L.toBigInteger())
+            check(dao.ledger().balances==mapOf("loan" to -50000L,"bank" to 95000L))
+            check(totals(dao.wallets(),dao.ledger().live)["RUB"]==CashSummary(0,5000))
+            check(c.loanSchedule(dao.ledger()).last().principalLeft==50000L)
+            check(runCatching {post(full,later,1L,0L,"Третий")}.isFailure)
+            val copy=Exchange.read(Exchange.write(db.exportAll()))
+            check(db.inspect(copy).same)
+            open("loan-recovered").use {other->
+                other.replace(other.inspect(copy))
+                val restored=other.journal().ledger()
+                val line=c.loanSchedule(restored).first()
+                check(line.principalLeft==0L && line.deadlineGap==90000L && line.payments.size==2)
+                check(restored.balances==dao.ledger().balances)
+            }
+            for(bad in listOf(date,date+"/01",date+"/3",date+"/0")) {
+                val damaged=copy.copy(sheets=copy.sheets.map {t->
+                    if(t.name!="Settlement") t else t.copy(rows=t.rows.map {row->
+                        val pos=t.columns.indexOf("period")
+                        if(row[pos]!=date+"/1") row else row.toMutableList().apply {set(pos,bad)}
+                    })
+                })
+                check(runCatching {db.inspect(damaged)}.exceptionOrNull() is ImportIssue)
+            }
+            check(db.inspect(copy).same)
+            check(dao.commit(full.payments.first().edit(),true))
+            val left=state()
+            check(left.principalLeft==60000L && left.deadlineGap==150000L && left.chargeSuggestion==2000L)
+            check(left.key(60000)==date+"/3")
+            post(left,later,60000,2000,"Взамен отменённого")
+            check(state().principalLeft==0L && state().payments.size==2)
+            dao.saveContract(c.copy(version=2,comment="Новые условия"))
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun correctingLegacyLoanPaymentReopensRowAndRejectsStaleTopUp()=runBlocking {
+        open("loan-reprice").use {db->
+            val dao=db.journal()
+            val c=Contract("loan",1,LOAN,"bank","2026-01-01","2026-01-31","31.01.2026 100 8")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-10000,c.start),
+                Wallet("bank","Банк","RUB",50000,c.start))
+            dao.saveContract(c)
+            dao.settle(c.wallet,1,c.end,c.end,10000,800,"")
+            suspend fun state()=c.loanSchedule(dao.ledger()).single()
+            suspend fun change(value:String) {
+                val p=state().payments.single()
+                check(dao.commit(p.edit().copy(amount=value,received=value,note="Сверка")))
+            }
+            check(state().principalLeft==0L)
+            change("60")
+            val first=state()
+            check(first.principalLeft==4000L && first.chargeSuggestion==0L)
+            change("50")
+            val old=db.exportAll()
+            check(runCatching {
+                dao.settle(c.wallet,1,first.key(4000),c.end,4000,0,"Доплата",reviewedLoan=first)
+            }.isFailure)
+            check(db.exportAll()==old)
+            val fresh=state()
+            dao.settle(c.wallet,1,fresh.key(5000),c.end,5000,0,"Доплата",reviewedLoan=fresh)
+            check(state().principalLeft==0L && state().deadlineGap==0L)
+            check(dao.ledger().balances["loan"]==0L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
     @Test fun cardToCardAndLoanOnlyChargeInterest() = runBlocking {
         open("credit").use { db ->
             val dao=db.journal()

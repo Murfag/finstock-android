@@ -214,7 +214,9 @@ abstract class Journal {
         }
         if(old!=null && row.type!=CREDIT) {
             require(old.start==row.start)
-            val dates=book.settlements.filter { it.wallet==row.wallet && book.payment(it.wallet,it.period)!=null }.map { it.period }
+            val documents=book.live.mapTo(hashSetOf()) {it.revision.document}
+            val dates=book.settlements.filter {it.wallet==row.wallet && it.document in documents}
+                .map {if(row.type==LOAN) it.statementEnd else it.period}
             if(dates.isNotEmpty()) {
                 val keys=if(row.type==LOAN) row.schedule().map { it.date } else row.projection(book).map { it.date }
                 require(dates.all { it in keys })
@@ -259,16 +261,21 @@ abstract class Journal {
 
     @Transaction
     open suspend fun settle(wallet:String,version:Int,period:String,day:String,amount:Long,interest:Long,reason:String,
-                            reviewed:CardProgress?=null,reviewedCredits:List<SimilarCardCredit> = emptyList()) {
+                            reviewed:CardProgress?=null,reviewedCredits:List<SimilarCardCredit> = emptyList(),
+                            reviewedLoan:InstallmentReview?=null) {
         val book=ledger()
         val terms=book.settlementTerms(wallet,period)
         check(terms.version==version && book.payment(wallet,period)==null)
         terms.checkPostingDay(day)
         require(terms.payoutConflict(book)==null)
         val credit=terms.type==CREDIT || terms.type==LOAN
-        val principal=if(terms.type==LOAN) terms.schedule().first { it.date==period }.principal else amount
         val expected=when(terms.type) {
-            LOAN -> terms.schedule().first { it.date==period }.interest
+            LOAN -> {
+                val state=terms.loanSchedule(book).single {it.plan.date==period.substringBefore("/")}
+                check(reviewedLoan==state || (reviewedLoan==null && period==state.plan.date))
+                require(period==state.key(amount) && state.accepts(amount,interest,reason))
+                state.plan.interest
+            }
             CREDIT -> {
                 val state=terms.cardProgress(book)
                 require(period==state.next)
@@ -281,7 +288,7 @@ abstract class Journal {
         }
         val value=if(terms.type==LOAN) interest else amount
         require(value==expected || reason.isNotBlank())
-        require(amount>0 && interest>=0 && reason.length<=256 && amount==principal)
+        require(amount>0 && interest>=0 && reason.length<=256)
         val from=if(credit) terms.other else if(terms.capitalise) wallet else terms.other
         val target=if(credit) wallet else ""
         val payment=Draft(kind=if(credit) 2 else 1,wallet=from,target=target,day=day,

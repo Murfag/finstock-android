@@ -135,7 +135,8 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
     },enabled=!busy && blocked==null && !duplicate && review?.tooEarly==null && (!needsReview || agreed)) { Text("Сохранить условия") }
 }
 
-private data class PayForm(val period:String,val amount:Long,val fee:Long=0,val statement:Contract?=null,val progress:CardProgress?=null)
+private data class PayForm(val period:String,val amount:Long,val fee:Long=0,val statement:Contract?=null,val progress:CardProgress?=null,
+                           val loan:InstallmentReview?=null)
 
 private class PaymentFields(payment:PayForm) {
     val day=mutableStateOf(dateLabel(LocalDate.now().toString()))
@@ -211,6 +212,13 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                 Text("Условия выписки изменились. Вернитесь и проверьте платёж заново.")
                 return@Sheet
             }
+            val loan=payment.loan
+            if(loan!=null && loan!=remember(contract,book,loan.plan.date) {
+                    contract.loanSchedule(book).singleOrNull {it.plan.date==loan.plan.date}
+                }) {
+                Text("Платежи изменились. Вернитесь к графику и проверьте остаток.",color=MaterialTheme.colorScheme.error)
+                return@Sheet
+            }
             val progress=payment.progress
             if(progress!=null && progress!=remember(contract,book) {contract.cardProgress(book)}) {
                 Text("Зачисления изменились. Вернитесь в выписку и проверьте суммы заново.",color=MaterialTheme.colorScheme.error)
@@ -223,7 +231,10 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
             var note by editFields.note
             Text(account.name+" · "+dateLabel(payment.period.substringBefore("/")))
             if(contract.type==CREDIT && contract.minimumDue==null) Text("Обязательная сумма не указана")
-            else Text("По плану "+display(payment.amount)+" "+account.currency)
+            else if(loan!=null) {
+                Text("Остаток основного долга по графику · "+display(loan.principalLeft)+" "+account.currency)
+                Text("Суммы предложены по графику. Укажите фактические проценты и комиссию именно этого платежа.")
+            } else Text("По плану "+display(payment.amount)+" "+account.currency)
             if(contract.type==CREDIT) {
                 Text("Списание со счёта · "+book.wallets.first {it.id==contract.other}.name)
                 Text("Запишите только новый платёж по этой выписке. Проверьте сумму зачисления без комиссии по данным банка.")
@@ -278,6 +289,30 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                     run {dao.settle(contract.wallet,contract.version,progress.next,selected.day,
                         selected.amount,selected.fee,reason,progress,similar)}
                 },enabled=!busy && preview?.accepts(note)==true && (similar.isEmpty() || separate)) {Text("Подтвердить по выписке")}
+            } else if(loan!=null) {
+                val principal=runCatching {minor(amount)}.getOrNull()
+                val charge=runCatching {fee.optionalMoney() ?: 0L}.getOrNull()
+                val from=book.wallets.first {it.id==contract.other}
+                val earliest=maxOf(contract.start,account.since,from.since)
+                Text("Списание со счёта · "+from.name)
+                if(posting!=null && posting<earliest) Text("Счета доступны с "+dateLabel(earliest))
+                if(principal==null || charge==null || principal<=0L || charge<0L || charge>Long.MAX_VALUE-principal)
+                    Text("Проверьте сумму платежа и проценты.",color=MaterialTheme.colorScheme.error)
+                else if(principal>loan.principalLeft)
+                    Text("Сумма больше остатка по строке графика.",color=MaterialTheme.colorScheme.error)
+                else {
+                    Text("Спишется со счёта · "+display(principal+charge)+" "+account.currency)
+                    Text("Останется основного долга по строке · "+display(loan.principalLeft-principal)+" "+account.currency)
+                    if(loan.explain(principal,charge)) Text("Укажите пояснение для оплаты частями или отличия от графика.")
+                }
+                Button({
+                    val value=requireNotNull(principal)
+                    val date=requireNotNull(posting)
+                    val cost=requireNotNull(charge)
+                    val reason=note
+                    run {dao.settle(contract.wallet,contract.version,loan.key(value),date,value,cost,reason,reviewedLoan=loan)}
+                },enabled=!busy && !from.archived && posting!=null && posting>=earliest &&
+                    principal!=null && charge!=null && loan.accepts(principal,charge,note)) {Text("Подтвердить по выписке")}
             } else {
                 Button({run {dao.settle(wallet,contract.version,payment.period,parseDate(day),minor(amount),fee.optionalMoney() ?: 0L,note)}},
                     enabled=!busy && posting!=null && posting>=contract.start) {Text("Подтвердить по выписке")}
@@ -429,16 +464,27 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                         }
                     }
                     LOAN -> {
-                        Text("К погашению "+display((-balance).coerceAtLeast(0)))
+                        Text("К погашению по счёту "+display((-balance).coerceAtLeast(0)))
                         if(c.terms.isBlank()) Text("Нужны данные договора")
-                        else for(p in c.schedule()) {
-                            HorizontalDivider()
-                            Text(dateLabel(p.date)+" · долг "+display(p.principal)+" · проценты "+display(p.interest))
-                            val paid=book.payment(wallet,p.date)
-                            if(paid==null) TextButton({pay=PayForm(p.date,p.principal,p.interest)}) {Text("Погасить")}
-                            else {
-                                Text(dateLabel(paid.revision.day)+" · внесено "+display(paid.received!!)+" и "+display(paid.fee))
-                                for(hint in c.timing(p.date,paid.revision.day)) Text(hint)
+                        else {
+                            Text("В строках графика учитываются только платежи, внесённые здесь. Сравните с банком. Проценты и комиссии не погашают основной долг.")
+                            val schedule=remember(c,book) {c.loanSchedule(book)}
+                            val today=LocalDate.now().toString()
+                            ReportPage(schedule) {row->
+                                val p=row.plan
+                                HorizontalDivider()
+                                Text(dateLabel(p.date)+" · долг "+display(p.principal)+" · проценты "+display(p.interest))
+                                for(line in row.lines(account.currency,today)) Text(line)
+                                for(paid in row.payments) {
+                                    Text(dateLabel(paid.revision.day)+" · внесено "+display(requireNotNull(paid.received))+
+                                        " · проценты и комиссия "+display(paid.fee))
+                                    for(hint in c.timing(p.date,paid.revision.day)) Text(hint)
+                                }
+                                if(row.principalLeft>0L) TextButton({
+                                    pay=PayForm(p.date,row.principalLeft,row.chargeSuggestion,statement=c,loan=row)
+                                },enabled=connected!=null && !busy) {
+                                    Text(if(row.payments.isEmpty()) "Погасить" else "Доплатить по графику")
+                                }
                             }
                         }
                     }
