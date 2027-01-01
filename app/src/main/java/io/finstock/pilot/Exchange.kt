@@ -68,7 +68,8 @@ object Exchange {
         if(table.name==CARD_DAYS && header=="С начала выписки" && money.matches(value)) return value
         val measure=productionMeasures[table.name]?.contains(header)==true ||
             table.name=="Рулоны" && (header=="Вес, кг" || header=="Длина, м")
-        val amount=table.name=="Счета" && header in accountAmounts ||
+        val amount=table.name=="Наличие" && header=="Цена продажи, ₽" ||
+            table.name=="Счета" && header in accountAmounts ||
             table.name=="Займы" && (header=="Остаток в пробе, ₽" || header=="Введено, ₽")
         if(!measure && !amount) return null
         val token=value.trim().replace('−','-')

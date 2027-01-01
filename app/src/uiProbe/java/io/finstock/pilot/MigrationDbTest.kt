@@ -1967,6 +1967,67 @@ class MigrationDbTest {
         }
     }
 
+    @Test fun changingOnlySalePriceInvalidatesTheOldReportWithoutInventingCost()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val line="14см45мк 280р/кг 4кг(190м)"
+            val source="ПНД Белая\n"+line+"\n"+line.replace("280р","285,50р")
+            val first=db.migrate(context,source,false,opts)
+            val form=MigrationForm().apply {result=first}
+            val stock=first.counts.getValue(2)
+            val other=first.counts.getValue(3)
+            check(stock.title==other.title && stock.summary()==other.summary())
+            check(stock.priceLabel=="Цена продажи · 280,00 ₽/кг" && other.salePrice=="285.50")
+            form.countLine(2,stock,"4(190)")
+            form.countLine(3,other,"4(190)")
+            form.requireAll(true)
+            form.requireLengths(true)
+            form.approved=true
+            check(form.readyToApply())
+            val file=Exchange.write(form.trialReport(),true)
+            db.compareTrialReport(form,first,file)
+            val edit=mapOf(2 to line.replace("280р","280,01р"))
+            val next=db.migrate(context,source,false,opts.copy(edits=edit))
+            form.result=next
+            check(!form.readyToApply() && form.coverage().matched==2 && form.lengthCoverage().verified==2)
+            val mismatch=runCatching {db.compareTrialReport(form,next,file)}.exceptionOrNull()
+            check(mismatch is ImportIssue && "Наличие · E2" in mismatch.detail)
+            val revised=form.trialReport()
+            check(revised.table("Наличие").rows.map {it[4]}==listOf("280.01","285.50"))
+            db.compareTrialReport(form,next,Exchange.write(revised,true))
+            check(db.exportAll()==before)
+            db.replace(next.trial)
+            check(db.stockDao().items().size==2 && db.stockDao().items().all {it.cost==null})
+            check(db.journal().ledger().live.isEmpty())
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun bagsShowTheirUnitPriceAndRejectEditedUnitsInTheTrialWorkbook()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val source="ПВД 18см*43см 65мк 70шт 3,74р."
+            val stage=db.migrate(context,source,false,opts)
+            val form=MigrationForm().apply {result=stage}
+            val price=stage.counts.getValue(1)
+            check(price.priceLabel=="Цена продажи · 3,74 ₽/шт")
+            val book=form.trialReport()
+            val t=book.table("Наличие")
+            val line=t.rows.single()
+            check(line.subList(4,6)==listOf("3.74","шт") && line[3]=="—")
+            check(Exchange.reportNumber(t,4,"3.74")=="3.74" && Exchange.reportNumber(t,3,"3.74")==null)
+            check(Exchange.reportNumber(t,4,"99999999999999.99")==null)
+            db.compareTrialReport(form,stage,Exchange.write(book,true))
+            val changed=book.copy(sheets=book.sheets.map {sheet->
+                if(sheet.name!="Наличие") sheet else sheet.copy(rows=listOf(line.mapIndexed {i,v->if(i==5) "кг" else v}))
+            })
+            val issue=runCatching {db.compareTrialReport(form,stage,Exchange.write(changed,true))}.exceptionOrNull()
+            check(issue is ImportIssue && "Наличие · F2" in issue.detail)
+            check(db.stockDao().items().isEmpty())
+        }
+    }
+
     @Test fun trialComparisonRejectsSwappedRollLengthsAndChangedSourceProfile()=runBlocking {
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
             db.journal().setup(Profile(),legacyWallets[0])

@@ -68,7 +68,7 @@ internal fun MigrationForm.trialReport():Snapshot {
         if(removed.isNotEmpty()) lines("Вне текущей пробы",removed)
     } else {
         val issues=countProblems()
-        tables+=TableData("Наличие",listOf("Строка","Позиция","В пробе","Введено","Проверка"),
+        tables+=TableData("Наличие",listOf("Строка","Позиция","В пробе","Введено","Цена продажи, ₽","Единица цены","Проверка"),
             stage.counts.toSortedMap().map {(line,item)->
                 val entry=counts[line]
                 val detail=issues[line]?.difference(item,stage.cutoff)
@@ -78,7 +78,7 @@ internal fun MigrationForm.trialReport():Snapshot {
                     item.hasLengths && '(' !in entry.value->"Совпало только по весу"
                     else->"Совпало"
                 }
-                listOf(line.toString(),item.title,item.summary(),entry?.value ?: "—",state)
+                listOf(line.toString(),item.title,item.summary(),entry?.value ?: "—",item.salePrice,item.priceUnit,state)
             })
         val removed=(issues.keys-stage.counts.keys).sorted().map {"Строка · "+it}
         if(removed.isNotEmpty()) lines("Вне текущей пробы",removed)
@@ -96,7 +96,7 @@ internal fun MigrationForm.trialReport():Snapshot {
 @Composable
 internal fun TrialExport(enabled:Boolean,launch:()->Unit) {
     var consent by remember {mutableStateOf(false)}
-    ToggleLabel("Ведомость пробы содержит остатки, названия, долги или историю выпуска. Файл будет без пароля",consent) {consent=it}
+    ToggleLabel("Ведомость пробы содержит остатки, цены продажи, названия, долги или историю выпуска. Файл будет без пароля",consent) {consent=it}
     OutlinedButton({consent=false;launch()},enabled=enabled && consent) {Text("Ведомость пробы в Excel")}
 }
 

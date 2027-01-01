@@ -15,8 +15,10 @@ private data class CountedRoll(val kg:String,val metres:String="") {
 }
 
 data class NotebookCount(val title:String,val rolls:Boolean,val amounts:List<String>,
-                         val metres:List<String> = emptyList()) {
+                         val metres:List<String> = emptyList(),val salePrice:String="",val priceUnit:String="") {
     init { require(metres.isEmpty() || rolls && metres.size==amounts.size) }
+    val priceLabel get()=if(salePrice.isEmpty()) "Цена продажи не указана"
+        else "Цена продажи · "+salePrice.replace('.',',')+" ₽/"+priceUnit
     val hasLengths get()=metres.any {it.isNotBlank()}
 
     fun summary():String=if(rolls)
@@ -82,7 +84,9 @@ internal suspend fun PilotDb.proposedCounts(key:String,rows:List<SourceRow>):Map
         }
         val title=places.getValue(lines.first().place).name+" · "+card.name
         val metres=if(rolls) lines.map {items.getValue(it.item).measured} else emptyList()
-        row.line to NotebookCount(title,rolls,amounts,metres)
+        // The price belongs to the catalog, never to acquisition cost or cash flows.
+        val sale=number(card.price,2).setScale(2).toPlainString()
+        row.line to NotebookCount(title,rolls,amounts,metres,sale,card.priceUnit)
     }
 }
 
@@ -100,6 +104,7 @@ internal data class PhysicalCount(val title:String,val rolls:Boolean,val value:S
 @Composable
 internal fun NotebookCountField(form:MigrationForm,line:Int,proposed:NotebookCount,direct:Boolean=false) {
     val entered=form.counts[line]
+    Text(proposed.priceLabel)
     var open by remember(proposed) {mutableStateOf(false)}
     if(!direct && entered==null && !open) {
         TextButton({open=true}) {Text("Сверить наличие · "+proposed.summary())}

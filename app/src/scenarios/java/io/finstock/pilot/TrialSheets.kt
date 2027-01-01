@@ -29,6 +29,11 @@ internal suspend fun trialSheets(context:Context):Map<String,Snapshot> {
             result=notebook
             countLine(2,notebook.counts.getValue(2),"4;4;3,25")
         }.trialReport()
+        val stock=rolls.table("Наличие")
+        check(stock.rows.single().subList(4,6)==listOf("300.00","кг"))
+        check(Exchange.reportNumber(stock,4,"300.00")=="300.00")
+        check(Exchange.reportNumber(stock,3,"300.00")==null)
+        Exchange.checkReport(Exchange.write(rolls,true),rolls)
         check(db.exportAll().sheets==before.sheets)
         return mapOf("trial-accounts.xlsx" to accounts,"trial-rolls.xlsx" to rolls)
     } finally {

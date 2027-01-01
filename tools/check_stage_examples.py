@@ -331,6 +331,14 @@ def verify_trial(path, allow_legacy=False):
                         and summary["Обязательная сверка метража"] == "Нет", "Weight-only length coverage")
             require(len(result["Наличие"]) == 2 and result["Наличие"][1][-1] == "Совпало только по весу",
                     "Length was not independently checked")
+            on_hand = result["Наличие"]
+            if allow_legacy and len(on_hand[0]) == 5:
+                print("SKIP sale price absent in legacy desktop sample")
+            else:
+                require(on_hand[0] == ("Строка", "Позиция", "В пробе", "Введено", "Цена продажи, ₽",
+                                        "Единица цены", "Проверка"), "Stock verification columns")
+                require(on_hand[1][3:6] == ("4;4;3,25", 300, "кг") and book["Наличие"]["E2"].data_type == "n",
+                        "Sale price, unit or physical count changed")
             rolls = result["Рулоны"][1:]
             require(len(rolls) == 3 and {r[1] for r in rolls} == {"1", "2", "3"}, "Individual rolls")
             require({r[2:] for r in rolls} == {(4, 190), (4, 185.5), (3.25, "—")}, "Weight and length pairs")
@@ -464,6 +472,8 @@ def main(folder, excel=None):
             print(f"PASS Android XLSX and {editor} {name} all cells and numeric controls")
         if ("day", "2024-02-20") in statements:
             print(f"PASS Android XLSX and {editor} daily card credits 100 + 800, both thresholds, 19 days")
+        if "trial-rolls.xlsx" in checked and "Цена продажи, ₽" in checked["trial-rolls.xlsx"]["Наличие"][0]:
+            print(f"PASS Android XLSX and {editor} notebook sale price 300 RUB per kg and independent count")
         converted = verify_materials([result / p.name for p in materials])
         for i, (before, after) in enumerate(zip(carried, converted)):
             for j, (left, right) in enumerate(zip(before, after)):
