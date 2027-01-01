@@ -274,7 +274,26 @@ private fun labelledRoll(prefix:String):Boolean {
         }
 }
 
-internal data class RollReview(val prompt:String,val choices:List<UsageChoice>)
+internal data class RollReview(val prompt:String,val choices:List<UsageChoice>,
+                               val readings:List<RollReading> = emptyList())
+
+// The notebook's m/kg figure is already rounded by its author. Never use
+// it as a substitute for a recorded length, or to infer thickness.
+internal data class RollReading(val index:Int,val roll:RollInput,val perKg:java.math.BigDecimal) {
+    val estimate=number(roll.kg)*perKg
+    val difference=roll.metres.takeIf {it.isNotBlank()}?.let {number(it)-estimate}
+    fun caption():String {
+        val recorded=if(roll.metres.isBlank()) "не указан" else roll.metres+" м"
+        val delta=when {
+            difference==null -> "нет измерения для сравнения"
+            difference.signum()==0 -> "совпадает"
+            difference.signum()>0 -> "в записи больше на "+difference.label()+" м"
+            else -> "в записи меньше на "+difference.abs().label()+" м"
+        }
+        return "Рулон "+index+" · "+roll.kg+" кг · по справочному значению "+estimate.label()+
+            " м · метраж в записи "+recorded+" · "+delta
+    }
+}
 
 private fun referenceReview(line:String,price:MatchResult):RollReview? {
     val pair=ratePair.matchEntire(afterPrice(line,price)) ?: return null
@@ -289,7 +308,9 @@ private fun referenceReview(line:String,price:MatchResult):RollReview? {
     val prompt="Справочные значения · "+grams+" г/м и "+metres+" м/кг. "+
         "В остаток войдут только рулоны после этих значений. Метраж указан у "+lengths+" из "+values.size+
         ". Сверьте его отдельно. Справочные значения не заменяют измерения."
-    return RollReview(prompt,listOf(UsageChoice("Взять только рулоны · "+values.size+" рул. · "+total+" кг",corrected)))
+    val perKg=number(metres)
+    val readings=values.mapIndexed {index,roll->RollReading(index+1,roll,perKg)}
+    return RollReview(prompt,listOf(UsageChoice("Взять только рулоны · "+values.size+" рул. · "+total+" кг",corrected)),readings)
 }
 
 internal fun rollReview(row:SourceRow,value:String):RollReview? {

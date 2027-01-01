@@ -1667,6 +1667,22 @@ class MigrationDbTest {
         }
     }
 
+    @Test fun referenceReadingsCompareEachRollWithoutFillingUnknownLengths() {
+        val text="ПВД 14см45мк 280р/кг 1м-12,50г 1кг-80,25м 4кг(320м);4кг(322м);4кг(321м);3,5кг"
+        val result=notebook(text,null).single()
+        val row=SourceRow("test",1,"",result.type,text,result.issue)
+        val review=requireNotNull(rollReview(row,text))
+        val lines=review.readings
+        check(lines.map {it.index}==listOf(1,2,3,4))
+        check(lines.map {it.estimate.stripTrailingZeros().toPlainString()}==listOf("321","321","321","280.875"))
+        check(lines.map {it.difference?.signum()}==listOf(-1,1,0,null))
+        check("меньше на 1 м" in lines[0].caption() && "больше на 1 м" in lines[1].caption())
+        check("совпадает" in lines[2].caption() && "нет измерения" in lines[3].caption())
+        val ready=notebook(review.choices.single().corrected,null).single()
+        check(ready.type==PRESENT && ready.rolls==lines.map {it.roll})
+        check(ready.rolls.map {it.metres}==listOf("320","322","321",""))
+    }
+
     @Test fun partialReferenceAndConflictingRollLabelsStayManual() {
         val prefix="ПВД 14см45мк 280р/кг "
         fun review(line:String):RollReview? {

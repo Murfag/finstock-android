@@ -404,6 +404,14 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             if(variants.isNotEmpty()) {
                 Text(review?.prompt ?: if(weights.isNotEmpty()) "Как прочитать вес с пробелом? Выбор пересчитает предварительные остатки. Если оба варианта неверны, исправьте строку вручную."
                     else "Что означает первый вес? В архив попадёт только расход. Остаток не добавится на склад.")
+                if(review!=null && review.readings.isNotEmpty()) {
+                    val differences=review.readings.count {(it.difference?.signum() ?: 0)!=0}
+                    Text("Расхождений по известным длинам · "+differences)
+                    Text("Сравнение по метрам на килограмм. Коэффициент может быть округлён. Проверьте значения до выбора.")
+                    key(row.line,value) {
+                        ReportPage(review.readings) {reading->Text(reading.caption())}
+                    }
+                }
                 for(option in variants) OutlinedButton({
                     form.approved=false
                     form.edits=form.edits+(row.line to option.corrected)
