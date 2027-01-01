@@ -155,6 +155,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
     val stockRows=remember(model,mode,applied,site) {ReportLoad<StockSummary>()}
     val materialRows=remember(model,mode,applied) {ReportLoad<MaterialPeriod>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
+    val revenueRows=remember(model,applied) {ReportLoad<RevenueCheck>()}
     val profitRows=remember(comparison) {ReportLoad<List<GroupTotal>>()}
     val periodTaxRows=remember(model,applied) {ReportLoad<List<TaxPosition>>()}
     val rows=details
@@ -319,6 +320,26 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
             when(mode) {
                 "Бизнес"-> {
                     metric("Выручка",r.revenue)
+                    var showReceipts by rememberSaveable(range.start,range.endInclusive,client) {mutableStateOf(false)}
+                    TextButton({showReceipts=!showReceipts}) {
+                        Text(if(showReceipts) "Скрыть сверку выручки" else "Сверить с оплатами покупателей")
+                    }
+                    if(showReceipts) {
+                        val loaded by revenueRows.read(range,client) {
+                            withContext(Dispatchers.Default) {s.revenueCheck(range,client,r.revenue)}
+                        }
+                        val receipts=loaded
+                        if(receipts==null) LinearProgressIndicator() else {
+                            Text("Только платежи покупателей из продаж. Нажмите сумму для просмотра платежей.")
+                            metric("Получено за период",receipts.received,receipts.total(receipts.received))
+                            metric("Вычесть · пока вне выручки",receipts.deferred,receipts.total(receipts.deferred))
+                            metric("Добавить · из прежних оплат",receipts.earlier,receipts.total(receipts.earlier))
+                            if(receipts.result!=null && receipts.reconciled && receipts.result==r.revenue.sumKnown())
+                                Text("Выручка по оплатам совпала · "+rubles(receipts.result))
+                            else Text("Не удалось сверить выручку. Проверьте платежи и их распределение.",color=MaterialTheme.colorScheme.error)
+                            Text("Вычитаются авансы и доли оплат по ещё не исполненным или не полностью оплаченным сделкам. Из прежних оплат добавляются только доли признанных сейчас сделок.")
+                        }
+                    }
                     metric("Результат сделок",r.earned)
                     metric("Ожидается по исполненным на конец периода",r.expected)
                     if(client.isBlank()) {

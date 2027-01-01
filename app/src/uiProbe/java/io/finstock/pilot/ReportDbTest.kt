@@ -1186,4 +1186,53 @@ class ReportDbTest {
             check(week.explain("2026-12-26").size==annual.explain("2027-01-01").size+1)
         }
     }
+
+    @Test fun revenueCheckSplitsAReceiptAcrossMonthsClientsAndFreight()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val jan="2024-01-25"
+            val feb="2024-02-29"
+            val march="2024-03-07"
+            db.journal().setup(Profile(),legacyWallets[0])
+            for(who in listOf("a","b")) db.tradeDao().saveParty(Party(who,"Клиент "+who,customer=true))
+            val sales=Sales(db)
+            val early=sales.receipt("a",SettlementInput("",jan,100000L,"card"),emptyMap())
+            val first=Deal("visit","a",feb,service="Консультация",compensation=10000L,freight=15000L)
+            val second=Deal("setup","a",feb,service="Установка")
+            sales.create(first,listOf(Sold(first.id,"work","1","500","услуга")))
+            sales.create(second,listOf(Sold(second.id,"work","1","900","услуга")))
+            sales.assign(early,mapOf(first.id to 60000L,second.id to 30000L))
+            sales.deliver(Handover("one",first.id,feb),emptyMap())
+            sales.deliver(Handover("two",second.id,feb),emptyMap())
+            val partial=sales.receipt("a",SettlementInput("",feb,20000L,"card"),mapOf(second.id to 20000L))
+            val outside=sales.receipt("b",SettlementInput("",feb,7500L,"card"),emptyMap())
+            val last=sales.receipt("a",SettlementInput("",march,40000L,"card"),mapOf(second.id to 40000L))
+            val a=db.analytics()
+            fun checkPeriod(start:String,end:String,id:String=""):RevenueCheck {
+                val rows=a.report(start,end,methods.first(),id).revenue
+                val result=a.sales.revenueCheck(start..end,id,rows)
+                check(result.reconciled && result.result==rows.sumKnown())
+                check(result.received.sumKnown()==a.clientsFor(start..end,id,"Клиент",rows).flatMap {it.received}.sumKnown())
+                return result
+            }
+            val pre=checkPeriod(jan,jan)
+            check(pre.result==0L && pre.deferred.single().value==100000L && pre.earlier.isEmpty())
+            val cut=checkPeriod(feb,feb,"a")
+            check(cut.received.single().document==partial && cut.deferred.single().value==20000L)
+            check(cut.earlier.single().document==early && cut.earlier.single().value==60000L)
+            check(cut.result==60000L && cut.deferred.single().origin==ReportOrigin.MONEY)
+            val all=checkPeriod(feb,feb)
+            check(all.result==cut.result && all.received.sumKnown()==27500L)
+            check(all.deferred.map {it.document}.toSet()==setOf(partial,outside))
+            val final=checkPeriod(march,march)
+            check(final.earlier.associate {it.document to it.value}==mapOf(early to 30000L,partial to 20000L))
+            check(final.received.single().document==last && final.deferred.isEmpty() && final.result==90000L)
+            val full=checkPeriod(jan,march,"a")
+            check(full.deferred.single().value==10000L && full.earlier.isEmpty() && full.result==150000L)
+            check(checkPeriod("2024-04-01","2024-04-30").result==0L)
+            // Equal total is insufficient if a receipt is assigned to the wrong sale.
+            val bad=a.report(jan,march,methods.first()).revenue.map {it.copy(value=75000L)}
+            val invalid=a.sales.revenueCheck(jan..march,"a",bad)
+            check(invalid.result==bad.sumKnown() && !invalid.reconciled)
+        }
+    }
 }

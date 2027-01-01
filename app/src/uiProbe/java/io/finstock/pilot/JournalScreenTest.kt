@@ -2552,4 +2552,40 @@ class JournalScreenTest {
         tapBatch("Скрыть расчёт по дням")
         ui.onNodeWithText("С начала периода · 8,20 RUB").assertDoesNotExist()
     }
+
+    @Test fun compareRevenueAndReceiptsReturnsToTheSameMonthAfterDetail() {
+        val db=(ui.activity.application as PilotApplication).db
+        val first="2024-01-10"
+        val next="2024-02-04"
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("person","Покупатель",customer=true))
+            val sales=Sales(db)
+            val deal=Deal("visit","person",first,service="Консультация")
+            sales.create(deal,listOf(Sold(deal.id,"service","1","900","услуга")))
+            sales.deliver(Handover("done",deal.id,first),emptyMap())
+            sales.receipt("person",SettlementInput("",first,20000L,"card"),mapOf(deal.id to 20000L))
+            sales.receipt("person",SettlementInput("",next,75000L,"card"),mapOf(deal.id to 70000L))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        revealBatch("Сверить с оплатами покупателей")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("01.02.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("29.02.2024")
+        tapBatch("Рассчитать")
+        revealBatch("Выручка · 900,00 ₽")
+        tapBatch("Сверить с оплатами покупателей")
+        revealBatch("Получено за период · 750,00 ₽")
+        revealBatch("Вычесть · пока вне выручки · 50,00 ₽")
+        revealBatch("Выручка по оплатам совпала · 900,00 ₽")
+        tapBatch("Добавить · из прежних оплат · 200,00 ₽")
+        revealBatch("Расшифровка · 200,00 ₽")
+        tapBatch("Назад")
+        revealBatch("Выручка по оплатам совпала · 900,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("01.01.2024")
+        tapBatch("Рассчитать")
+        tapBatch("Сверить с оплатами покупателей")
+        revealBatch("Получено за период · 950,00 ₽")
+        revealBatch("Добавить · из прежних оплат · 0,00 ₽")
+        revealBatch("Выручка по оплатам совпала · 900,00 ₽")
+    }
 }
