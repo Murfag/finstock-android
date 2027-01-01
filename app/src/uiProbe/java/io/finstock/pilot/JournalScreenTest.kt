@@ -2529,4 +2529,27 @@ class JournalScreenTest {
         revealBatch("Срок платежа · 05.02.2024")
         revealBatch("Срок платежа · 06.02.2024")
     }
+
+    @Test fun depositDayViewDistinguishesReceivedInterestFromRecalculatedTotal() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("card",1,DEPOSIT,"out","2024-02-28","2024-02-29",
+            "28.02.2024 28.02.2024 10\n29.02.2024 29.02.2024 20",calendar=0,capitalise=true)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("out","Получатель","RUB",0,c.start))
+            dao.saveContract(c)
+            dao.settle("card",1,c.end,c.end,800L,0,"Уточнение")
+        }
+        click("Настройки")
+        tapBatch("Банковские продукты")
+        tapBatch("По дням · 29.02.2024")
+        revealBatch("28.02.2024 · 10% годовых · дней в году 366")
+        revealBatch("29.02.2024 · 20% годовых · дней в году 366")
+        revealBatch("Итог по текущим данным · 8,20 RUB")
+        revealBatch("С начала периода · 2,73 RUB")
+        revealBatch("С начала периода · 8,20 RUB")
+        revealBatch("Получено · 8,00 RUB · 29.02.2024")
+        tapBatch("Скрыть расчёт по дням")
+        ui.onNodeWithText("С начала периода · 8,20 RUB").assertDoesNotExist()
+    }
 }

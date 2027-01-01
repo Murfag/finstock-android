@@ -60,7 +60,16 @@ fun Contract.validate(book:Ledger) {
     }
 }
 
-fun Contract.projection(book:Ledger):List<ModelPeriod> {
+fun Contract.projection(book:Ledger):List<ModelPeriod> = projectInterest(book,null)
+
+internal fun Contract.interestDays(book:Ledger,period:ModelPeriod):List<InterestDay> {
+    val trace=InterestTrace(LocalDate.parse(period.date))
+    val current=projectInterest(book,trace).single {it.date==period.date}
+    check(current==period && trace.days.last().cumulative==period.recalculated)
+    return trace.days
+}
+
+private fun Contract.projectInterest(book:Ledger,trace:InterestTrace?):List<ModelPeriod> {
     require(type==DEPOSIT || type==SAVINGS)
     val from=LocalDate.parse(start)
     val until=LocalDate.parse(end)
@@ -83,7 +92,7 @@ fun Contract.projection(book:Ledger):List<ModelPeriod> {
     }
     // A real credit already appears in journal changes. Skip its simulated value.
     val actualDates=settled.keys.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.toSet()
-    return interestPeriods(from,until,opening,rates(),changes,calendar,capitalise,minimum,monthly,daily,actualDates).map { part ->
+    return calculateInterest(from,until,opening,rates(),changes,calendar,capitalise,minimum,monthly,daily,actualDates,trace).map { part ->
         val key=part.end.toString()
         val payment=settled[key]
         val entry=actual[payment?.document]

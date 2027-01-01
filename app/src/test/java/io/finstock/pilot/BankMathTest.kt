@@ -32,4 +32,36 @@ class BankMathTest {
             calendar=0,capitalise=false,minimum=false,monthly=false,roundDaily=false)
         assertEquals(1000L,period.single().amount)
     }
+
+    @Test fun dailyTraceUsesEachYearAndOneMinimumAcrossRates() {
+        val first=LocalDate.of(2023,12,31)
+        val end=first.plusDays(2)
+        val trace=InterestTrace(end)
+        val p=calculateInterest(first,end,3660000L,listOf(RateSpan(first,first,"10"),
+            RateSpan(first.plusDays(1),end,"20,0")),mapOf(end to -1830000L),0,false,true,false,false,emptySet(),trace)
+        val rows=trace.days
+        assertEquals(listOf(365,366,366),rows.map {it.yearDays})
+        assertEquals(listOf("10","20,0","20,0"),rows.map {it.percent})
+        assertEquals(listOf(3660000L,3660000L,1830000L),rows.map {it.balance})
+        assertTrue(rows.all {it.basis==1830000L && it.roundedDaily==null})
+        assertEquals(listOf(501L,1501L,2501L),rows.map {it.cumulative})
+        assertEquals(p.single().amount,rows.last().cumulative)
+    }
+
+    @Test fun halfKopeckIsRoundedOnlyAtTheConfiguredBoundary() {
+        val end=start.plusDays(1)
+        fun days(daily:Boolean):List<InterestDay> {
+            val trace=InterestTrace(end)
+            val rates=listOf(RateSpan(start,end,"10"))
+            val calc=calculateInterest(start,end,1825L,rates,emptyMap(),365,false,false,false,daily,emptySet(),trace)
+            assertEquals(interestPeriods(start,end,1825L,rates,emptyMap(),365,false,false,false,daily),calc)
+            return trace.days
+        }
+        val once=days(false)
+        assertTrue(once.all {it.roundedDaily==null})
+        assertEquals(listOf(1L,1L),once.map {it.cumulative})
+        val daily=days(true)
+        assertEquals(listOf(1L,1L),daily.map {it.roundedDaily})
+        assertEquals(listOf(1L,2L),daily.map {it.cumulative})
+    }
 }

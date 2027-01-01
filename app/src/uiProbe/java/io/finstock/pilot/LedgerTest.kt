@@ -1000,4 +1000,31 @@ class LedgerTest {
             check(current.cardProgress(dao.ledger()).paid()==10000L)
         }
     }
+
+    @Test fun depositDetailReplacesForecastOnlyAfterActualInterestArrives()=runBlocking {
+        open("interest-steps").use {db->
+            val j=db.journal()
+            val deposit=Wallet("safe","Сбережения","RUB",3650000,"2026-01-30")
+            j.setup(Profile(),legacyWallets[0],deposit)
+            val c=Contract("safe",1,SAVINGS,"card","2026-01-30","2026-02-02",
+                terms="30.01.2026 31.01.2026 10\n01.02.2026 02.02.2026 20",calendar=365,capitalise=true)
+            j.saveContract(c)
+            val plan=j.ledger()
+            val original=c.projection(plan).last()
+            val days=c.interestDays(plan,original)
+            check(days.size==2 && days.first().date.toString()=="2026-02-01")
+            check(days.first().projectedCredit==2000L && days.last().projectedCredit==0L)
+            check(days.all {it.movement==0L && it.basis==3652000L} && days.last().cumulative==4002L)
+            j.settle("safe",1,"2026-01-31","2026-02-01",1980L,0,"Уточнение")
+            val paid=j.ledger()
+            val now=c.projection(paid)
+            check(runCatching {c.interestDays(paid,original)}.isFailure)
+            val first=c.interestDays(paid,now.first())
+            check(now.first().actual==1980L && first.last().cumulative==2000L)
+            val actual=c.interestDays(paid,now.last())
+            check(actual.map {it.movement}==listOf(0L,1980L) && actual.all {it.projectedCredit==0L})
+            check(actual.map {it.basis}==listOf(3650000L,3651980L) && actual.last().cumulative==4001L)
+            check(j.ledger()==paid)
+        }
+    }
 }

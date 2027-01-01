@@ -110,3 +110,39 @@ private fun EarlyForm(c:Contract,book:Ledger,account:Wallet,target:Wallet,busy:B
             dismissButton={TextButton({confirmation=null}) {Text("Назад")}})
     }
 }
+
+@Composable
+internal fun InterestDetails(c:Contract,book:Ledger,period:ModelPeriod,currency:String) {
+    val result by rememberLoad<Pair<String,List<InterestDay>?>>(c,book,period) {
+        period.date to withContext(Dispatchers.Default) {
+            runCatching {c.interestDays(book,period)}.getOrNull()
+        }
+    }
+    val loaded=result?.takeIf {it.first==period.date}
+    if(loaded==null) {LinearProgressIndicator();return}
+    val days=loaded.second
+    if(days==null) {
+        Text("Не удалось сверить расчёт с текущими данными. Откройте договор заново.",color=MaterialTheme.colorScheme.error)
+        return
+    }
+    fun amount(value:Long)=display(value)+" "+currency
+    Text("Расчёт с "+dateLabel(days.first().date.toString())+" по "+dateLabel(period.date),style=MaterialTheme.typography.titleMedium)
+    Text(if(c.minimum) "Для всех дней взят минимальный остаток за период выплаты." else "Проценты от остатка каждого дня.")
+    Text(if(c.daily) "Округление каждый день." else "Округление при выплате. Нарастающий итог показан до копеек для сверки. Строки не складываются.")
+    Text("Итог по текущим данным · "+amount(period.recalculated))
+    period.actual?.let {actual->
+        Text("При сверке ожидалось · "+amount(period.expected))
+        Text("Получено · "+amount(actual)+" · "+dateLabel(requireNotNull(period.paidDay)))
+    }
+    Text("Движения учтены по дате влияния на остаток. Подтверждённая капитализация входит в движения следующего дня.")
+    ReportPage(days) {row->
+        HorizontalDivider()
+        Text(dateLabel(row.date.toString())+" · "+row.percent.replace('.',',')+"% годовых · дней в году "+row.yearDays)
+        if(row.movement!=0L) Text("Движения за день · "+amount(row.movement))
+        if(row.projectedCredit!=0L) Text("Капитализация по плану · "+amount(row.projectedCredit))
+        Text("Остаток · "+amount(row.balance))
+        Text("База начисления · "+amount(row.basis))
+        row.roundedDaily?.let {Text("Начислено за день · "+amount(it))}
+        Text("С начала периода · "+amount(row.cumulative))
+    }
+}

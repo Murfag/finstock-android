@@ -296,9 +296,14 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                             if(connected!=null) RateChange(c,book,account.currency,busy) {quote->
                                 run {dao.applyRate(quote)}
                             }
+                            var detailDay by remember(c,book) {mutableStateOf("")}
                             for(p in periods) {
                                 HorizontalDivider()
                                 Text(dateLabel(p.date)+" · план "+display(p.expected))
+                                TextButton({detailDay=if(detailDay==p.date) "" else p.date}) {
+                                    Text(if(detailDay==p.date) "Скрыть расчёт по дням" else "По дням · "+dateLabel(p.date))
+                                }
+                                if(detailDay==p.date) key(c,book,p) {InterestDetails(c,book,p,account.currency)}
                                 if(p.actual!=null) {
                                     Text("Факт "+display(p.actual)+" · "+dateLabel(p.paidDay!!))
                                     for(hint in c.timing(p.date,requireNotNull(p.paidDay))) Text(hint)
