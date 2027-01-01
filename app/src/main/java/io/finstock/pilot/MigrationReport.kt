@@ -12,11 +12,12 @@ internal fun MigrationForm.trialReport():Snapshot {
     require(split>=1 && stage.totals.first()=="До переноса")
     val checks=coverage()
     val lengths=lengthCoverage()
-    val locations=stage.counts.values.map {it.warehouse}.filter {it.isNotBlank()}.distinct()
+    val mixed=stage.counts.values.any {it.rollWarehouses.isNotEmpty()}
+    val locations=stage.counts.values.flatMap {it.rollWarehouses.ifEmpty {listOf(it.warehouse)}}.filter {it.isNotBlank()}.distinct()
     val location=when(locations.size) {
         0 -> place.trim()
         1 -> locations.single()
-        else -> "Складов · "+locations.size+". См. позиции на листе «Наличие»"
+        else -> "Складов · "+locations.size+if(mixed) ". См. листы «Наличие» и «Рулоны»" else ". См. позиции на листе «Наличие»"
     }
     val summary=listOf(
         listOf("Назначение","Проба без записи в профиль. Не подходит для восстановления."),
@@ -117,10 +118,12 @@ internal fun MigrationForm.trialReport():Snapshot {
         if(removed.isNotEmpty()) lines("Вне текущей пробы",removed)
         val rolls=stage.counts.toSortedMap().flatMap {(line,item)->
             if(!item.rolls) emptyList() else item.amounts.mapIndexed {i,kg->
-                listOf(line.toString(),(i+1).toString(),kg,item.metres.getOrNull(i).orEmpty().ifBlank {"—"})
+                listOf(line.toString(),(i+1).toString(),kg,item.metres.getOrNull(i).orEmpty().ifBlank {"—"})+
+                    if(mixed) listOf(item.site(i)) else emptyList()
             }
         }
-        if(rolls.isNotEmpty()) tables+=TableData("Рулоны",listOf("Строка","Экземпляр","Вес, кг","Длина, м"),rolls)
+        if(rolls.isNotEmpty()) tables+=TableData("Рулоны",listOf("Строка","Экземпляр","Вес, кг","Длина, м")+
+            (if(mixed) listOf("Склад") else emptyList()),rolls)
         tables.addAll(notebookOutputSheets(stage.archive))
     }
     return Snapshot(tables)

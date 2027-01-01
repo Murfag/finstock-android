@@ -12,11 +12,25 @@ class MigrationForm {
     var place by mutableStateOf("Склад")
     internal var linePlaces by mutableStateOf(emptyMap<Int,String>())
         private set
+    internal var rollPlaces by mutableStateOf(emptyMap<Int,RollPlacement>())
+        private set
+    internal fun setRollPlace(line:Int,index:Int,value:String?) {
+        val stage=requireNotNull(result)
+        val item=stage.counts.getValue(line)
+        check(!pm && !stage.trial.same && item.rolls && item.amounts.size>1 && index in item.amounts.indices)
+        val title=value?.trim()
+        require(title==null || title.isNotEmpty() && title.none {it=='\n' || it=='\r'})
+        val sites=rollPlaces[line]?.sites.orEmpty()
+        val updated=if(title==null) sites-index else sites+(index to title)
+        rollPlaces=if(updated.isEmpty()) rollPlaces-line else rollPlaces+(line to RollPlacement(item.sequence(),updated))
+        beginTrial()
+    }
     internal fun setLinePlace(line:Int,value:String?) {
         val stage=requireNotNull(result)
         check(!pm && !stage.trial.same && line in stage.counts)
         val title=value?.trim()
         require(title==null || (title.isNotEmpty() && title.none {it=='\n' || it=='\r'}))
+        rollPlaces=rollPlaces-line
         linePlaces=if(title==null) linePlaces-line else linePlaces+(line to title)
         beginTrial()
     }
@@ -29,6 +43,7 @@ class MigrationForm {
         set(value) {
             approved=false
             if(value!=null) linePlaces=linePlaces.filterKeys {it in value.counts}
+            if(value!=null) rollPlaces=rollPlaces.filterKeys {it in value.counts}
             preview=value
         }
     var archive by mutableStateOf(emptyList<SourceRow>())
@@ -113,7 +128,7 @@ class MigrationForm {
         private set
     internal fun countLine(line:Int,proposed:NotebookCount,text:String) {
         if(text.isBlank()) clearCount(line) else {
-            counts=counts+(line to PhysicalCount(proposed.title,proposed.rolls,text,result?.cutoff.orEmpty()))
+            counts=counts+(line to PhysicalCount(proposed.title,proposed.rolls,text,result?.cutoff.orEmpty(),proposed.rollWarehouses))
             approved=false
         }
     }
@@ -198,6 +213,7 @@ class MigrationForm {
         retry=false
         editingOptions=false
         linePlaces=emptyMap()
+        rollPlaces=emptyMap()
         massLines=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList()
     }
     fun options():Cutover {
@@ -213,7 +229,7 @@ class MigrationForm {
                 ?: throw ImportIssue("Проверьте год записей. Укажите четыре цифры или оставьте поле пустым.")
         }
         return Cutover(parseDate(day),archiveYear,place,zone.trim(),map,ignored,edits,loans,rublesByLine(),massLines,confirmedGaps,
-            if(pm) emptyMap() else linePlaces)
+            if(pm) emptyMap() else linePlaces,if(pm) emptyMap() else rollPlaces)
     }
 }
 @Composable
@@ -350,7 +366,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             for((line,entry) in problems.entries.sortedBy {it.key}.take(5)) {
                 val proposed=migration.counts[line]
                 Text("№ "+line+" · "+entry.title+" · "+entry.difference(proposed,migration.cutoff),color=MaterialTheme.colorScheme.error)
-                if(proposed==null || entry.cutoff!=migration.cutoff || proposed.title!=entry.title || proposed.rolls!=entry.rolls)
+                if(proposed==null || entry.cutoff!=migration.cutoff || proposed.title!=entry.title || proposed.rolls!=entry.rolls || proposed.rollWarehouses!=entry.sites)
                     TextButton({form.clearCount(line)}) {Text("Убрать прежнюю сверку № "+line)}
                 else TextButton({
                     fieldCheck=null

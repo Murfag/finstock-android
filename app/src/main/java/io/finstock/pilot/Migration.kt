@@ -18,7 +18,8 @@ data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,
 data class Cutover(val day:String,val year:Int?,val place:String,val zone:String,val currencies:Map<String,String>,
                    val ignored:Set<Int> = emptySet(),val edits:Map<Int,String> = emptyMap(),val loans:Set<Int> = emptySet(),
                    val manualRub:Map<Int,Long> = emptyMap(),val massLines:Set<Int> = emptySet(),
-                   val confirmedGaps:Map<Int,PmGapCheck> = emptyMap(),val linePlaces:Map<Int,String> = emptyMap()) {
+                   val confirmedGaps:Map<Int,PmGapCheck> = emptyMap(),val linePlaces:Map<Int,String> = emptyMap(),
+                   val rollPlaces:Map<Int,RollPlacement> = emptyMap()) {
     fun destination(line:Int)=linePlaces.getOrDefault(line,place).trim()
 }
 private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massChoices:MutableSet<Int>):List<SourceRow> {
@@ -31,15 +32,15 @@ private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massCho
     val catalog=catalogDao()
     fun ignored(r:NoteRow)=r.line in options.ignored || r.bag?.continuation?.let {it in options.ignored}==true
     // Pure history and excluded lines must not create even an empty warehouse.
-    if(options.linePlaces.keys.any {it !in 1..original.size})
+    if((options.linePlaces.keys+options.rollPlaces.keys).any {it !in 1..original.size})
         throw ImportIssue("Склад выбран для строки, которой нет в блокноте")
     val present=parsed.filter {it.type==PRESENT && !ignored(it)}
+    val targets=present.associate {it.line to options.destinations(it)}
     val byName=java.util.TreeMap<String,Place>(String.CASE_INSENSITIVE_ORDER)
     if(present.isNotEmpty()) {
         catalog.seed()
         stock.places().forEach {byName[it.name]=it}
-        for(row in present) {
-            val title=options.destination(row.line)
+        for(row in present) for(title in targets.getValue(row.line).distinct()) {
             if(title.isEmpty()) throw ImportIssue("Укажите склад для начального наличия")
             if(title.any {it=='\n' || it=='\r'}) throw ImportIssue("Введите название склада в одну строку")
             val known=byName[title]
@@ -73,7 +74,8 @@ private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massCho
         val correction=if(r.line in options.edits) " · Исправлено на "+r.raw else ""
         val source=SourceRow(key,r.line,r.day,kind,original[r.line-1],note+correction)
         if(kind!=PRESENT) return@map source
-        val place=byName.getValue(options.destination(r.line))
+        val sites=targets.getValue(r.line).map {byName.getValue(it)}
+        val place=sites.first()
         val bag=r.bag
         if(bag!=null) {
             require(bag.material in listOf("ПНД","ПВД"))
@@ -99,8 +101,16 @@ private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massCho
         val lines=r.rolls.map {roll->
             Intake(roll.kg,measurement=roll.metres.takeIf {it.isNotBlank()}?.let {LengthResult(number(roll.kg),number(it),null,"Блокнот")})
         }
-        stock.receive("note-$key-"+r.line,id,place.id,options.day,"Блокнот · "+r.line,START_STOCK,lines)
-        source.copy(day=options.day,note=place.name+" · "+lines.size+" рул. · "+r.total()+" кг · закупка неизвестна"+correction)
+        val base="note-$key-"+r.line
+        val batch="Блокнот · "+r.line
+        val locations=sites.distinctBy {it.id}
+        if(locations.size==1) stock.receive(base,id,place.id,options.day,batch,START_STOCK,lines)
+        else for((i,roll) in lines.withIndex()) {
+            val site=sites[i].id
+            stock.receive(rollAction(base,i,site),id,site,options.day,batch,START_STOCK,listOf(roll))
+        }
+        val labelPlaces=if(locations.size==1) place.name else "Складов · "+locations.size
+        source.copy(day=options.day,note=labelPlaces+" · "+lines.size+" рул. · "+r.total()+" кг · закупка неизвестна"+correction)
     }
 }
 

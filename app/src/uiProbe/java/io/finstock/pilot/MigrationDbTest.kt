@@ -13,6 +13,89 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class MigrationDbTest {
+    @Test fun mixedRollWarehousesKeepSourceOrderCountsAndBackup()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.stockDao().savePlace(Place("home","Дом"))
+            val before=db.exportAll()
+            val film="14см45мк 280р/кг 4кг(190м);4кг(180м);5кг"
+            val text="ПНД Белая\n"+film+"\n"+film
+            val form=MigrationForm().apply {raw=text;day=dateLabel(opts.day);year="2026"}
+            val first=db.migrate(context,text,false,form.options())
+            form.result=first
+            check(first.matchingLines.size==2)
+            val values="4(190);4(180);5"
+            for(i in 2..3) form.countLine(i,first.counts.getValue(i),values)
+            form.approved=true
+            form.setRollPlace(2,1," дОМ ")
+            check(!form.approved && form.retry)
+            val options=form.options()
+            val stage=db.migrate(context,text,false,options)
+            form.result=stage
+            form.retry=false
+            val item=stage.counts.getValue(2)
+            check(item.rollWarehouses==listOf("Склад","Дом","Склад"))
+            check(stage.archive.single {it.line==2}.raw==film)
+            check(item.receiptIds.toSet().size==3 && stage.matchingLines.isEmpty())
+            check(form.countProblems().keys==setOf(2))
+            form.countLine(2,item,"4(180);4(190);5")
+            check(!form.canApprove())
+            form.countLine(2,item,values)
+            check(form.canApprove())
+            val report=form.trialReport()
+            check(report.table("Рулоны").rows.map {it.last()}==item.rollWarehouses+List(3) {"Склад"})
+            db.compareTrialReport(form,stage,Exchange.write(report,true))
+            check(runCatching {db.checkMigration(context,stage,text,false,opts)}.exceptionOrNull() is ImportIssue)
+            db.checkMigration(context,stage,text,false,options)
+            check(db.exportAll()==before)
+            db.replace(stage.trial)
+            val stock=db.stockDao()
+            check(stock.items().single {it.place=="home"}.measured=="180")
+            val done=db.exportAll()
+            check(db.migrate(context,text,false,opts).trial.same)
+            check(db.inspect(Exchange.read(Exchange.write(done))).same)
+            val damaged=done.copy(sheets=done.sheets.map {sheet->
+                if(sheet.name!="StockMove") sheet else {
+                    val col=sheet.columns.indexOf("action")
+                    sheet.copy(rows=sheet.rows.map {row->row.mapIndexed {i,v->
+                        if(i==col) v?.replace("@2@home","@1@home") else v
+                    }})
+                }
+            })
+            check(damaged!=done && runCatching {db.inspect(damaged)}.isFailure)
+            check(db.exportAll()==done)
+        }
+    }
+
+    @Test fun rollRoutingRejectsChangedOrderAndResetsToOneWarehouse()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val film="14см45мк 280р/кг 4кг;5кг"
+            val text="ПНД Белая\n"+film
+            val form=MigrationForm().apply {raw=text;day=dateLabel(opts.day);year="2026"}
+            form.result=db.migrate(context,text,false,form.options())
+            form.setRollPlace(2,1,"Дом")
+            val options=form.options()
+            val changed=options.copy(edits=mapOf(2 to film.replace("4кг;5кг","5кг;4кг")))
+            check(runCatching {db.migrate(context,text,false,changed)}.exceptionOrNull() is ImportIssue)
+            val a=db.migrate(context,text,false,options)
+            form.result=a
+            form.retry=false
+            form.countLine(2,a.counts.getValue(2),"4;5")
+            form.setRollPlace(2,1,null)
+            form.setRollPlace(2,0,"Дом")
+            form.result=db.migrate(context,text,false,form.options())
+            form.retry=false
+            check(form.countProblems().keys==setOf(2))
+            form.setLinePlace(2,"Гараж")
+            check(form.options().rollPlaces.isEmpty())
+            val b=db.migrate(context,text,false,form.options())
+            check(b.counts.getValue(2).warehouse=="Гараж" && "Дом" !in b.placeNames)
+            form.reset()
+            check(form.options().rollPlaces.isEmpty())
+        }
+    }
+
     @Test fun oneNotebookRoutesEachLineToItsWarehouseAndRechecksOnlyMovedCounts()=runBlocking {
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
             db.journal().setup(Profile(),legacyWallets[0])

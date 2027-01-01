@@ -6,7 +6,7 @@ import androidx.compose.runtime.*
 // Compare the proposed receipts, not text fragments or the entire warehouse.
 // A line for bags is a single quantity. A roll line is a multiset of weights.
 private val measuredRoll=Regex("""([0-9]+(?:[.,][0-9]+)?)\s*\(\s*([0-9]+(?:[.,][0-9]+)?)\s*\)""")
-private data class CountedRoll(val kg:String,val metres:String="") {
+private data class CountedRoll(val kg:String,val metres:String="",val site:String="") {
     fun description(detailed:Boolean)=kg+" кг"+when {
         !detailed->""
         metres.isEmpty()->" (без метража)"
@@ -17,7 +17,10 @@ private data class CountedRoll(val kg:String,val metres:String="") {
 data class NotebookCount(val title:String,val rolls:Boolean,val amounts:List<String>,
                          val metres:List<String> = emptyList(),val salePrice:String="",val priceUnit:String="",
                          val priorStock:String="",internal val receiptIds:List<String> = emptyList(),
-                         val warehouse:String="") {
+                         val warehouse:String="",val rollWarehouses:List<String> = emptyList()) {
+    init { require(rollWarehouses.isEmpty() || rolls && rollWarehouses.size==amounts.size) }
+    fun site(i:Int)=rollWarehouses.getOrNull(i) ?: warehouse
+    fun rollText(i:Int)="№ "+(i+1)+" · "+CountedRoll(amounts[i],metres.getOrNull(i).orEmpty()).description(hasLengths)+" · "+site(i)
     init { require(metres.isEmpty() || rolls && metres.size==amounts.size) }
     val priceLabel get()=if(salePrice.isEmpty()) "Цена продажи не указана"
         else "Цена продажи · "+salePrice.replace('.',',')+" ₽/"+priceUnit
@@ -51,6 +54,15 @@ data class NotebookCount(val title:String,val rolls:Boolean,val amounts:List<Str
         // Keep a length attached to its own weight. Comparing separate lists
         // or totals would miss a pair of swapped labels on different reels.
         val detailed=actual.any {it.metres.isNotEmpty()}
+        // Mixed lines need a positional check. Otherwise swapped weights
+        // across two warehouses could pass on the total alone.
+        if(rollWarehouses.isNotEmpty()) {
+            if(actual.size!=amounts.size) return "По факту "+actual.size+" рул. · в строке "+amounts.size
+            for((i,roll) in actual.withIndex())
+                if(roll.kg!=amounts[i] || detailed && roll.metres!=metres.getOrNull(i).orEmpty())
+                    return "Проверьте рулон "+rollText(i)
+            return null
+        }
         val balances=linkedMapOf<CountedRoll,Int>()
         for(roll in actual) balances[roll]=(balances[roll] ?: 0)+1
         for((i,kg) in amounts.withIndex()) {
@@ -74,8 +86,8 @@ internal fun matchingReceiptLines(counts:Map<Int,NotebookCount>):Map<Int,List<In
     for((line,item) in counts.toSortedMap()) {
         val contents=item.amounts.mapIndexed {i,value->
             val metres=item.metres.getOrNull(i).orEmpty()
-            CountedRoll(number(value,4).label(),if(metres.isBlank()) "" else number(metres).label())
-        }.sortedWith(compareBy<CountedRoll> {it.kg}.thenBy {it.metres})
+            CountedRoll(number(value,4).label(),if(metres.isBlank()) "" else number(metres).label(),item.site(i))
+        }.sortedWith(compareBy<CountedRoll> {it.kg}.thenBy {it.metres}.thenBy {it.site})
         groups.getOrPut(ReceiptContents(item.title,item.rolls,contents)) {mutableListOf()}.add(line)
     }
     return buildMap {
@@ -111,7 +123,7 @@ internal suspend fun PilotDb.proposedCounts(key:String,rows:List<SourceRow>):Map
     val items=stock.items.associateBy {it.id}
     val cards=catalog.variants.associateBy {it.id}
     val prefix="note-$key-"
-    val receipts=stock.moves.filter {it.action.startsWith(prefix) && it.reason==START_STOCK}.groupBy {it.action}
+    val receipts=stock.moves.filter {it.action.startsWith(prefix) && it.reason==START_STOCK}.groupBy {it.action.substringBefore("@")}
     // Exclude every new item, including other lines with the same size.
     val staged=receipts.values.flatten().mapTo(hashSetOf()) {it.item}
     val prior=if(staged.size==items.size) emptyMap() else stock.on(cutoff).mapNotNull {held->
@@ -123,33 +135,41 @@ internal suspend fun PilotDb.proposedCounts(key:String,rows:List<SourceRow>):Map
         if(size.type=="film") "${quantities.size} рул. · $total кг" else "$total шт"
     }
     return included.associate {row->
-        val lines=receipts.getValue(prefix+row.line)
+        val base=prefix+row.line
+        val lines=orderedReceipts(base,receipts.getValue(base),row.line)
+        val names=lines.map {places.getValue(it.place).name}
+        val mixed=names.distinct().size>1
         val first=items.getValue(lines.first().item)
         val card=cards.getValue(first.variant)
         val rolls=card.type=="film"
         require(rolls || card.type=="bag" && lines.size==1)
         val amounts=lines.map {move->
             val item=items.getValue(move.item)
-            require(item.variant==first.variant && move.place==lines.first().place && item.initial==move.after)
+            require(item.variant==first.variant && move.place==item.place && (mixed || move.place==first.place) && item.initial==move.after)
             number(move.after).label()
         }
-        val title=places.getValue(lines.first().place).name+" · "+card.name
+        val warehouse=if(mixed) "Складов · "+names.distinct().size else names.first()
+        val title=warehouse+" · "+card.name
         val metres=if(rolls) lines.map {items.getValue(it.item).measured} else emptyList()
         // The price belongs to the catalog, never to acquisition cost or cash flows.
         val sale=number(card.price,2).setScale(2).toPlainString()
-        val previous=catalog.stockSize(first.place,card)?.let {prior[it]}.orEmpty()
+        val previous=lines.map {it.place}.distinct().mapNotNull {site->
+            val balance=catalog.stockSize(site,card)?.let {prior[it]} ?: return@mapNotNull null
+            if(mixed) places.getValue(site).name+" · "+balance else balance
+        }.joinToString("\n")
         row.line to NotebookCount(title,rolls,amounts,metres,sale,card.priceUnit,previous,lines.map {it.item},
-            warehouse=places.getValue(lines.first().place).name)
+            warehouse=warehouse,rollWarehouses=if(mixed) names else emptyList())
     }
 }
 
 // Entered checks are local to a single preview. If a correction changes a
 // heading or excludes a line, never use a count for a different product.
-internal data class PhysicalCount(val title:String,val rolls:Boolean,val value:String,val cutoff:String) {
+internal data class PhysicalCount(val title:String,val rolls:Boolean,val value:String,val cutoff:String,
+                                  val sites:List<String> = emptyList()) {
     fun difference(proposed:NotebookCount?,day:String):String? = when {
         proposed==null->"Строка больше не попадает в остатки"
         cutoff!=day->"Дата среза изменилась. Проверьте наличие заново."
-        proposed.title!=title || proposed.rolls!=rolls->"Изменились склад или товар. Проверьте ввод заново."
+        proposed.title!=title || proposed.rolls!=rolls || proposed.rollWarehouses!=sites->"Изменились склад или товар. Проверьте ввод заново."
         else->proposed.difference(value)
     }
 }
@@ -173,7 +193,10 @@ internal fun NotebookCountField(form:MigrationForm,line:Int,proposed:NotebookCou
         return
     }
     Text(proposed.title+" · "+proposed.summary())
-    if(proposed.rolls) Text("Впишите вес каждого рулона, в том числе одинаковые. Например 3,2; 3,2; 4. Если рулонов нет, укажите 0.")
+    if(proposed.rollWarehouses.isNotEmpty()) {
+        Text("Сверьте склад каждого рулона. Введите веса в порядке номеров.")
+        Text(proposed.amounts.indices.joinToString("\n") {proposed.rollText(it)})
+    } else if(proposed.rolls) Text("Впишите вес каждого рулона, в том числе одинаковые. Например 3,2; 3,2; 4. Если рулонов нет, укажите 0.")
     if(proposed.hasLengths) Text("Для сверки метража добавьте длину в скобках к каждому рулону, у которого она известна. Например 4(190); 4(185); 3,2. Без скобок сверяются только веса.")
     OutlinedTextField(entered?.value.orEmpty(),{if(it.length<=4096) form.countLine(line,proposed,it)},
         label={Text(if(proposed.rolls) "Вес каждого рулона, кг" else "Количество пакетов, шт")})

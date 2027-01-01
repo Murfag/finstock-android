@@ -176,7 +176,7 @@ internal fun List<SourceRow>.originalPayments(
 // to cost and warehouse balances are deliberately outside this comparison.
 internal fun List<SourceRow>.verifyNotebookReceipts(s:SalesState) {
     val rows=filter {it.source.startsWith("note-")}
-    val moves=s.stock.moves.filter {it.action.startsWith("note-note-")}.groupBy {it.action}.toMutableMap()
+    val moves=s.stock.moves.filter {it.action.startsWith("note-note-")}.groupBy {it.action.substringBefore("@")}.toMutableMap()
     if(rows.isNotEmpty()) {
         val key=rows.first().source
         if(rows.any {it.source!=key || it.line !in 1..10001}) mismatch(rows.first().line,"проверьте номера строк блокнота")
@@ -187,18 +187,25 @@ internal fun List<SourceRow>.verifyNotebookReceipts(s:SalesState) {
         val parsed=runCatching {notebook(text.joinToString("\n"),null).associateBy {it.line}}.getOrNull()
         for(row in rows) {
             if(row.type!=PRESENT) continue
-            val receipt=moves.remove("note-"+key+"-"+row.line) ?: mismatch(row.line,"отсутствует начальное поступление")
+            val base="note-"+key+"-"+row.line
+            val batch=moves.remove(base) ?: mismatch(row.line,"отсутствует начальное поступление")
+            val receipt=orderedReceipts(base,batch,row.line)
+            val mixed=receipt.first().action!=base
             val first=s.items.getValue(receipt.first().item)
             val actual=receipt.map {m->
                 val item=s.items.getValue(m.item)
-                if(m.reason!=START_STOCK || m.day!=row.day || item.variant!=first.variant || item.place!=first.place)
+                if(m.reason!=START_STOCK || m.day!=row.day || item.variant!=first.variant || m.place!=item.place || (!mixed && item.place!=first.place))
                     mismatch(row.line,"дата, вид поступления, склад или товар не совпадают")
                 item.initial to item.measured
             }
-            val source=parsed?.get(row.line)?.takeIf {it.type==PRESENT} ?: continue
+            val source=parsed?.get(row.line)?.takeIf {it.type==PRESENT}
+            if(source==null) {
+                if(mixed) mismatch(row.line,"не удалось проверить исходную строку рулонов")
+                continue
+            }
             val expected=source.bag?.let {listOf(number(it.pieces).label() to "")} ?:
                 source.rolls.map {number(it.kg).label() to if(it.metres.isBlank()) "" else number(it.metres).label()}
-            if(expected.groupingBy {it}.eachCount()!=actual.groupingBy {it}.eachCount())
+            if(if(mixed) expected!=actual else expected.groupingBy {it}.eachCount()!=actual.groupingBy {it}.eachCount())
                 mismatch(row.line,"не совпадают количество пакетов, веса или метраж рулонов")
         }
     }
