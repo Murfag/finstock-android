@@ -234,6 +234,28 @@ def verify_cards(path, allow_legacy=False):
             require(row[2].data_type == row[6].data_type == "n", "Loan payments must remain numeric")
             checked[("repayment", date)] = values
         require(transfers[1][7].value != transfers[2][7].value, "Duplicate loan payment")
+        interest = "Проценты по периодам"
+        if allow_legacy and interest not in book.sheetnames:
+            print("SKIP savings schedule absent in legacy desktop sample")
+            return checked
+        savings = list(book[interest].rows)
+        require(len(savings) == 4 and len(savings[0]) == 16, "Expected three interest periods")
+        for row, status, start, end, plan, actual in (
+                (savings[1], "Зачислено", "2024-01-30", "2024-01-31", 20, 19.8),
+                (savings[2], "Без подтверждения", "2024-02-01", "2024-02-18", 180, None),
+                (savings[3], "Будущий период", "2024-02-19", "2024-02-22", 40, None)):
+            values = tuple(c.value for c in row)
+            require(values[:8] == ("2024-02-20", status, actual, "RUB", "Накопления", start, end, plan)
+                    and values[10] == plan and values[13:] == ("1", "savings", "Накопительный"),
+                    "Savings forecast, period, status or actual changed")
+            if actual is None:
+                require(values[8:10] == values[11:13] == (None, None), "Unconfirmed credit exposed")
+            else:
+                require(values[8:10] == (-0.2, "2024-02-01") and values[11] and values[12] == "1",
+                        "Wrong interest difference, date or journal link")
+            for i in (2, 7, 8, 10):
+                require(values[i] is None or row[i].data_type == "n", "Interest converted to text")
+            checked[("interest", end)] = values
         return checked
     finally:
         book.close()
@@ -540,6 +562,8 @@ def main(folder, excel=None):
         require(converted == carried, f"{editor} changed material table dimensions")
         print(f"PASS Android XLSX and {editor} materials: March 50 pending, April -57 profit, one issue, stock +100 -50 once")
         require(verify_cards(result / cards.name, allow_legacy=excel is not None) == statements, f"{editor} changed card statements")
+        if ("interest", "2024-01-31") in statements:
+            print(f"PASS Android XLSX and {editor} interest 20 planned 19.80 received -0.20 variance 180 pending 40 future")
         if ("schedule", "2024-02-10") in statements:
             print(f"PASS Android XLSX and {editor} loan schedule 900 gap, 500 remaining, 30 charges, 2 of 3 payments")
         print(f"PASS Android XLSX and {editor} cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")

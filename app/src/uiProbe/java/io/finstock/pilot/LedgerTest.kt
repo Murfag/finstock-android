@@ -1724,6 +1724,52 @@ class LedgerTest {
         }
     }
 
+    @Test fun interestHistoryRetainsClosedDepositAndDoesNotCountItsReturn()=runBlocking {
+        open("interest-history").use {db->
+            val dao=db.journal()
+            val c=Contract("s",1,DEPOSIT,"card","2026-01-30","2026-01-31",
+                "30.01.2026 31.01.2026 10",calendar=365,capitalise=true)
+            dao.setup(Profile(),legacyWallets[0],Wallet("s","Вклад","RUB",3650000,c.start))
+            dao.saveContract(c)
+            dao.settle("s",1,c.end,"2026-02-02",2050,0,"По выписке")
+            val paid=dao.ledger()
+            val quote=c.closure(paid,"2026-02-02")
+            dao.closeDeposit("s",1,quote.day,quote)
+            val book=dao.ledger()
+            check(book.wallets.single {it.id=="s"}.archived)
+            check(book.depositTable("2026-01-29")==null)
+            val due=requireNotNull(book.depositTable(c.end)).rows.single()
+            check(due[2]==null && due[7]=="20.00" && due[11]==null)
+            val row=requireNotNull(book.depositTable(quote.day)).rows.single()
+            check(row[2]=="20.50" && row[7]=="20.00" && row[8]=="0.50")
+            check(row[11]==paid.live.single().revision.document && book.live.size==2)
+            check(dao.ledger()==book)
+        }
+    }
+
+    @Test fun missingRatesAndInvalidBalanceDoNotHideOtherInterestOrConfirmedMoney()=runBlocking {
+        open("interest-unknown").use {db->
+            val dao=db.journal()
+            val c=Contract("s",1,SAVINGS,"card","2026-01-30","2026-01-31",
+                "30.01.2026 31.01.2026 10",calendar=365)
+            dao.setup(Profile(),legacyWallets[0],Wallet("s","Накопления","RUB",3650000,c.start))
+            dao.saveContract(c)
+            dao.settle("s",1,c.end,c.end,1980,0,"По выписке")
+            val original=dao.ledger()
+            val book=original.copy(wallets=original.wallets.map {if(it.id=="s") it.copy(opening=-1) else it}+
+                listOf(Wallet("u","Без ставки","USD",10000,c.start),Wallet("z","Ноль","USD",0,c.start)),
+                contracts=original.contracts+listOf(c.copy(wallet="u",terms=""),c.copy(wallet="z")))
+            val rows=requireNotNull(book.depositTable(c.end)).rows
+            check(rows.size==4)
+            val blank=rows.single {it[14]=="u"}
+            check(blank[2]==null && blank[7]==null && blank[3]=="USD")
+            check(rows.single {it[14]=="z"}[7]=="0.00")
+            val late=rows.single {it[14]=="s" && it[2]!=null}
+            check(late[2]=="19.80" && late[8]=="-0.20" && late[10]==null && late[11]!=null)
+            check(dao.ledger()==original)
+        }
+    }
+
     @Test fun capitalisedLatePaymentNeverAddsFurtherDaysOrDoubleCountsTheBalance()=runBlocking {
         open("cutoff-capital").use {db->
             val dao=db.journal()

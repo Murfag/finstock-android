@@ -74,6 +74,10 @@ internal fun loanPrintLabel(table:String,line:List<String?>,fits:(String)->Boole
             add("версия договора "+line[9])
         }
     }
+    return groupPrintFields(fields,fits)
+}
+
+internal fun groupPrintFields(fields:List<String>,fits:(String)->Boolean):String {
     val lines=mutableListOf<String>()
     var current=""
     for(field in fields) {

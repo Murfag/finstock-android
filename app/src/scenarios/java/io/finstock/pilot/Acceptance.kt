@@ -568,7 +568,8 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                     "позжесрокана19дн.","вденьсрока","RUB","USD","250.00","12.25","Нетданных",
                     "суммынескладывать","срокнеуказан","Графиккредитов","Платежипокредитам",
                     "пландолга1500.00","планпроцентов50.00","нехваталовсрок900.00",
-                    "процентыикомиссии30.00") else if(expectedText.isNotEmpty()) expectedText else if(balances)
+                    "процентыикомиссии30.00","Процентыпопериодам","планвыплаты180.00",
+                    "отклонение-0.20","зачислено2024-02-01","Безподтверждения","Будущийпериод") else if(expectedText.isNotEmpty()) expectedText else if(balances)
                     listOf("Налогинадату","Остаткипоналогам","200.00","77.50","45.70","tax-a","tax-l",
                         "Сводка·Клиент","Сводка·Город","Сводка·Канал","Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
                         "Закупкинадату","Долгипозакупкамнадату","Предоплатыпозакупкамнадату",
@@ -667,12 +668,23 @@ private suspend fun verifyCardDates(context:Context) {
         pay("2024-02-10",60000,2000)
         pay("2024-02-15",40000,1000)
         pay("2024-02-21",50000,2000)
+        val savings=Contract("savings",1,SAVINGS,"source","2024-01-30","2024-02-22",
+            payoutTerms("30.01.2024 22.02.2024 10",listOf(java.time.LocalDate.parse("2024-01-31"),
+                java.time.LocalDate.parse("2024-02-18"))),calendar=365,monthly=false)
+        dao.addWallet(Wallet("savings","Накопления","RUB",3650000,savings.start))
+        dao.saveContract(savings)
+        dao.settle(savings.wallet,1,"2024-01-31","2024-02-01",1980,0,"Сверка")
+        dao.settle(savings.wallet,1,"2024-02-18","2024-02-21",18000,0,"")
         val stats=db.analytics()
         val earlier=statementRows(stats,c.due,c.due,methods.first()).table("Кредитные карты на дату")
         val obligations=earlier.rows.filter {it[7]=="c"}
         check(obligations.size==6 && obligations.first()[2]=="100.00")
         check(obligations.none {it[1]=="Для льготы · недоставало в срок"})
         val full=statementRows(stats,c.graceDate,c.graceDate,methods.first())
+        val earned=full.table(INTEREST_SHEET).rows
+        check(earned.size==3 && earned.map {it[7]}==listOf("20.00","180.00","40.00"))
+        check(earned.map {it[2]}==listOf("19.80",null,null) && earned.first()[8]=="-0.20")
+        check(earned.drop(1).all {it[9]==null && it[11]==null && it[12]==null})
         val plan=full.table(BANK_SCHEDULE).rows
         check(plan.size==2 && plan.first()[2]=="500.00" && plan.first()[10]=="900.00")
         check(plan.last()[10]==null && plan.all {it[11]==null})

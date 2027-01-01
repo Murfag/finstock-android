@@ -49,8 +49,17 @@ internal data class DepositCutoff(
 }
 
 internal fun Contract.depositCutoff(book:Ledger,day:String):DepositCutoff {
+    return interestReview(book.depositSnapshot(day),day).totals
+}
+
+internal fun Ledger.depositSnapshot(day:String)=copy(rows=rows.filter {it.revision.day<=day})
+
+internal data class InterestReview(val totals:DepositCutoff,val periods:List<ModelPeriod>)
+
+// Only use the journal through the selected day. A later settlement cannot
+// freeze a quote, replace a forecast or compound interest in this snapshot.
+internal fun Contract.interestReview(snapshot:Ledger,day:String):InterestReview {
     require(LocalDate.parse(day)>=LocalDate.parse(start))
-    val snapshot=book.copy(rows=book.rows.filter {it.revision.day<=day})
     val full=projection(snapshot)
     val interim=if(day>=end) full else until(day).projection(snapshot)
     fun sum(rows:List<ModelPeriod>,amount:(ModelPeriod)->Long)=rows.fold(0L) {a,p->Math.addExact(a,amount(p))}
@@ -65,7 +74,7 @@ internal fun Contract.depositCutoff(book:Ledger,day:String):DepositCutoff {
         capitalise -> Math.addExact(balance,Math.addExact(due,future))
         else -> balance
     }
-    return DepositCutoff(balance,sum(interim) {it.expected},received,matched,due,future,late,forecast)
+    return InterestReview(DepositCutoff(balance,sum(interim) {it.expected},received,matched,due,future,late,forecast),full)
 }
 
 fun Contract.depositView(book:Ledger,day:String):DepositView {

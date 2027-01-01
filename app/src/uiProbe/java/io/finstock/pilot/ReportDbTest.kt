@@ -786,6 +786,55 @@ class ReportDbTest {
         }
     }
 
+    @Test fun interestRowsKeepOriginalForecastSeparateFromRevisedRatesAndLaterCredits()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dao=db.journal()
+            val c=Contract("save",1,SAVINGS,"out","2024-01-30","2024-02-02",
+                "30.01.2024 02.02.2024 10",calendar=365)
+            dao.setup(Profile(),Wallet("save","Накопления","RUB",3650000,c.start),
+                Wallet("out","Карта","RUB",0,c.start))
+            db.catalogDao().seed()
+            db.tradeDao().saveParty(Party("buyer","Клиент",supplier=false,customer=true))
+            dao.saveContract(c)
+            dao.settle(c.wallet,1,"2024-01-31","2024-02-01",1980,0,"Уточнение")
+            dao.saveContract(c.copy(version=2,terms="30.01.2024 02.02.2024 20"))
+            dao.settle(c.wallet,2,c.end,"2024-02-05",4000,0,"")
+            val saved=db.exportAll()
+            val a=db.analytics()
+            fun report(day:String,client:String="")=statementRows(a,day,day,methods.first(),client)
+            val before=report("2024-01-31")
+            val then=before.table(INTEREST_SHEET).rows
+            check(then.size==2 && then.map {it[1]}==listOf("Без подтверждения","Будущий период"))
+            check(then.all {it[2]==null && it[7]=="40.00" && it[8]==null && it[9]==null && it[11]==null})
+            val pending=report(c.end)
+            val table=pending.table(INTEREST_SHEET)
+            val paid=table.rows.first()
+            check(paid.take(7)==listOf(c.end,"Зачислено","19.80","RUB","Накопления",c.start,"2024-01-31"))
+            check(paid.slice(7..10)==listOf("20.00","-0.20","2024-02-01","40.00"))
+            check(paid[11]!=null && paid.drop(12)==listOf("1","2","save",SAVINGS))
+            check(table.rows.last()[1]=="Без подтверждения" && table.rows.last()[2]==null)
+            val lines=interestPrintLabel(paid) {it.length<=38}.lines()
+            for(part in listOf("отклонение -0.20","по текущим условиям 40.00","план выплаты 20.00"))
+                check(lines.any {part in it})
+            val after=report("2024-02-05")
+            val last=after.table(INTEREST_SHEET).rows.last()
+            check(last[2]=="40.00" && last[8]=="0.00" && last[9]=="2024-02-05")
+            check(Exchange.reportNumber(table,8,"-0.20")=="-0.20")
+            check(Exchange.reportNumber(table,10,"1234567890123.45")==null)
+            check(Exchange.reportNumber(table,11,"10.00")==null)
+            for(file in listOf(before,pending,after)) Exchange.checkReport(Exchange.write(file,true),file)
+            val damaged=pending.copy(sheets=pending.sheets.map {sheet->
+                if(sheet.name!=INTEREST_SHEET) sheet else sheet.copy(rows=sheet.rows.map {row->
+                    row.mapIndexed {column,value->if(column==8) "0.00" else value}
+                })
+            })
+            val failure=runCatching {Exchange.checkReport(Exchange.write(damaged,true),pending)}.exceptionOrNull()
+            check(failure is ImportIssue && "$INTEREST_SHEET · I2" in failure.detail)
+            check(report(c.end,"buyer").sheets.none {it.name==INTEREST_SHEET})
+            check(db.exportAll()==saved)
+        }
+    }
+
     @Test fun bankLoanExportSeparatesInstalmentsFromPaymentsAndVerifiesExactCells()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
             val dao=db.journal()

@@ -233,6 +233,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         table("За отправку сейчас",a.carrierDues)
     }
     if(client.isEmpty()) {
+        a.book.depositTable(last)?.let {sheets.add(it)}
         sheets.addAll(a.book.loanTables(last))
         val cards=a.book.cardCalendar(last)
         if(cards.isNotEmpty()) {
@@ -353,6 +354,7 @@ fun printReport(s:Snapshot):ByteArray {
             "Минуты" -> "Работа, основание и комментарий"
             "Количество" -> "Показатель и единица измерения"
             "Сумма" -> "Карта, выписка и срок · суммы не складывать"
+            "Зачислено" -> "Вклады и накопительные счета · полные периоды"
             "Остаток долга" -> "Кредит и срок · основной долг на дату"
             "Основной долг" -> "Кредит и срок · платежи по графику"
             else -> "Статья и документ"
@@ -385,6 +387,7 @@ fun printReport(s:Snapshot):ByteArray {
             if(rows.isEmpty()) title(table)
             for((i,line) in rows.withIndex()) {
                 val label=if(table.name==STOCK_PIECES) physicalStockLabel(line)
+                else if(table.name==INTEREST_SHEET) interestPrintLabel(line) {body.measureText(it)<=317f}
                 else if(table.name==BANK_SCHEDULE || table.name==BANK_PAYMENTS) loanPrintLabel(table.name,line) {body.measureText(it)<=317f}
                 else if(table.name==CARD_DAYS) {
                     listOfNotNull(line[4],line[3],"выписка "+line[5],"с начала выписки "+line[6],
@@ -396,7 +399,7 @@ fun printReport(s:Snapshot):ByteArray {
                 } else listOf(line[1],line[3],line.getOrNull(4)).filterNot {it.isNullOrBlank()}.joinToString("  ").replace('\n',' ')
                 var pos=0
                 val parts=mutableListOf<IntRange>()
-                val grouped=table.name==BANK_SCHEDULE || table.name==BANK_PAYMENTS
+                val grouped=table.name==INTEREST_SHEET || table.name==BANK_SCHEDULE || table.name==BANK_PAYMENTS
                 do {
                     val limit=if(grouped) label.indexOf('\n',pos).let {if(it<0) label.length else it} else label.length
                     val end=body.nextLine(label,pos,317f,limit)

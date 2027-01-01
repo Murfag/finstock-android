@@ -52,14 +52,18 @@ fun DepositPanel(c:Contract,book:Ledger,account:Wallet,target:Wallet,busy:Boolea
             Text(if(atMaturity) "Сверить на сегодня" else "Сверить на конец срока")
         }
     }
-    val forecast by rememberLoad<Pair<String,DepositCutoff?>>(c,book,asOf) {
+    val forecast by rememberLoad<Pair<String,InterestReview?>>(c,book,asOf) {
         val requested=asOf
         requested to withContext(Dispatchers.Default) {
-            runCatching {c.depositCutoff(book,parseDate(requested))}.getOrNull()
+            runCatching {
+                val day=parseDate(requested)
+                c.interestReview(book.depositSnapshot(day),day)
+            }.getOrNull()
         }
     }
     val result=forecast?.takeIf {it.first==asOf}
-    val f=result?.second
+    val review=result?.second
+    val f=review?.totals
     if(result==null) LinearProgressIndicator()
     else if(f==null) Text("Проверьте дату, начало договора и интервалы ставок.")
     else {
@@ -79,6 +83,34 @@ fun DepositPanel(c:Contract,book:Ledger,account:Wallet,target:Wallet,busy:Boolea
             Text("На вкладе к концу срока · "+amount(f.atEnd))
             Text(if(c.capitalise) "С учётом капитализации, без последующих пополнений и снятий." else
                 "При неизменном остатке. Проценты зачисляются отдельно на счёт "+target.name+".")
+        }
+        key(c,book,asOf) {
+            val periods=requireNotNull(review).periods
+            var expanded by remember {mutableStateOf(false)}
+            var offset by remember {mutableStateOf(0)}
+            OutlinedButton({expanded=!expanded}) {
+                Text(if(expanded) "Скрыть периоды" else "Выплаты на дату сверки")
+            }
+            if(expanded) {
+                val through=parseDate(asOf)
+                Text("План за полные периоды. Будущие операции исключены. Зачислить проценты здесь нельзя.")
+                val stop=minOf(offset+6,periods.size)
+                Text("Периоды "+(offset+1)+"–"+stop+" из "+periods.size)
+                if(offset>0) TextButton({offset-=6}) {Text("Предыдущие периоды")}
+                for(i in offset until stop) {
+                    val period=periods[i]
+                    HorizontalDivider()
+                    Text(dateLabel(period.date)+" · "+period.paymentState(through))
+                    Text("План выплаты · "+amount(period.expected))
+                    if(period.actual!=null) {
+                        Text("Зачислено "+dateLabel(requireNotNull(period.paidDay))+" · "+amount(period.actual))
+                        Text("Отклонение · "+amount(period.actual-period.expected))
+                        if(period.expected!=period.recalculated)
+                            Text("По текущим условиям · "+amount(period.recalculated))
+                    }
+                }
+                if(stop<periods.size) TextButton({offset=stop}) {Text("Следующие периоды")}
+            }
         }
     }
     if(now>=c.start && c.start<c.end) EarlyForm(c,book,account,target,busy,finish)

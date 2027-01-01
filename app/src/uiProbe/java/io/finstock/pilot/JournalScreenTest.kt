@@ -3242,6 +3242,34 @@ class JournalScreenTest {
         ui.onNodeWithText("Отчёт PDF").assertIsNotEnabled()
     }
 
+    @Test fun interestPeriodDrillDownHidesLaterPaymentWhenAsOfChanges() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("card",1,DEPOSIT,"out","2024-02-28","2024-02-29",
+            "28.02.2024 29.02.2024 10",calendar=0,capitalise=true)
+        val before=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("out","Получатель","RUB",0,c.start))
+            dao.saveContract(c)
+            dao.settle("card",1,c.end,"2024-03-01",550L,0,"По выписке")
+            dao.ledger()
+        }
+        click("Настройки")
+        tapBatch("Банковские продукты")
+        tapBatch("Выплаты на дату сверки")
+        revealBatch("Зачислено 01.03.2024 · 5,50 RUB")
+        revealBatch("Отклонение · 0,04 RUB")
+        tapBatch("Сверить на конец срока")
+        revealBatch("Завершённые периоды без подтверждения · 5,46 RUB")
+        tapBatch("Выплаты на дату сверки")
+        revealBatch("29.02.2024 · Без подтверждения")
+        revealBatch("План выплаты · 5,46 RUB")
+        ui.onNodeWithText("Зачислено 01.03.2024 · 5,50 RUB").assertDoesNotExist()
+        ui.onNodeWithText("Отклонение · 0,04 RUB").assertDoesNotExist()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.journal().ledger()==before)
+        }
+    }
+
     @Test fun depositStatementSwitchesBetweenMaturityAndLateCreditWithoutReposting() {
         val db=(ui.activity.application as PilotApplication).db
         val c=Contract("card",1,DEPOSIT,"out","2024-02-28","2024-02-29",
