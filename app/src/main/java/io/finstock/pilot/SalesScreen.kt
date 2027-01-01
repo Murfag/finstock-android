@@ -30,7 +30,6 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
     var busy by remember {mutableStateOf(false)}
     var problem by remember {mutableStateOf("")}
     var correcting by remember {mutableStateOf("")}
-    var unlink by remember {mutableStateOf("")}
     fun go(next:String) {page=next;problem=""}
     fun write(next:String,action:suspend ()->Unit) {
         if(busy) return
@@ -40,8 +39,14 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                 action()
                 val before=data?.data?.notices.orEmpty()
                 data=db.salesState()
-                for(n in data?.data?.notices.orEmpty()) if(n !in before) schedule(context,n)
+                var failed=false
+                for(n in data?.data?.notices.orEmpty()) if(n !in before) {
+                    try {schedule(context,n)} catch(_:Exception) {failed=true}
+                }
                 go(next)
+                if(failed) problem="Изменения сохранены. Проверьте напоминания в приложении, Android не обновил расписание."
+            } catch(_:ReceiptChanged) {
+                problem="Платёж, зачёты или напоминания изменились. Заново откройте продажи и проверьте данные."
             } catch(_:Exception) {
                 problem="Проверьте данные, единицы, доступность товара и суммы. Зачёт не может превышать долг или свободный аванс."
             } finally {busy=false}
@@ -75,10 +80,6 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
         "bill"->{TradeScreen(db,initialBill=selectedBill) {write("order") {}};return}
     }
     BackHandler {back()}
-    if(unlink.isNotEmpty()) AlertDialog(onDismissRequest={unlink=""},title={Text("Снять все зачёты платежа?")},
-        text={Text("Деньги останутся на счёте. Долги и прибыль будут пересчитаны. Для возврата измените операцию в журнале.")},
-        confirmButton={TextButton({val id=unlink;unlink="";write("client") {sales.release(id)}}) {Text("Снять зачёты")}},
-        dismissButton={TextButton({unlink=""}) {Text("Назад")}})
     key(page,data,client,deal,order) {
         Sheet {
             TextButton({back()}) {Text("Назад")}
@@ -152,8 +153,8 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                         TextButton({selectedBill=bill.id;go("bill")}) {Text("Закупка "+bill.id.take(6)+" · "+dateLabel(bill.day))}
                 }
                 "service"->ServiceForm(s,client,::create)
-                "correct"->EditReceipt(s,correcting) {version,day,amount,parts,reason->
-                    write("client") {sales.correctReceipt(correcting,version,day,amount,parts,reason)}
+                "correct","unlink"->EditReceipt(s,correcting,page=="unlink",busy) {review,reason,resume->
+                    write("client") {sales.changeReceipt(review,reason,resume)}
                 }
                 "receipt"->ReceiptForm(s,client,deal) {input,doc,parts->write(if(deal.isBlank()) "client" else "deal") {
                     if(input!=null) sales.receipt(client,input,parts) else sales.assign(requireNotNull(doc),parts)
@@ -224,7 +225,7 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                         Text(dateLabel(payment.day)+" · "+rubles(payment.value)+" · свободно на конец "+rubles(credits[link.document] ?: 0L))
                         for(a in review.credits[link.document].orEmpty()) Text("Зачтено "+display(a.amount)+" ₽ · "+caption(a.deal))
                         TextButton({correcting=link.document;go("correct")}) {Text("Исправить дату или сумму")}
-                        TextButton({unlink=link.document}) {Text("Снять зачёты и отвязать")}
+                        TextButton({correcting=link.document;go("unlink")}) {Text("Снять зачёты и отвязать")}
                     }
                 }
                 "deal"->if(d!=null) {

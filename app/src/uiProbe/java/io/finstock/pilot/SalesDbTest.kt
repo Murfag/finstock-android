@@ -13,6 +13,106 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class SalesDbTest {
+    private suspend fun receiptExample(block:suspend (PilotDb,Sales,Deal,Deal)->Unit) {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0].copy(opening=0))
+            db.tradeDao().saveParty(Party("p","Пример",customer=true))
+            val sales=Sales(db)
+            val a=Deal("a","p","2026-03-05",service="Консультация")
+            val b=a.copy(id="b",service="Замер")
+            for(d in listOf(a,b)) {
+                sales.create(d,listOf(Sold(d.id,"svc","1","100","услуга")))
+                sales.deliver(Handover("done"+d.id,d.id,d.day),emptyMap())
+            }
+            block(db,sales,a,b)
+        }
+    }
+
+    @Test fun receiptReviewRejectsAdvanceUsedAfterOpeningBothForms()=runBlocking {
+        receiptExample {db,sales,a,b->
+            val doc=sales.receipt("p",SettlementInput("",a.day,20000L,"card"),mapOf(a.id to 10000L))
+            val state=db.salesState()
+            val edit=state.reviewReceipt(doc,"2026-04-02",20000L,mapOf(a.id to 10000L))
+            val unlink=state.reviewUnlink(doc)
+            sales.assign(doc,mapOf(b.id to 7500L))
+            val baseline=db.exportAll()
+            for(review in listOf(edit,unlink)) {
+                val error=runCatching {sales.changeReceipt(review,"Правка",emptySet())}.exceptionOrNull()
+                check(error is ReceiptChanged)
+                check(baseline==db.exportAll())
+            }
+            val current=db.salesState()
+            check(current.result(b).due==2500L && current.advance(doc)==2500L)
+            check(current.cash.getValue(doc).revision.version==1)
+        }
+    }
+
+    @Test fun receiptPreviewMatchesReportsAcrossMonthsAndKeepsOtherPayments()=runBlocking {
+        receiptExample {db,sales,a,b->
+            val march="2026-03-31"
+            val april="2026-04-30"
+            val may="2026-05-01"
+            val doc=sales.receipt("p",SettlementInput("",march,14000L,"card"),mapOf(a.id to 10000L,b.id to 4000L))
+            sales.receipt("p",SettlementInput("",april,6000L,"card"),mapOf(b.id to 6000L))
+            val original=db.salesState()
+            val review=original.reviewReceipt(doc,may,13500L,mapOf(a.id to 9000L,b.id to 4000L))
+            check(review.advance==500L && review.effects.map {it.nextDue}==listOf(1000L,0L))
+            check(review.effects.map {it.recognized}==listOf(march,april))
+            check(review.effects.map {it.nextRecognized}==listOf(null,may))
+            check(runCatching {original.reviewReceipt(doc,may,14000L,mapOf(b.id to 4001L))}.isFailure)
+            check(runCatching {original.reviewReceipt(doc,may,1L,mapOf(a.id to 100L))}.isFailure)
+            sales.changeReceipt(review,"Выписка",emptySet())
+            val after=db.analytics()
+            val state=after.sales
+            check(state.advance(doc)==review.advance && state.trade.book.live.size==2)
+            for(line in review.effects) {
+                val result=state.result(line.deal)
+                check(result.due==line.nextDue && result.recognized==line.nextRecognized)
+            }
+            check(after.report(a.day,april,methods.first()).revenue.isEmpty())
+            val recognized=after.report(may,may,methods.first()).revenue
+            check(recognized.single().value==10000L && recognized.single().document==b.id)
+            val control=state.revenueCheck(may..may,"",recognized)
+            check(control.reconciled && control.result==10000L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun unlinkLeavesCashAndOnlyReopensSelectedFutureNotice()=runBlocking {
+        receiptExample {db,sales,a,b->
+            val future=java.time.LocalDateTime.now().plusDays(2).toString()
+            for(id in listOf(a.id,b.id)) sales.setNotice(DueNotice(id,future,"Проверить"))
+            val doc=sales.receipt("p",SettlementInput("",a.day,20000L,"card"),mapOf(a.id to 10000L,b.id to 10000L))
+            val state=db.salesState()
+            val unlink=state.reviewUnlink(doc)
+            check(unlink.effects.all {it.nextDue==10000L && it.canResume(System.currentTimeMillis())})
+            sales.changeReceipt(unlink,"",setOf(a.id))
+            val after=db.salesState()
+            check(after.cash==state.cash && after.data.credits.isEmpty() && doc !in after.receipts)
+            check(after.data.notices.single { !it.closed }.deal==a.id)
+            check(after.result(a).earned==null && after.result(b).due==10000L)
+            check(runCatching {sales.changeReceipt(unlink,"",emptySet())}.exceptionOrNull() is ReceiptChanged)
+        }
+    }
+
+    @Test fun receiptRejectsChangedOrExpiredReminderAndRollsBack()=runBlocking {
+        receiptExample {db,sales,a,_->
+            val deadline=java.time.LocalDateTime.now().plusDays(1)
+            val n=DueNotice(a.id,deadline.toString(),"Сверить")
+            sales.setNotice(n)
+            val doc=sales.receipt("p",SettlementInput("",a.day,10000L,"card"),mapOf(a.id to 10000L))
+            val edit=db.salesState().reviewReceipt(doc,a.day,8000L,mapOf(a.id to 8000L))
+            sales.setNotice(n.copy(due=deadline.minusDays(2).toString(),closed=true))
+            val baseline=db.exportAll()
+            val recent=db.salesState().reviewReceipt(doc,a.day,8000L,mapOf(a.id to 8000L))
+            for(review in listOf(edit,recent))
+                check(runCatching {sales.changeReceipt(review,"Сумма",setOf(a.id))}.exceptionOrNull() is ReceiptChanged)
+            check(db.exportAll()==baseline)
+            sales.changeReceipt(recent,"Сумма",emptySet())
+            check(db.salesState().result(a).due==2000L && db.salesDao().notices().single().closed)
+        }
+    }
+
     @Test fun contactsWarnAcrossDomesticPrefixesWithoutMergingParties() {
         val old=Party("one","Склад","+7 (900) 000-00-01",address="ул. Примерная")
         val new=Party("two","Клиент","8 900 000 00 01",supplier=false,customer=true)

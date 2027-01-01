@@ -2495,6 +2495,43 @@ class JournalScreenTest {
         }
     }
 
+    @Test fun customerReceiptShowsLostRecognitionBeforeSavingAndUnlinking() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val d=Deal("abc","p",day,service="Замер")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("p","Проверка оплаты",city="Город",customer=true))
+            val sales=Sales(db)
+            sales.create(d,listOf(Sold(d.id,"svc","1","100","услуга")))
+            sales.deliver(Handover("done",d.id,day),emptyMap())
+            sales.receipt("p",SettlementInput("",day,10000L,"card"),mapOf(d.id to 10000L))
+        }
+        click("Настройки")
+        tapBatch("Продажи и услуги")
+        tapBatch("Проверка оплаты · Город")
+        tapBatch("Исправить дату или сумму")
+        revealBatch("Причина изменения")
+        fun edit(label:String,value:String) {
+            ui.onNode(hasText(label) and hasSetTextAction()).performTextReplacement(value)
+            ui.mainClock.advanceTimeBy(100)
+        }
+        edit("Зачтено, ₽ · пусто для снятия","80")
+        revealBatch("Долг · 0,00 ₽ → 20,00 ₽")
+        revealBatch("Признание прибыли · "+dateLabel(day)+" → нет")
+        ui.onNodeWithText("Сохранить исправление").assertIsNotEnabled()
+        edit("Причина изменения","Исправлен зачёт")
+        tapBatch("Сохранить исправление")
+        revealBatch("Долг покупателя за всё время 20,00 ₽")
+        tapBatch("Снять зачёты и отвязать")
+        revealBatch("Долг · 20,00 ₽ → 100,00 ₽")
+        tapBatch("Снять зачёты")
+        revealBatch("Долг покупателя за всё время 100,00 ₽")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val state=db.salesState()
+            check(state.receipts.isEmpty() && state.trade.book.live.single().amount==10000L)
+        }
+    }
+
     @Test fun changeTaxSplitFromDetailAndKeepOneJournalExpense() {
         val db=(ui.activity.application as PilotApplication).db
         val day="2024-03-31"

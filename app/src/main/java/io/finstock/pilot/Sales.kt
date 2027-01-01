@@ -288,30 +288,41 @@ class Sales(private val db:PilotDb) {
         n.epoch()
         dao.remind(n)
     }
-    suspend fun correctReceipt(doc:String,version:Int,day:String,amount:Long,parts:Map<String,Long>,reason:String)=db.withTransaction {
-        val s=db.salesState()
-        val owner=s.receipts.getValue(doc)
-        val old=s.cash.getValue(doc)
-        require(old.revision.version==version && amount>0 && reason.trim().isNotBlank())
-        val original=s.data.credits.filter {it.document==doc}.associate {it.deal to it.amount}
-        require(original.keys.containsAll(parts.keys))
-        val row=old.edit().copy(day=day,amount=display(amount),note=reason.trim())
-        val changed=original.keys+parts.keys
-        dao.release(doc)
-        db.tradeDao().detach(doc)
-        check(db.journal().commit(row,source="Исправление оплаты"))
-        db.tradeDao().attach(owner)
-        assign(doc,parts)
-        val now=db.salesState()
-        for(n in now.data.notices.filter {it.deal in changed}) {
-            val due=now.result(now.data.deals.single {it.id==n.deal}).due
-            if(n.closed && due>0 && n.epoch()>System.currentTimeMillis() && original.getOrDefault(n.deal,0L)>parts.getOrDefault(n.deal,0L))
-                dao.remind(n.copy(closed=false))
-        }
+    internal suspend fun correctReceipt(doc:String,version:Int,day:String,amount:Long,parts:Map<String,Long>,reason:String)=db.withTransaction {
+        val state=db.salesState()
+        require(state.cash.getValue(doc).revision.version==version)
+        applyReview(state,state.reviewReceipt(doc,day,amount,parts),reason,emptySet())
     }
-    suspend fun release(doc:String)=db.withTransaction {
-        require(db.journal().tradeLink(doc)?.role==CLIENT_PAYMENT)
+
+    internal suspend fun release(doc:String)=db.withTransaction {
+        val state=db.salesState()
+        applyReview(state,state.reviewUnlink(doc),"",emptySet())
+    }
+
+    internal suspend fun changeReceipt(seen:ReceiptReview,reason:String,resume:Set<String>)=db.withTransaction {
+        val state=db.salesState()
+        val fresh=runCatching {
+            state.reviewReceipt(seen.receipt.revision.document,seen.day,seen.amount,seen.parts,seen.unlink)
+        }.getOrNull()
+        if(fresh==null || fresh!=seen) throw ReceiptChanged()
+        applyReview(state,fresh,reason,resume)
+    }
+
+    private suspend fun applyReview(state:SalesState,review:ReceiptReview,reason:String,resume:Set<String>) {
+        val doc=review.receipt.revision.document
+        val owner=state.receipts.getValue(doc)
+        val now=System.currentTimeMillis()
+        if(!review.effects.filter {it.canResume(now)}.map {it.deal.id}.containsAll(resume)) throw ReceiptChanged()
+        require(review.unlink || reason.isNotBlank())
         dao.release(doc)
         db.tradeDao().detach(doc)
+        if(!review.unlink) {
+            val row=review.receipt.edit().copy(day=review.day,amount=display(review.amount),note=reason.trim())
+            check(db.journal().commit(row,source="Исправление оплаты"))
+            db.tradeDao().attach(owner)
+            assign(doc,review.parts)
+        }
+        for(effect in review.effects) if(effect.deal.id in resume)
+            dao.remind(requireNotNull(effect.notice).copy(closed=false))
     }
 }

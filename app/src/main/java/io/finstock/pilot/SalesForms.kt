@@ -145,30 +145,62 @@ fun ReceiptForm(s:SalesState,client:String,current:String,done:(SettlementInput?
 fun Deal.caption()=dateLabel(day)+" · "+service.ifBlank {"Продажа"}+" · "+id.take(6)
 
 @Composable
-fun EditReceipt(s:SalesState,doc:String,done:(Int,String,Long,Map<String,Long>,String)->Unit) {
+internal fun EditReceipt(s:SalesState,doc:String,unlink:Boolean,busy:Boolean,
+                         done:(ReceiptReview,String,Set<String>)->Unit) {
     val old=s.cash.getValue(doc)
     var day by remember {mutableStateOf(dateLabel(old.revision.day))}
     var amount by remember {mutableStateOf(display(old.amount))}
     var reason by remember {mutableStateOf("")}
     var parts by remember {mutableStateOf(s.data.credits.filter {it.document==doc}.associate {it.deal to display(it.amount)})}
-    var error by remember {mutableStateOf(false)}
-    Text("Исправление оплаты",style=MaterialTheme.typography.titleLarge)
-    Text("Было "+display(old.amount)+" ₽ · "+dateLabel(old.revision.day))
-    Field(day,"Дата оплаты") {day=it}
-    Field(amount,"Поступило, ₽") {amount=it}
-    for((id,value) in parts) {
-        Text(s.data.deals.single {it.id==id}.caption())
-        Field(value,"Зачтено, ₽ · пусто для снятия") {parts=parts+(id to it)}
+    val deals=remember(s) {s.data.deals.associateBy {it.id}}
+    Text(if(unlink) "Снять все зачёты платежа?" else "Исправление оплаты",style=MaterialTheme.typography.titleLarge)
+    Text("Было "+display(old.amount)+" ₽ · "+dateLabel(old.revision.day)+" · № "+doc.takeLast(8))
+    if(unlink) {
+        Text("Деньги останутся на счёте. Платёж больше не будет связан с клиентом. Для повторного зачёта выберите доход из журнала.")
+    } else {
+        Field(day,"Дата оплаты") {day=it}
+        Field(amount,"Поступило, ₽") {amount=it}
+        for((id,value) in parts) {
+            Text(deals.getValue(id).caption())
+            Field(value,"Зачтено, ₽ · пусто для снятия") {parts=parts+(id to it)}
+        }
+        Field(reason,"Причина изменения") {reason=it}
     }
-    Field(reason,"Причина изменения") {reason=it}
-    val split=runCatching {parts.filterValues {it.isNotBlank()}.mapValues {minor(it.value)}}.getOrNull()
-    val unassigned=runCatching {Math.subtractExact(minor(amount),requireNotNull(split).values.fold(0L,Math::addExact))}.getOrNull()
-    if(unassigned!=null && unassigned>=0) Text("Останется авансом "+display(unassigned)+" ₽")
-    else Text("Проверьте сумму платежа и зачёты")
-    Text("Приложение пересчитает задолженность и дату признания прибыли. Прежняя сумма сохранится в истории.")
-    Button({
-        try {done(old.revision.version,parseDate(day),minor(amount),requireNotNull(split),reason)}
-        catch(_:Exception){error=true}
-    },enabled=reason.isNotBlank() && unassigned!=null && unassigned>=0) {Text("Сохранить исправление")}
-    if(error) Text("Проверьте дату и сумму")
+    val review=remember(s,doc,day,amount,parts,unlink) {
+        runCatching {
+            if(unlink) s.reviewUnlink(doc)
+            else s.reviewReceipt(doc,parseDate(day),minor(amount),parts.filterValues {it.isNotBlank()}.mapValues {minor(it.value)})
+        }.getOrNull()
+    }
+    if(review==null) {
+        Text("Проверьте дату и суммы. Зачёт не может превышать долг по продаже или сумму платежа.",
+            color=MaterialTheme.colorScheme.error)
+        return
+    }
+    if(!unlink) Text("Останется авансом "+display(review.advance)+" ₽")
+    var resume by remember(review) {mutableStateOf(emptySet<String>())}
+    val now=remember(review) {System.currentTimeMillis()}
+    if(review.effects.isNotEmpty()) {
+        Text("Как изменятся продажи",style=MaterialTheme.typography.titleMedium)
+        Text("Учтены все оплаты и передачи, в том числе за пределами выбранного периода.")
+    }
+    for(line in review.effects) {
+        HorizontalDivider()
+        Text(line.deal.caption(),style=MaterialTheme.typography.titleMedium)
+        Text("Зачёт · "+rubles(line.before)+" → "+rubles(line.after))
+        Text("Долг · "+rubles(line.due)+" → "+rubles(line.nextDue))
+        Text("Признание прибыли · "+(line.recognized?.let(::dateLabel) ?: "нет")+" → "+
+            (line.nextRecognized?.let(::dateLabel) ?: "нет"))
+        val notice=line.notice ?: continue
+        val id=line.deal.id
+        if(line.canResume(now)) {
+            ToggleLabel("Вернуть напоминание · "+notice.due.replace("T"," "),id in resume) {
+                resume=if(it) resume+id else resume-id
+            }
+        } else if(!notice.closed && line.nextDue==0L) Text("Напоминание закроется при полной оплате")
+        else if(notice.closed && line.nextDue>0L) Text("Срок напоминания прошёл. Выберите новую дату в продаже.")
+    }
+    Button({done(review,reason,resume)},enabled=!busy && (unlink || reason.isNotBlank())) {
+        Text(if(unlink) "Снять зачёты" else "Сохранить исправление")
+    }
 }
