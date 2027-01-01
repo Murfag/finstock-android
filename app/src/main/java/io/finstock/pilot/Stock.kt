@@ -124,10 +124,10 @@ abstract class StockDao {
     // A single consistent read includes depleted items. The latest event
     // uses the same ordering as last(item), including same-day issues.
     @Query("""
-        SELECT m.action AS action, i.id AS itemId, p.name AS site,
+        SELECT m.`action` AS receiptAction, i.id AS itemId, p.name AS site,
                i.initial AS initial, i.measured AS metres, i.cost AS cost,
                v.type AS kind,
-               (SELECT e.after FROM StockMove e WHERE e.item=m.item
+               (SELECT e.`after` FROM StockMove e WHERE e.item=m.item
                 ORDER BY e.day DESC,e.rowid DESC LIMIT 1) AS remaining
         FROM StockMove m
         JOIN StockItem i ON m.item=i.id

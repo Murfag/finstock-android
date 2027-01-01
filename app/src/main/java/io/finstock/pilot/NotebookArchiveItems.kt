@@ -6,10 +6,10 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
 
 data class NotebookItem(
-    val action:String, val itemId:String, val site:String, val initial:String,
+    val receiptAction:String, val itemId:String, val site:String, val initial:String,
     val metres:String, val cost:Long?, val kind:String, val remaining:String
 ) {
-    val position get()=action.substringAfter("@","").substringBefore("@").toIntOrNull()
+    val position get()=receiptAction.substringAfter("@","").substringBefore("@").toIntOrNull()
 
     fun description():String {
         val unit=if(kind=="film") " кг" else " шт"
