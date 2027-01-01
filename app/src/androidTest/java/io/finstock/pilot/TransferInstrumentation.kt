@@ -288,8 +288,27 @@ class TransferInstrumentation : Instrumentation() {
                         try {
                             val preview=clean.inspectFile(ctx,FullBackup.open(copy,key))
                             check(clean.journal().profile()==null)
-                            clean.replace(preview)
+                            check(clean.restoreAfterCheck(preview,null,{error("Empty installation")},{false}) {}==0)
                             check(clean.exportAll().sheets==full.sheets)
+                            check(clean.journal().commit(Draft(kind=0,wallet="card",amount="2",label="Проверка возврата")))
+                            val trial=clean.inspectFile(ctx,full)
+                            val before=trial.original
+                            val safety=FullBackup.seal(before,key)
+                            val file=File.createTempFile("rollback-",".fsb",ctx.cacheDir)
+                            try {
+                                val uri=android.net.Uri.fromFile(file)
+                                fun readFile(target:android.net.Uri)=requireNotNull(ctx.contentResolver.openInputStream(target)).use {it.bounded()}
+                                file.writeBytes(safety)
+                                val receipt=SafetyCopy(uri,before,backupDigest(readFile(uri)))
+                                file.writeBytes(copy)
+                                val rejected=runCatching {
+                                    clean.restoreAfterCheck(trial,receipt,::readFile,{false}) {}
+                                }.exceptionOrNull()
+                                check(rejected is SafetyCopyUnavailable && clean.exportAll().sheets==before.sheets)
+                                file.writeBytes(safety)
+                                check(clean.restoreAfterCheck(trial,receipt,::readFile,{false}) {}==0)
+                                check(clean.exportAll().sheets==full.sheets && FullBackup.open(readFile(uri),key)==before)
+                            } finally {file.delete()}
                             val export=statementRows(clean.analytics(),fx.day,fx.day,methods.first())
                             check(printReport(export).take(4).toByteArray().decodeToString()=="%PDF")
                             check(Exchange.write(export,true).size>500)

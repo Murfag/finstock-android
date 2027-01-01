@@ -1,6 +1,10 @@
 package io.finstock.pilot
 
+import android.net.Uri
 import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 
 // The file identity is independent of the key, filename and current journal.
@@ -38,4 +42,31 @@ internal fun openBackupFile(bytes:ByteArray,key:String,expected:String):OpenedBa
     } catch(e:CancellationException) {throw e}
       catch(_:Exception) {throw ImportIssue("Не удалось открыть копию. Проверьте исходный ключ и файл FSB.")}
     return OpenedBackup(snapshot,actual)
+}
+
+// This receipt lives only in the open exchange screen. It stores neither
+// the recovery key nor a persistent permission to the selected document.
+internal class SafetyCopy(val uri:Uri,val saved:Snapshot,val digest:String)
+internal class SafetyCopyUnavailable:Exception()
+
+internal suspend fun PilotDb.restoreAfterCheck(
+    trial:TransferPreview,copy:SafetyCopy?,read:(Uri)->ByteArray,
+    scheduled:()->Boolean,notice:(DueNotice)->Unit
+):Int {
+    if(scheduled()) throw ImportIssue("Перед заменой отключите еженедельные копии")
+    if(!trial.same && trial.needsBackup) {
+        if(copy==null || copy.saved.sheets!=trial.original.sheets) throw SafetyCopyUnavailable()
+        withContext(Dispatchers.IO) {
+            val current=try {backupDigest(read(copy.uri))}
+            catch(e:CancellationException) {throw e}
+            catch(_:Exception) {throw SafetyCopyUnavailable()}
+            if(current!=copy.digest) throw SafetyCopyUnavailable()
+        }
+    }
+    // A cloud document provider may take time. Recheck the schedule and
+    // leave the live profile comparison inside the existing Room transaction.
+    return withContext(Dispatchers.IO+NonCancellable) {
+        if(scheduled()) throw ImportIssue("Перед заменой отключите еженедельные копии")
+        restoreWithNotices(trial) {notice(it)}
+    }
 }

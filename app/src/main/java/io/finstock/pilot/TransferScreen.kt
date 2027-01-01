@@ -43,7 +43,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
     val canReadBackup=typed.trim().length==43 && (!compareDigest || normalizedDigest(expectedDigest)!=null)
     var saved by remember {mutableStateOf(false)}
     var preview by remember {mutableStateOf<TransferPreview?>(null)}
-    var previous by remember {mutableStateOf<Snapshot?>(null)}
+    var previous by remember {mutableStateOf<SafetyCopy?>(null)}
     var consent by remember {mutableStateOf(false)}
     var replace by remember {mutableStateOf(false)}
     var from by remember {mutableStateOf(dateLabel(LocalDate.now().withDayOfYear(1).toString()))}
@@ -60,6 +60,11 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         scope.launch {
             try {app.writer.flush();status=block()}
             catch(e:CancellationException){throw e}
+            catch(_:SafetyCopyUnavailable) {
+                previous=null
+                replace=false
+                status="Копия текущего профиля недоступна или изменилась. Сохраните новую полную копию. Журнал не изменён."
+            }
             catch(e:ImportIssue){status=e.detail}
             catch(e:java.io.IOException){status=e.storageMessage("Проверьте доступ к файлу и свободное место")}
             catch(e:Exception){status=e.storageMessage("Ошибка проверки. Проверьте формат, размер, период и ключ.")}
@@ -210,7 +215,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                 }
                 "backup","export","report","pdf"->{
                     val snap=if(operation=="report" || operation=="pdf") reportSnapshot() else db.exportAll()
-                    val outputInfo=withContext(Dispatchers.IO) {
+                    val (outputInfo,receipt)=withContext(Dispatchers.IO) {
                         val bytes=when(operation) {
                             "backup"->FullBackup.seal(snap,key)
                             "pdf"->printReport(snap)
@@ -221,9 +226,14 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                         check(read(uri).contentEquals(bytes))
                         if(operation=="backup") check(FullBackup.open(bytes,key)==snap)
                         if(operation=="export") check(Exchange.read(bytes)==snap)
-                        bytes.size.toString()+" байт"+if(operation=="backup") "\nSHA-256 файла\n"+backupDigest(bytes) else ""
+                        val verified=if(operation=="backup") SafetyCopy(uri,snap,backupDigest(bytes)) else null
+                        val info=bytes.size.toString()+" байт"+if(verified!=null) "\nSHA-256 файла\n"+verified.digest else ""
+                        info to verified
                     }
-                    if(operation=="backup") previous=snap
+                    if(receipt!=null) {
+                        previous=receipt
+                        replace=false
+                    }
                     "Сохранено и прочитано обратно · "+snap.day+" · "+outputInfo
                 }
                 else->"Выберите файл заново"
@@ -386,8 +396,9 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
             Text("Кошельки "+trial.next.table("Wallet").rows.size+" · экземпляры "+trial.next.table("StockItem").rows.size)
             key(trial) { ReviewImport(trial) }
             if(!trial.same) {
-                val safe=!trial.needsBackup || previous?.sheets==trial.original.sheets
+                val safe=!trial.needsBackup || previous?.saved?.sheets==trial.original.sheets
                 if(!safe) Text("Сначала сохраните полную защищённую копию ниже. Повторно проверять выбранный файл не нужно.")
+                if(safe && trial.needsBackup) Text("Перед заменой приложение ещё раз проверит сохранённый файл текущего профиля.")
                 val scheduled=MailPlan(app).active
                 if(scheduled) {
                     Text("Чтобы восстановленные данные не попали в прежнюю рассылку, сохраните старый ключ и выключите расписание. После переноса его можно включить заново.")
@@ -396,10 +407,8 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                 ToggleLabel("Заменить текущий профиль целиком. Записи не объединяются",replace) {replace=it}
                 Button({
                     task {
-                        if(MailPlan(app).active) throw ImportIssue("Перед заменой отключите еженедельные копии")
-                        val issues=withContext(Dispatchers.IO+NonCancellable) {
-                            db.restoreWithNotices(trial) {schedule(app,it)}
-                        }
+                        val plan=MailPlan(app)
+                        val issues=db.restoreAfterCheck(trial,previous,::read,{plan.active}) {schedule(app,it)}
                         preview=null;previous=null;client="";form.reset()
                         "Загружено записей · "+trial.next.size()+
                             if(issues==0) "" else ". Проверьте напоминания. Не удалось обновить в Android · "+issues

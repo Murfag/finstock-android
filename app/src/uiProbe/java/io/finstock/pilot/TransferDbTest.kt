@@ -628,4 +628,68 @@ class TransferDbTest {
         }
         check(runCatching {Exchange.cellNumber("2.95E-04",false,cell)}.exceptionOrNull() is ImportIssue)
     }
+
+    @Test fun replacementRequiresTheSameReadableSafetyCopyAndRechecksTheSchedule()=runBlocking {
+        fun open()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val src=open()
+        val dst=open()
+        try {
+            src.journal().setup(Profile(),legacyWallets[0])
+            val next=src.exportAll()
+            val clean=dst.inspect(next)
+            check(!clean.needsBackup)
+            check(dst.restoreAfterCheck(clean,null,{error("Empty installation")},{false}) {error("No notices")}==0)
+            check(dst.journal().commit(Draft(kind=0,wallet="card",amount="17",label="Бумага")))
+            val original=dst.exportAll()
+            val trial=dst.inspect(next)
+            check(trial.needsBackup && !trial.same)
+            val code=JournalBackup.recoveryCode()
+            val bytes=FullBackup.seal(original,code)
+            val other=FullBackup.seal(original,code)
+            val uri=android.net.Uri.parse("content://example.invalid/safety")
+            val receipt=SafetyCopy(uri,original,backupDigest(bytes))
+            var scheduled=false
+            var reads=0
+            var alarms=0
+            suspend fun attempt(copy:SafetyCopy?,read:()->ByteArray)=runCatching {
+                dst.restoreAfterCheck(trial,copy,{check(it==uri);reads++;read()},{scheduled}) {alarms++}
+            }
+            check(attempt(null) {bytes}.exceptionOrNull() is SafetyCopyUnavailable)
+            check(attempt(SafetyCopy(uri,next,receipt.digest)) {bytes}.exceptionOrNull() is SafetyCopyUnavailable)
+            check(reads==0)
+            for(invalid in listOf(other,bytes.copyOf(8),byteArrayOf())) {
+                check(attempt(receipt) {invalid}.exceptionOrNull() is SafetyCopyUnavailable)
+            }
+            check(attempt(receipt) {throw SecurityException()}.exceptionOrNull() is SafetyCopyUnavailable)
+            check(attempt(receipt) {throw java.io.FileNotFoundException()}.exceptionOrNull() is SafetyCopyUnavailable)
+            check(attempt(receipt) {throw CancellationException()}.exceptionOrNull() is CancellationException)
+            check(attempt(receipt) {scheduled=true;bytes}.exceptionOrNull() is ImportIssue)
+            check(attempt(receipt) {error("Schedule enabled")}.exceptionOrNull() is ImportIssue)
+            check(reads==7 && alarms==0 && dst.exportAll().sheets==original.sheets)
+            scheduled=false
+            check(attempt(receipt) {bytes}.getOrThrow()==0)
+            check(reads==8 && alarms==0 && dst.exportAll().sheets==next.sheets)
+            check(FullBackup.open(bytes,code)==original)
+        } finally {src.close();dst.close()}
+    }
+
+    @Test fun verifiedSafetyCopyDoesNotAllowReplacingALaterJournalRevision()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val journal=db.journal()
+            journal.setup(Profile(),legacyWallets[0])
+            val next=db.exportAll()
+            check(journal.commit(Draft(kind=1,wallet="card",amount="123",label="Поступление")))
+            val trial=db.inspect(next)
+            val bytes=FullBackup.seal(trial.original,JournalBackup.recoveryCode())
+            val receipt=SafetyCopy(android.net.Uri.parse("content://example.invalid/checked"),trial.original,backupDigest(bytes))
+            check(journal.commit(Draft(kind=0,wallet="card",amount="20",label="Тара")))
+            val changed=db.exportAll()
+            var read=false
+            val issue=runCatching {
+                db.restoreAfterCheck(trial,receipt,{read=true;bytes},{false}) {error("No alarm changes")}
+            }.exceptionOrNull()
+            check(read && issue is ImportIssue && "После сверки" in issue.detail)
+            check(db.exportAll().sheets==changed.sheets)
+        }
+    }
 }
