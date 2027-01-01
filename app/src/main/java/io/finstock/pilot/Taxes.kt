@@ -17,6 +17,10 @@ data class TaxBasis(val bill:String,val version:Int,val document:String,val revi
 @Entity(primaryKeys=["document","bill"],indices=[Index("bill")])
 data class TaxPayment(val document:String,val bill:String,val amount:Long)
 
+@Entity(primaryKeys=["document","version","bill"])
+data class TaxAllocationChange(val document:String,val version:Int,val bill:String,val billVersion:Int,
+    val priorAmount:Long,val nextAmount:Long,val changed:String,val reason:String)
+
 internal fun TaxBasis.revise(nextVersion:Int,nextRevision:Int,full:Long,keepShare:Boolean):TaxBasis {
     require(full>0 && nextRevision>revision && (!keepShare || amount in 1 until full))
     return copy(version=nextVersion,revision=nextRevision,amount=if(keepShare) amount else full,
@@ -31,7 +35,8 @@ internal fun TaxBill.previewChange(original:Long,overrideText:String,paid:Long):
 }
 
 data class Taxes(val history:List<TaxBill>,val basis:List<TaxBasis>,val payments:List<TaxPayment>,val book:Ledger,
-                 val scopes:List<TaxScope> = emptyList(),val bindings:List<TaxBinding> = emptyList()) {
+                 val scopes:List<TaxScope> = emptyList(),val bindings:List<TaxBinding> = emptyList(),
+                 val allocationChanges:List<TaxAllocationChange> = emptyList()) {
     val currentScopes=scopes.distinctBy {it.id}
     private val byVersion=scopes.associateBy {it.id to it.version}
     private val bound=bindings.associateBy {it.bill to it.version}
@@ -72,11 +77,16 @@ abstract class TaxDao {
               UNION SELECT parent FROM Dependency
               UNION SELECT child FROM Dependency""")
     abstract suspend fun linkedExpenses():List<String>
+    @Query("SELECT * FROM TaxAllocationChange ORDER BY document,version,bill")
+    abstract suspend fun allocationChanges():List<TaxAllocationChange>
+    @Insert abstract suspend fun recordAllocation(rows:List<TaxAllocationChange>)
+    @Query("DELETE FROM TaxPayment WHERE document=:document")
+    abstract suspend fun clearAllocation(document:String):Int
     @Insert abstract suspend fun bind(rows:List<TaxPayment>)
 }
 suspend fun PilotDb.taxes()=withTransaction {taxesFor(journal().ledger())}
 internal suspend fun PilotDb.taxesFor(book:Ledger)=taxDao().run {
-    Taxes(bills(),basis(),payments(),book,scopes(),bindings())
+    Taxes(bills(),basis(),payments(),book,scopes(),bindings(),allocationChanges())
 }
 internal fun validateTaxBill(row:TaxBill,previous:TaxBill?) {
     require(row.version==(previous?.version ?: 0)+1 && row.name.isNotBlank() && row.regime in regimes)

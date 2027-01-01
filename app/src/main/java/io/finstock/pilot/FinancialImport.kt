@@ -108,6 +108,32 @@ internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes) {
         require(parts.fold(0L) {a,p->Math.addExact(a,p.amount)} == Math.negateExact(row.amount))
         require(book.settlements.none {it.document==doc})
     }
+    val allocations=tax.payments.groupBy {it.document}
+    for((doc,changes) in tax.allocationChanges.groupBy {it.document}) {
+        var previous:Map<String,Long>?=null
+        val versions=changes.groupBy {it.version}.toSortedMap()
+        for((index,entry) in versions.entries.withIndex()) verifyReference("TaxAllocationChange",doc,entry.key) {
+            require(entry.key==index+1)
+            val rows=entry.value
+            val first=rows.first()
+            val payment=tax.cash.getValue(doc)
+            val total=Math.negateExact(payment.amount)
+            require(java.time.LocalDate.parse(first.changed).toString()==first.changed)
+            require(first.reason.isNotBlank() && first.reason.length<=256)
+            require(rows.distinctBy {it.bill}.size==rows.size)
+            require(rows.all {
+                it.reason==first.reason && it.changed==first.changed &&
+                    bills.getValue(it.bill to it.billVersion).business==payment.revision.business &&
+                    it.priorAmount>=0 && it.nextAmount>=0 && (it.priorAmount>0 || it.nextAmount>0)
+            })
+            val before=rows.associate {it.bill to it.priorAmount}.filterValues {it>0}
+            val after=rows.associate {it.bill to it.nextAmount}.filterValues {it>0}
+            require(before!=after && (previous==null || before==previous))
+            for(parts in listOf(before,after)) require(parts.values.fold(0L) {a,b->Math.addExact(a,b)}==total)
+            if(entry.key==versions.size) require(after==allocations.getValue(doc).associate {it.bill to it.amount})
+            previous=after
+        }
+    }
     for(h in latest.values) verifyReference("TaxPayment",h.id,h.version) {tax.due(h)}
 }
 

@@ -26,7 +26,7 @@ object Exchange {
     private const val MAIN="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     private const val REL="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     private const val PACK="http://schemas.openxmlformats.org/package/2006/relationships"
-    private const val FORMAT="FinStock-16.2"
+    private const val FORMAT="FinStock-17.1"
 
     // Some editors drop inline strings of length zero on save. An absent
     // cell means SQL NULL, so reserve a visible marker in exchange rows.
@@ -390,7 +390,8 @@ object Exchange {
         val previous=info.firstOrNull()?.firstOrNull()=="FinStock-13.1"
         val fourteen=info.firstOrNull()?.firstOrNull()=="FinStock-14.1"
         val fifteen=info.firstOrNull()?.firstOrNull()=="FinStock-15.1"
-        val encoded=info.firstOrNull()?.firstOrNull()==FORMAT
+        val current=info.firstOrNull()?.firstOrNull()==FORMAT
+        val encoded=current || info.firstOrNull()?.firstOrNull()=="FinStock-16.2"
         if(expected!=null) {
             val trial=expected.sheets.firstOrNull()?.columns==listOf("Показатель","Значение")
             if(info.firstOrNull()?.firstOrNull()!="Отчёт") throw ImportIssue("Для сверки нужен отчёт Excel. Полную книгу проверяйте отдельно.")
@@ -436,19 +437,24 @@ object Exchange {
                 t.copy(columns=t.columns+"settledRub",rows=t.rows.map {it+listOf<String?>(null)})
             } else t
         }
-        if(legacy || previous || fourteen) {
+        if(!current) {
             val upgraded=tables.toMutableList()
             if(legacy) {
                 require(tables.size==47 && tables.none {it.name=="SourceRow"})
                 upgraded.add(TableData("SourceRow",listOf("source","line","day","type","raw","note"),emptyList()))
             }
-            if(!fourteen) {
+            if(legacy || previous) {
                 require(upgraded.size==48 && upgraded.none {it.name=="SupplierShare"})
                 upgraded.add(TableData("SupplierShare",listOf("document","bill","role","amount"),emptyList()))
             }
-            require(upgraded.size==49 && upgraded.none {it.name=="TaxScope" || it.name=="TaxBinding"})
-            upgraded.add(TableData("TaxScope",listOf("id","version","business","regime","direction","start","end","source","active"),emptyList()))
-            upgraded.add(TableData("TaxBinding",listOf("bill","version","scope","revision"),emptyList()))
+            if(legacy || previous || fourteen) {
+                require(upgraded.size==49 && upgraded.none {it.name=="TaxScope" || it.name=="TaxBinding"})
+                upgraded.add(TableData("TaxScope",listOf("id","version","business","regime","direction","start","end","source","active"),emptyList()))
+                upgraded.add(TableData("TaxBinding",listOf("bill","version","scope","revision"),emptyList()))
+            }
+            require(upgraded.size==51 && upgraded.none {it.name=="TaxAllocationChange"})
+            upgraded.add(TableData("TaxAllocationChange",listOf("document","version","bill","billVersion",
+                "priorAmount","nextAmount","changed","reason"),emptyList()))
             return Snapshot(upgraded.sortedBy {it.name},day)
         }
         return Snapshot(tables,day)

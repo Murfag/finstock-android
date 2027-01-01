@@ -419,9 +419,10 @@ class TransferDbTest {
             db.tradeDao().saveParty(Party("client","Проверка",note="Длинная запись ".repeat(120)))
             db.exportAll()
         }
-        for(version in listOf(12,13,14,15,16)) {
+        for(format in listOf("12.1","13.1","14.1","15.1","16.1","16.2")) {
+        val version=format.substringBefore('.').toInt()
         val prior=snapshot.sheets.filterNot {
-            (version<15 && it.name in listOf("TaxScope","TaxBinding")) ||
+            it.name=="TaxAllocationChange" || (version<15 && it.name in listOf("TaxScope","TaxBinding")) ||
                 (version<=13 && it.name=="SupplierShare") || (version==12 && it.name=="SourceRow")
         }.map {t->if(version<16 && t.name=="TradeLink") t.copy(columns=t.columns.dropLast(1),rows=t.rows.map {it.dropLast(1)}) else t}
         val workbook=Exchange.write(snapshot.copy(sheets=prior))
@@ -432,8 +433,8 @@ class TransferDbTest {
                     val entry=source.nextEntry ?: break
                     zip.putNextEntry(java.util.zip.ZipEntry(entry.name))
                     if(entry.name.startsWith("xl/worksheets/"))
-                        zip.write(source.readBytes().decodeToString().replace("FinStock-16.2","FinStock-$version.1")
-                            .replace(">∅</t>","></t>").toByteArray())
+                        zip.write(source.readBytes().decodeToString().replace("FinStock-17.1","FinStock-$format")
+                            .let {if(format=="16.2") it else it.replace(">∅</t>","></t>")}.toByteArray())
                     else source.copyTo(zip)
                     zip.closeEntry()
                 }
