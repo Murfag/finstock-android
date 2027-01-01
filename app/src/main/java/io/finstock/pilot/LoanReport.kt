@@ -49,25 +49,41 @@ internal fun Ledger.loanTables(through:String):List<TableData> {
     }
 }
 
-internal fun loanPrintLabel(table:String,line:List<String?>):String=buildList {
-    add(requireNotNull(line[4])+" · "+line[3])
-    add(requireNotNull(line[1]))
-    line[5]?.let {add("срок "+it)}
-    if(table==BANK_SCHEDULE) {
-        if(line[5]!=null) {
-            add("план долга "+line[6])
-            add("план процентов "+line[7])
-            add("погашено "+line[8])
-            add("проценты и комиссии "+line[9])
-            line[10]?.let {add("не хватало в срок "+it)}
-            line[11]?.let {add("погашено "+it)}
-            if(line[12]!="0.00") add("сверх графика "+line[12])
+// Keep a metric and its amount on one line whenever the pair fits.
+// Only a single overlong fragment (e.g. an account name) needs word wrapping.
+internal fun loanPrintLabel(table:String,line:List<String?>,fits:(String)->Boolean={true}):String {
+    val fields=buildList<String> {
+        add(requireNotNull(line[4])+" · "+line[3])
+        add(requireNotNull(line[1]))
+        line[5]?.let {add("срок "+it)}
+        if(table==BANK_SCHEDULE) {
+            if(line[5]!=null) {
+                add("план долга "+line[6])
+                add("план процентов "+line[7])
+                add("погашено "+line[8])
+                add("проценты и комиссии "+line[9])
+                line[10]?.let {add("не хватало в срок "+it)}
+                line[11]?.let {add("погашено "+it)}
+                if(line[12]!="0.00") add("сверх графика "+line[12])
+            }
+            add("версия договора "+line[13])
+        } else {
+            require(table==BANK_PAYMENTS)
+            add("проценты и комиссии "+line[6])
+            add("документ "+line[7]+" · версия "+line[8])
+            add("версия договора "+line[9])
         }
-        add("версия договора "+line[13])
-    } else {
-        require(table==BANK_PAYMENTS)
-        add("проценты и комиссии "+line[6])
-        add("документ "+line[7]+" · версия "+line[8])
-        add("версия договора "+line[9])
     }
-}.joinToString(" · ").replace('\n',' ')
+    val lines=mutableListOf<String>()
+    var current=""
+    for(field in fields) {
+        val part=field.replace('\n',' ').replace('\r',' ')
+        val joined=if(current.isEmpty()) part else current+" · "+part
+        if(current.isNotEmpty() && !fits(joined)) {
+            lines.add(current)
+            current=part
+        } else current=joined
+    }
+    lines.add(current)
+    return lines.joinToString("\n")
+}

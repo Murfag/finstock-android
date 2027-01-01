@@ -820,6 +820,10 @@ class ReportDbTest {
             check(plan.rows.first()[2]=="0.00" && plan.rows.first()[11]=="2024-03-02")
             check(money.rows.map {it[6]}==listOf("20.00","30.00"))
             check(loanPrintLabel(BANK_SCHEDULE,line).contains("не хватало в срок 900.00"))
+            val printed=loanPrintLabel(BANK_SCHEDULE,line) {it.length<=51}
+            check(printed.lines().size>1 && printed.lines().all {it.length<=51})
+            for(text in listOf("план долга 1500.00","план процентов 50.00","проценты и комиссии 20.00",
+                    "не хватало в срок 900.00")) check(printed.lines().any {text in it})
             check(loanPrintLabel(BANK_PAYMENTS,money.rows.first()).contains("проценты и комиссии 20.00"))
             check(Exchange.reportNumber(plan,7,"50.00")=="50.00")
             check(Exchange.reportNumber(plan,7,"1234567890123.01")==null)

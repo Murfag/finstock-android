@@ -288,10 +288,10 @@ private fun cardTable(day:String,cards:List<StatementReview>):TableData {
     return TableData(CARD_SHEET,listOf("Дата","Показатель","Сумма","Валюта","Карта","Конец периода","Срок","Код счёта"),rows)
 }
 
-private fun Paint.nextLine(text:String,from:Int,width:Float):Int {
-    if(from>=text.length) return text.length
-    var end=from+breakText(text,from,text.length,true,width,null).coerceAtLeast(1)
-    if(end>=text.length) return text.length
+private fun Paint.nextLine(text:String,from:Int,width:Float,limit:Int=text.length):Int {
+    if(from>=limit) return limit
+    var end=from+breakText(text,from,limit,true,width,null).coerceAtLeast(1)
+    if(end>=limit) return limit
     if(text[end].isLowSurrogate() && text[end-1].isHighSurrogate()) {
         if(end==from+1) return end+1
         end--
@@ -385,7 +385,7 @@ fun printReport(s:Snapshot):ByteArray {
             if(rows.isEmpty()) title(table)
             for((i,line) in rows.withIndex()) {
                 val label=if(table.name==STOCK_PIECES) physicalStockLabel(line)
-                else if(table.name==BANK_SCHEDULE || table.name==BANK_PAYMENTS) loanPrintLabel(table.name,line)
+                else if(table.name==BANK_SCHEDULE || table.name==BANK_PAYMENTS) loanPrintLabel(table.name,line) {body.measureText(it)<=317f}
                 else if(table.name==CARD_DAYS) {
                     listOfNotNull(line[4],line[3],"выписка "+line[5],"с начала выписки "+line[6],
                         line[8]?.let {"обязательный платёж · "+it},
@@ -396,10 +396,12 @@ fun printReport(s:Snapshot):ByteArray {
                 } else listOf(line[1],line[3],line.getOrNull(4)).filterNot {it.isNullOrBlank()}.joinToString("  ").replace('\n',' ')
                 var pos=0
                 val parts=mutableListOf<IntRange>()
+                val grouped=table.name==BANK_SCHEDULE || table.name==BANK_PAYMENTS
                 do {
-                    val end=body.nextLine(label,pos,317f)
+                    val limit=if(grouped) label.indexOf('\n',pos).let {if(it<0) label.length else it} else label.length
+                    val end=body.nextLine(label,pos,317f,limit)
                     parts.add(pos until end)
-                    pos=end
+                    pos=if(end==limit && limit<label.length) limit+1 else end
                     while(pos<label.length && label[pos]==' ') pos++
                 } while(pos<label.length)
                 if(page==null) start()
