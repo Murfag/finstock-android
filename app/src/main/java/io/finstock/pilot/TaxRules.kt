@@ -14,7 +14,8 @@ internal data class RuleTrace(val base:Long,val standard:Long,val minimum:Long) 
 internal class AnnualRule(
     val version:String, val year:Int, val direction:String, val scopeSource:String,
     val officialSource:String, val conditions:String, val exclusions:String, val reviewedThrough:LocalDate,
-    val rateBasisPoints:Int, val minimumBasisPoints:Int, val reviewId:String, examples:List<RuleControl>
+    val rateBasisPoints:Int, val minimumBasisPoints:Int, val reviewId:String, examples:List<RuleControl>,
+    val reviewedFrom:LocalDate
 ) {
     init {
         require(version.matches(Regex("[A-Za-z0-9._-]{1,48}")))
@@ -22,7 +23,7 @@ internal class AnnualRule(
         require(officialSource.startsWith("https://www.nalog.gov.ru/"))
         require(conditions.isNotBlank() && exclusions.isNotBlank() && reviewId.isNotBlank())
         require(rateBasisPoints in 1..10000 && minimumBasisPoints in 1..10000)
-        require(reviewedThrough>=LocalDate.of(year,12,31))
+        require(reviewedFrom>=LocalDate.of(year,12,31) && reviewedFrom<=reviewedThrough)
         require(examples.isNotEmpty())
         val controls=examples.map {
             // A correct total alone could hide an incorrect lower branch.
@@ -32,6 +33,7 @@ internal class AnnualRule(
         }
         require(controls.any {it.standard>it.minimum} && controls.any {it.standard<it.minimum})
     }
+    fun validOn(day:LocalDate)=day in reviewedFrom..reviewedThrough
     fun covers(scope:TaxScope,h:TaxBill)=scope.covers(h) && h.business && h.regime==regimes[0] &&
         scope.source==scopeSource && scope.direction==direction && h.start=="$year-01-01" && h.end=="$year-12-31"
 
@@ -65,7 +67,7 @@ internal class AnnualRule(
     }
 
     fun quote(scope:TaxScope,h:TaxBill,basis:BasisSummary,today:LocalDate):RuleTrace? {
-        if(!covers(scope,h) || today>reviewedThrough || today<LocalDate.parse(h.end) ||
+        if(!covers(scope,h) || !validOn(today) ||
             basis.unresolved.isNotEmpty() || basis.overlaps.isNotEmpty()) return null
         return runCatching {calculate(basis.income,basis.expenses)}.getOrNull()
     }
@@ -83,7 +85,7 @@ internal class AnnualRule(
     // Historical checks use the decision and posting frozen for this bill version.
     // Expiry prevents new calculations but does not invalidate earlier records.
     fun replay(scope:TaxScope,h:TaxBill,items:Collection<RecordedEvidence>):RuleTrace {
-        require(covers(scope,h) && h.rule==version && items.isNotEmpty())
+        require(covers(scope,h) && h.rule==version && validOn(LocalDate.parse(h.changed)) && items.isNotEmpty())
         require(items.distinctBy {it.line.document}.size==items.size)
         var income=0L
         var expense=0L
@@ -110,6 +112,7 @@ internal enum class RuleBlock(val explanation:String) {
     OVERLAP("Одни и те же суммы выбраны в нескольких обязательствах."),
     NO_RULE("Для этого профиля и периода нет утверждённой формулы."),
     EARLY("Период расчёта ещё не завершился."),
+    NOT_YET("На эту дату нет действующей версии. Проверьте начало действия правила."),
     EXPIRED("Проверка применимости правила устарела."),
     AMBIGUOUS("Одновременно подходят несколько правил. Требуется сверка версий."),
     RANGE("Итог не помещается в допустимый диапазон сумм.")
@@ -117,9 +120,15 @@ internal enum class RuleBlock(val explanation:String) {
 
 internal data class RuleDecision(val quote:Pair<AnnualRule,RuleTrace>?,val blocks:List<RuleBlock>)
 
-internal class RuleBook(private val entries:List<AnnualRule>) {
+internal class RuleBook(entries:List<AnnualRule>) {
+    private val entries=entries.toList()
     init {require(entries.distinctBy {it.version}.size==entries.size)}
     fun byId(id:String)=entries.singleOrNull {it.version==id}
+    // Replay with the version that uniquely applied when the record was saved.
+    fun forRecord(scope:TaxScope,bill:TaxBill):AnnualRule {
+        val day=LocalDate.parse(bill.changed)
+        return entries.single {it.covers(scope,bill) && it.validOn(day)}.also {require(it.version==bill.rule)}
+    }
     fun available(scope:TaxScope?,bill:TaxBill,totals:BasisSummary?,today:LocalDate)=
         decide(scope,bill,totals,today).quote
 
@@ -135,14 +144,15 @@ internal class RuleBook(private val entries:List<AnnualRule>) {
             if(totals.overlaps.isNotEmpty()) blocks.add(RuleBlock.OVERLAP)
         }
         val matched=entries.filter {scope!=null && it.covers(scope,bill)}
-        val active=matched.filter {today<=it.reviewedThrough}
+        val active=matched.filter {it.validOn(today)}
         when {
             entries.isEmpty() -> blocks.add(RuleBlock.NO_RULE)
             scope==null || RuleBlock.PERIOD in blocks -> Unit
             matched.isEmpty() -> blocks.add(RuleBlock.NO_RULE)
+            end!=null && today<end -> blocks.add(RuleBlock.EARLY)
+            active.isEmpty() && matched.any {today<it.reviewedFrom} -> blocks.add(RuleBlock.NOT_YET)
             active.isEmpty() -> blocks.add(RuleBlock.EXPIRED)
             active.size>1 -> blocks.add(RuleBlock.AMBIGUOUS)
-            end!=null && today<end -> blocks.add(RuleBlock.EARLY)
         }
         if(blocks.isNotEmpty()) return RuleDecision(null,blocks)
         val rule=active.single()

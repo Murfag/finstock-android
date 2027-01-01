@@ -82,7 +82,7 @@ private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
         Text("Расчёт по выбранным операциям · "+rule.version)
         Text(rule.conditions+" · "+rule.exclusions)
         Text(rule.officialSource)
-        Text("Сверка "+rule.reviewId+" · проверено по "+dateLabel(rule.reviewedThrough.toString()))
+        Text("Сверка "+rule.reviewId+" · с "+dateLabel(rule.reviewedFrom.toString())+" по "+dateLabel(rule.reviewedThrough.toString()))
         for(line in rule.explanation(trace,requireNotNull(current).income)) Text(line)
         ToggleLabel("Условия проверены. Применить расчёт "+rubles(trace.total),automatic) {automatic=it}
     }
@@ -381,7 +381,9 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                     else approvedRules.byId(h.rule)?.let {rule->
                         Text("Сохранённый расчёт "+h.rule+" · "+rubles(h.amount))
                         Text(rule.officialSource)
-                        if(LocalDate.now()>rule.reviewedThrough) Text("Срок проверки правила закончился. Сверьте начисление перед изменением.")
+                        Text("Расчёт от "+dateLabel(h.changed)+" · версия с "+dateLabel(rule.reviewedFrom.toString())+
+                            " по "+dateLabel(rule.reviewedThrough.toString()))
+                        if(!rule.validOn(LocalDate.now())) Text("Сегодня эта версия не действует. Сверьте начисление перед изменением.")
                     }
                     Button({page="pay"}) {Text("Оплатить или привязать расход")}
                     OutlinedButton({page="edit"}) {Text("Уточнить начисление")}

@@ -26,13 +26,53 @@ class TaxRulesTest {
     private val whenChecked=LocalDate.of(2026,1,1)
     private val scope=TaxScope("t",1,true,regimes[0],"Пример","2025-01-01","2025-12-31","Тест")
     private val bill=TaxBill("a",1,true,regimes[0],"Учебная проверка",scope.start,scope.end,
-        "2026-04-01",scope.direction,25000000L,rule="demo",source="Пример")
+        "2026-04-01",scope.direction,25000000L,rule="demo",source="Пример",changed=whenChecked.toString())
     private val totals=BasisSummary(2500000000L,2400000000L,0,emptySet(),emptySet())
     private val controls=listOf(RuleControl(totals.income,totals.expenses,25000000,
         RuleTrace(100000000,15000000,25000000)),RuleControl(100000,0,15000,RuleTrace(100000,15000,1000)))
-    private fun sample(id:String="demo",checks:List<RuleControl> = controls)=AnnualRule(
+    private fun sample(id:String="demo",checks:List<RuleControl> = controls,
+        from:LocalDate=LocalDate.of(2025,12,31),until:LocalDate=whenChecked)=AnnualRule(
         id,2025,scope.direction,scope.source,"https://www.nalog.gov.ru/rn77/taxation/taxes/usn/",
-        "Только контрольный набор","Без авансов и вычетов",whenChecked,1500,100,"test-only",checks)
+        "Только контрольный набор","Без авансов и вычетов",until,1500,100,"test-only",checks,from)
+
+    @Test fun datedRuleWindowsSelectOneVersionAndRejectGapsAndOverlaps() {
+        val old=sample()
+        val next=sample("next",from=whenChecked.plusDays(2),until=whenChecked.plusDays(5))
+        val list=mutableListOf(next,old)
+        val rules=RuleBook(list)
+        list.clear()
+        fun decide(offset:Long)=rules.decide(scope,bill,totals,whenChecked.plusDays(offset))
+        check(decide(-2).blocks.single()==RuleBlock.EARLY)
+        check(decide(-1).quote?.first===old && decide(0).quote?.first===old)
+        check(decide(1).blocks.single()==RuleBlock.NOT_YET)
+        check(decide(2).quote?.first===next && decide(5).quote?.first===next)
+        check(decide(6).blocks.single()==RuleBlock.EXPIRED)
+        check(next.quote(scope,bill,totals,whenChecked)==null)
+        check(runCatching {sample(from=whenChecked.minusDays(2))}.isFailure)
+        check(runCatching {sample(from=whenChecked.plusDays(1))}.isFailure)
+        val conflict=RuleBook(listOf(old,sample("same",from=whenChecked)))
+        check(conflict.decide(scope,bill,totals,whenChecked).blocks.single()==RuleBlock.AMBIGUOUS)
+        check(runCatching {conflict.forRecord(scope,bill)}.isFailure)
+    }
+
+    @Test fun replayUsesOriginalDecisionDayEvenWhenTwoVersionsGiveIdenticalAmounts() {
+        val first=sample()
+        val next=sample("next",from=whenChecked.plusDays(1),until=whenChecked.plusDays(2))
+        val archive=RuleBook(listOf(first,next))
+        val rows=listOf(RecordedEvidence(TaxBasis("a",1,"inc",1,totals.income,true,"Доход"),bill.start,
+            "Продажа","",1,true,"card",totals.income),
+            RecordedEvidence(TaxBasis("a",1,"out",1,totals.expenses,true,"Расход"),bill.end,
+            "Товар","",0,true,"card",-totals.expenses))
+        for(offset in -1L..2L) {
+            val valid=if(offset<=0) first else next
+            val other=if(offset<=0) next else first
+            val saved=bill.copy(rule=valid.version,changed=whenChecked.plusDays(offset).toString())
+            check(archive.forRecord(scope,saved).replay(scope,saved,rows).total==saved.amount)
+            val bad=saved.copy(rule=other.version)
+            check(runCatching {archive.forRecord(scope,bad)}.isFailure)
+            check(runCatching {other.replay(scope,bad,rows)}.isFailure)
+        }
+    }
 
     @Test fun illustrativeAnnualTraceAndFailClosedRegistry() {
         val rules=RuleBook(listOf(sample()))

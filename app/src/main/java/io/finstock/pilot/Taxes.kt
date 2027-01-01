@@ -88,9 +88,9 @@ suspend fun PilotDb.taxes()=withTransaction {taxesFor(journal().ledger())}
 internal suspend fun PilotDb.taxesFor(book:Ledger)=taxDao().run {
     Taxes(bills(),basis(),payments(),book,scopes(),bindings(),allocationChanges())
 }
-internal fun validateTaxBill(row:TaxBill,previous:TaxBill?) {
+internal fun validateTaxBill(row:TaxBill,previous:TaxBill?,rules:RuleBook=approvedRules) {
     require(row.version==(previous?.version ?: 0)+1 && row.name.isNotBlank() && row.regime in regimes)
-    require((row.rule==MANUAL_RULE || approvedRules.byId(row.rule)!=null) && row.amount>=0 && row.total>=0)
+    require((row.rule==MANUAL_RULE || rules.byId(row.rule)!=null) && row.amount>=0 && row.total>=0)
     require(row.regime==regimes.last() || row.business==(row.regime!=regimes[3]))
     require(row.source.isNotBlank() && (previous==null || previous.business==row.business))
     if(row.adjustment!=null || previous!=null) require(row.reason.isNotBlank())
@@ -107,7 +107,9 @@ internal fun validateTaxBasis(row:TaxBill,item:TaxBasis,tx:Posted,book:Ledger) {
     require(book.wallets.any {it.id==tx.wallet && it.currency=="RUB"})
 }
 
-class TaxBook(private val db:PilotDb) {
+class TaxBook internal constructor(private val db:PilotDb,private val rules:RuleBook,private val date:()->LocalDate) {
+    constructor(db:PilotDb):this(db,approvedRules,{LocalDate.now()})
+
     suspend fun saveScope(scope:TaxScope)=db.withTransaction {
         val scopes=db.taxDao().scopes()
         scope.checkVersion(scopes.firstOrNull {it.id==scope.id})
@@ -124,7 +126,7 @@ class TaxBook(private val db:PilotDb) {
         val state=db.taxes()
         val previous=state.latest.find {it.id==row.id}
         if(revision!=null && state.revisionReview(row,items)!=revision) throw AdjustmentChanged()
-        validateTaxBill(row,previous)
+        validateTaxBill(row,previous,rules)
         if(state.retainedAdjustment(row,items,scope)!=accepted) throw AdjustmentChanged()
         for(item in items) {
             validateTaxBasis(row,item,state.cash.getValue(item.document),state.book)
@@ -132,7 +134,9 @@ class TaxBook(private val db:PilotDb) {
         if(row.rule!=MANUAL_RULE) {
             require(scope!=null && items.isNotEmpty())
             val totals=state.preview(row,items)
-            val (rule,trace)=requireNotNull(approvedRules.available(scope,row,totals,LocalDate.now()))
+            val today=date()
+            require(row.changed==today.toString()) {"Дата расчёта изменилась. Проверьте версию правила заново."}
+            val (rule,trace)=requireNotNull(rules.available(scope,row,totals,today))
             require(row.rule==rule.version && row.amount==trace.total)
             rule.verifyStored(scope,row,items.map {it to state.cash.getValue(it.document)})
         }

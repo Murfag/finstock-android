@@ -2,7 +2,7 @@ package io.finstock.pilot
 
 // Historical references point to the revision that was current at the time.
 // Corrections and cancellations in the journal must survive a round trip.
-internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes) {
+internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes,rules:RuleBook=approvedRules) {
     val book=tax.book
     val current=book.rows.associateBy {it.revision.document}
     val revisions=mutableMapOf<String,Map<Int,Posted>>()
@@ -87,7 +87,7 @@ internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes) {
     val bills=tax.history.associateBy {it.id to it.version}
     for(h in tax.history) verifyReference("TaxBill",h.id,h.version) {
         require(h.version>=1)
-        validateTaxBill(h,bills[h.id to h.version-1])
+        validateTaxBill(h,bills[h.id to h.version-1],rules)
     }
     for(item in tax.basis) verifyReference("TaxBasis",item.bill,item.version) {
         val h=bills.getValue(item.bill to item.version)
@@ -96,7 +96,8 @@ internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes) {
     for(h in tax.history.filter {it.rule!=MANUAL_RULE}) {
         val sources=tax.sources(h).map {it to historical(it.document,it.revision)}
         verifyReference("TaxBill",h.id,h.version) {
-            requireNotNull(approvedRules.byId(h.rule)).verifyStored(requireNotNull(tax.scope(h)),h,sources)
+            val scope=requireNotNull(tax.scope(h))
+            rules.forRecord(scope,h).verifyStored(scope,h,sources)
         }
     }
     val latest=tax.latest.associateBy {it.id}

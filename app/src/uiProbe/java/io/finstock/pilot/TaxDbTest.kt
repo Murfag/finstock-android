@@ -1,6 +1,7 @@
 package io.finstock.pilot
 
 import androidx.room.Room
+import java.time.LocalDate
 import kotlinx.coroutines.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -13,6 +14,107 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TaxDbTest {
+    // Isolated controls only. Neither rates nor this registry are shipped.
+    private val sampleScope=TaxScope("profile",1,true,regimes.first(),"Пример","2025-01-01","2025-12-31","Учебный профиль")
+    private fun exampleRule(id:String,month:Int):AnnualRule {
+        val from=LocalDate.of(2026,month,1)
+        return AnnualRule(id,2025,sampleScope.direction,sampleScope.source,
+            "https://www.nalog.gov.ru/rn77/taxation/taxes/usn/","Только тест","Без авансов",
+            from.plusMonths(1).minusDays(1),1500,100,"test-only",listOf(
+                RuleControl(100000,0,15000,RuleTrace(100000,15000,1000)),
+                RuleControl(100000,99000,1000,RuleTrace(1000,200,1000))),from)
+    }
+
+    private suspend fun withDatedRecords(test:suspend (PilotDb,PilotDb,RuleBook,TaxBill,TaxBill)->Unit) {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val db=fresh()
+        val copy=fresh()
+        try {
+            val scope=sampleScope
+            val rules=RuleBook(listOf(exampleRule("jan",1),exampleRule("feb",2)))
+            var date=LocalDate.of(2026,1,15)
+            val book=TaxBook(db,rules) {date}
+            val day="2025-12-15"
+            val j=db.journal()
+            j.setup(Profile(),Wallet("card","Учебная карта","RUB",1000000,day,false))
+            val cash=Draft(kind=1,wallet="card",day=day,business=true,amount="1000",label="Услуга")
+            val cost=Draft(kind=0,wallet="card",day=day,business=true,amount="200",label="Сырьё")
+            check(j.commit(cash) && j.commit(cost))
+            book.saveScope(scope)
+            val first=TaxBill("a",1,true,scope.regime,"Тест",scope.start,scope.end,"2026-04-01",
+                scope.direction,12000L,source="Контроль",changed=date.toString(),rule="jan",
+                adjustment=11000L,reason="Документ")
+            val lines=listOf(TaxBasis("a",1,cash.document,1,100000,true,"Оплата"),
+                TaxBasis("a",1,cost.document,1,20000,true,"Сырьё"))
+            check(runCatching {TaxBook(db).record(first,lines,scope)}.isFailure)
+            check(runCatching {book.record(first.copy(changed="2026-01-14"),lines,scope)}.isFailure)
+            check(db.taxes().history.isEmpty())
+            book.record(first,lines,scope)
+            book.pay(SettlementInput("","2026-01-16",5000,"card"),mapOf(first.id to 5000L))
+            check(db.taxes().due(first)==6000L)
+            check(j.commit(j.history(cost.document).first().edit().copy(amount="990")))
+            date=LocalDate.of(2026,2,15)
+            val second=first.copy(version=2,rule="feb",changed=date.toString(),amount=1000L,
+                adjustment=null,reason="Исправлен расход")
+            val revised=listOf(lines.first().copy(version=2),lines.last().copy(version=2,revision=2,amount=99000L))
+            check(runCatching {book.record(second.copy(rule="jan"),revised,scope)}.isFailure)
+            check(runCatching {book.record(second.copy(amount=200L),revised,scope)}.isFailure)
+            check(runCatching {book.record(second,lines.map {it.copy(version=2)},scope)}.isFailure)
+            val state=db.taxes()
+            check(state.history.single()==first && state.stale(first))
+            book.recordReviewed(second,revised,scope,null,state.revisionReview(second,revised))
+            date=LocalDate.of(2026,3,1)
+            check(rules.available(scope,second,db.taxes().summary(second),date)==null)
+            test(db,copy,rules,first,second)
+        } finally {copy.close();db.close()}
+    }
+
+    @Test fun datedRuleRevisionReplaysAfterExpiryAndKeepsOnePayment()=runBlocking {
+        withDatedRecords {db,copy,rules,first,second->
+            val snapshot=db.exportAll()
+            val code=JournalBackup.recoveryCode()
+            val file=FullBackup.open(FullBackup.seal(snapshot,code),code)
+            val preview=copy.inspectWithRules(file,rules)
+            copy.replaceWithRules(preview,rules)
+            for(target in listOf(db,copy)) {
+                val state=target.taxes()
+                val comparison=target.taxDao().compareEvidence(state,second,rules)
+                val before=requireNotNull(comparison.before)
+                check(before.bill==first && before.calculation==RuleTrace(80000,12000,1000))
+                check(comparison.after.bill==second && comparison.after.calculation==RuleTrace(1000,200,1000))
+                check(first.monthChanges(second).single().profitDelta==10000L)
+                check(state.payments.single().amount==5000L && state.due(second)== -4000L)
+                check(state.stale(first) && !state.stale(second))
+            }
+            check(copy.exportAll().sheets==snapshot.sheets)
+        }
+    }
+
+    @Test fun importRejectsSwappedRuleDateAndRevalidatesPreviewOnApply()=runBlocking {
+        withDatedRecords {db,copy,rules,_,_->
+            val file=Exchange.read(Exchange.write(db.exportAll()))
+            val original=copy.exportAll()
+            val preview=copy.inspectWithRules(file,rules)
+            check(runCatching {copy.inspect(file)}.exceptionOrNull() is ImportIssue)
+            check(runCatching {copy.replace(preview)}.exceptionOrNull() is ImportIssue)
+            check(copy.exportAll().sheets==original.sheets)
+            for((field,value) in listOf("changed" to "2025-12-31","changed" to "2026-02-01","rule" to "feb")) {
+                val bad=file.copy(sheets=file.sheets.map {t->
+                    if(t.name!="TaxBill") t else t.copy(rows=t.rows.map {row->
+                        if(row[t.columns.indexOf("rule")]!="jan") row else
+                            row.toMutableList().apply {set(t.columns.indexOf(field),value)}
+                    })
+                })
+                check(bad!=file)
+                val problem=runCatching {copy.inspectWithRules(bad,rules)}.exceptionOrNull()
+                check(problem is ImportIssue && "TaxBill" in problem.detail)
+                check(copy.exportAll().sheets==original.sheets)
+            }
+            copy.replaceWithRules(preview,rules)
+            check(copy.inspectWithRules(file,rules).same)
+        }
+    }
+
     @Test fun redistributePaymentOnceWithoutRepostingAndRestoreHistory()=runBlocking {
         fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         val db=fresh()
@@ -352,7 +454,7 @@ class TaxDbTest {
             val rule=AnnualRule("control",2025,scope.direction,scope.source,
                 "https://www.nalog.gov.ru/rn77/taxation/taxes/usn/","Только тест","Без авансов",
                 asOf,1500,100,"test-only",listOf(RuleControl(200000,0,30000,RuleTrace(200000,30000,2000)),
-                    RuleControl(200000,200000,2000,RuleTrace(0,0,2000))))
+                    RuleControl(200000,200000,2000,RuleTrace(0,0,2000))),LocalDate.of(2025,12,31))
             val rules=RuleBook(listOf(rule))
             val j=db.journal()
             j.setup(Profile(),Wallet("card","Учебная карта","RUB",1000000,day,false))

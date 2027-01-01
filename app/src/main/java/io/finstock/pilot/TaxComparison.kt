@@ -44,7 +44,7 @@ internal data class TaxComparison(
 
 // Uses the same snapshot as the open tax card. Persisted revisions are immutable.
 // Missing join rows must fail visibly, never turn a historical amount into zero.
-internal suspend fun TaxDao.compareEvidence(state:Taxes,bill:TaxBill):TaxComparison=withContext(Dispatchers.Default) {
+internal suspend fun TaxDao.compareEvidence(state:Taxes,bill:TaxBill,rules:RuleBook=approvedRules):TaxComparison=withContext(Dispatchers.Default) {
     require(bill in state.history)
     val prior=if(bill.version==1) null else state.history.single {it.id==bill.id && it.version==bill.version-1}
     val versions=listOfNotNull(prior?.version,bill.version)
@@ -65,8 +65,8 @@ internal suspend fun TaxDao.compareEvidence(state:Taxes,bill:TaxBill):TaxCompari
             else expenses+=amount
         }
         val calculation=if(h.rule==MANUAL_RULE) null else {
-            val rule=requireNotNull(approvedRules.byId(h.rule))
-            rule.replay(requireNotNull(state.scope(h)),h,rows)
+            val scope=requireNotNull(state.scope(h))
+            rules.forRecord(scope,h).replay(scope,h,rows)
         }
         return RecordedSelection(h,byId,income,expenses,excluded,calculation)
     }

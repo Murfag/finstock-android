@@ -274,7 +274,7 @@ private fun verifyImportedPurchases(s:SalesState,sql:SupportSQLiteDatabase) {
     }
 }
 
-private suspend fun PilotDb.verifyState() {
+private suspend fun PilotDb.verifyState(rules:RuleBook) {
     openHelper.writableDatabase.checkFinancialSheets()
     val s=salesState()
     val book=s.trade.book
@@ -370,7 +370,7 @@ private suspend fun PilotDb.verifyState() {
     try {s.checkTradeLinks(tax.payments.map {it.document}.toSet())} catch (_:Exception) {
         throw ImportIssue("TradeLink · проверьте документ, счёт, назначение и сумму платежей")
     }
-    verifyBankAndTax(tax)
+    verifyBankAndTax(tax,rules)
 }
 
 // Read the live profile once. Validation writes go only to a disposable database.
@@ -382,13 +382,16 @@ suspend fun PilotDb.inspectFile(context:Context,next:Snapshot):TransferPreview =
 }
 
 private class Rollback(val preview:TransferPreview):RuntimeException()
-suspend fun PilotDb.inspect(next:Snapshot,base:Snapshot?=null):TransferPreview {
+suspend fun PilotDb.inspect(next:Snapshot,base:Snapshot?=null):TransferPreview =
+    inspectWithRules(next,approvedRules,base)
+
+internal suspend fun PilotDb.inspectWithRules(next:Snapshot,rules:RuleBook,base:Snapshot?=null):TransferPreview {
     try {
         withTransaction {
             val sql=openHelper.writableDatabase
             val original=base ?: readState(sql)
             applyState(sql,next)
-            verifyState()
+            verifyState(rules)
             val tables=shapes(sql).mapIndexed { i,shape ->
                 TableReview(original.sheets[i],next.sheets[i],shape.keys)
             }
@@ -396,12 +399,14 @@ suspend fun PilotDb.inspect(next:Snapshot,base:Snapshot?=null):TransferPreview {
         }
     } catch(r:Rollback) {return r.preview}
 }
-suspend fun PilotDb.replace(preview:TransferPreview)=withTransaction {
+suspend fun PilotDb.replace(preview:TransferPreview)=replaceWithRules(preview,approvedRules)
+
+internal suspend fun PilotDb.replaceWithRules(preview:TransferPreview,rules:RuleBook)=withTransaction {
     val sql=openHelper.writableDatabase
     checkImport(readState(sql).sheets==preview.original.sheets,"После сверки есть изменения. Проверьте файл ещё раз")
     if(!preview.same) {
         applyState(sql,preview.next)
-        verifyState()
+        verifyState(rules)
     }
 }
 
