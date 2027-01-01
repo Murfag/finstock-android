@@ -43,6 +43,9 @@ internal suspend fun PilotDb.checkMigration(context:Context,migration:MigrationT
         verify(live.exportAll().sheets==original.sheets,"Журнал изменился. Откройте файл заново.")
     }
     verify(!trial.same && migration.cutoff==options.day,"Проверьте файл и дату среза заново.")
+    if(!finance) verify(migration.counts.all {(line,row)->
+        row.warehouse.equals(options.destination(line),ignoreCase=true)
+    },"Склад изменился. Пересчитайте пробу.")
     unchanged()
     ensureActive()
     val code=JournalBackup.recoveryCode()

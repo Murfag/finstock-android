@@ -10,6 +10,16 @@ class MigrationForm {
     var year by mutableStateOf("")
     var zone by mutableStateOf("Europe/Moscow")
     var place by mutableStateOf("Склад")
+    internal var linePlaces by mutableStateOf(emptyMap<Int,String>())
+        private set
+    internal fun setLinePlace(line:Int,value:String?) {
+        val stage=requireNotNull(result)
+        check(!pm && !stage.trial.same && line in stage.counts)
+        val title=value?.trim()
+        require(title==null || (title.isNotEmpty() && title.none {it=='\n' || it=='\r'}))
+        linePlaces=if(title==null) linePlaces-line else linePlaces+(line to title)
+        beginTrial()
+    }
     var codes by mutableStateOf("")
     var raw by mutableStateOf("")
     var pm by mutableStateOf(false)
@@ -18,6 +28,7 @@ class MigrationForm {
         get()=preview
         set(value) {
             approved=false
+            if(value!=null) linePlaces=linePlaces.filterKeys {it in value.counts}
             preview=value
         }
     var archive by mutableStateOf(emptyList<SourceRow>())
@@ -186,6 +197,7 @@ class MigrationForm {
         requireMetres=false
         retry=false
         editingOptions=false
+        linePlaces=emptyMap()
         massLines=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList()
     }
     fun options():Cutover {
@@ -200,7 +212,8 @@ class MigrationForm {
             year.trim().toIntOrNull()?.takeIf {it in 1900..2200}
                 ?: throw ImportIssue("Проверьте год записей. Укажите четыре цифры или оставьте поле пустым.")
         }
-        return Cutover(parseDate(day),archiveYear,place,zone.trim(),map,ignored,edits,loans,rublesByLine(),massLines,confirmedGaps)
+        return Cutover(parseDate(day),archiveYear,place,zone.trim(),map,ignored,edits,loans,rublesByLine(),massLines,confirmedGaps,
+            if(pm) emptyMap() else linePlaces)
     }
 }
 @Composable
@@ -230,6 +243,7 @@ fun ImportOptions(form:MigrationForm,choose:(Boolean)->Unit,archive:()->Unit) {
     OutlinedButton({choose(true)}) {Text("Проверить financePM.data")}
     Field(form.year,"Год записей без года, если известен") {form.year=it}
     Field(form.place,"Склад начальных остатков") {form.place=it}
+    Text("Для отдельной строки склад можно изменить после пробного чтения.")
     OutlinedButton({choose(false)}) {Text("Проверить блокнот TXT (UTF-8)")}
     OutlinedButton(archive) {Text("Архив и спорные строки")}
 }
@@ -400,7 +414,10 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             },enabled=!form.pendingRub) {Text(if(row.line in form.loans) "Убрать заём из расчёта" else "Включить заём в расчёт")}
         }
         if(edit) {
-            migration.counts[row.line]?.let {NotebookCountField(form,row.line,it)}
+            migration.counts[row.line]?.let {item->
+                NotebookDestination(form,migration,row.line,item,recheck)
+                NotebookCountField(form,row.line,item)
+            }
             if(row.line in migration.massChoices) {
                 val confirmed=row.line in form.massLines
                 Text("Подтверждайте только фактически израсходованную массу. Каждое значение относится к отдельному рулону. Количество изделий остаётся неизвестным.")

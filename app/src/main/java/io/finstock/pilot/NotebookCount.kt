@@ -16,7 +16,8 @@ private data class CountedRoll(val kg:String,val metres:String="") {
 
 data class NotebookCount(val title:String,val rolls:Boolean,val amounts:List<String>,
                          val metres:List<String> = emptyList(),val salePrice:String="",val priceUnit:String="",
-                         val priorStock:String="",internal val receiptIds:List<String> = emptyList()) {
+                         val priorStock:String="",internal val receiptIds:List<String> = emptyList(),
+                         val warehouse:String="") {
     init { require(metres.isEmpty() || rolls && metres.size==amounts.size) }
     val priceLabel get()=if(salePrice.isEmpty()) "Цена продажи не указана"
         else "Цена продажи · "+salePrice.replace('.',',')+" ₽/"+priceUnit
@@ -137,7 +138,8 @@ internal suspend fun PilotDb.proposedCounts(key:String,rows:List<SourceRow>):Map
         // The price belongs to the catalog, never to acquisition cost or cash flows.
         val sale=number(card.price,2).setScale(2).toPlainString()
         val previous=catalog.stockSize(first.place,card)?.let {prior[it]}.orEmpty()
-        row.line to NotebookCount(title,rolls,amounts,metres,sale,card.priceUnit,previous,lines.map {it.item})
+        row.line to NotebookCount(title,rolls,amounts,metres,sale,card.priceUnit,previous,lines.map {it.item},
+            warehouse=places.getValue(lines.first().place).name)
     }
 }
 

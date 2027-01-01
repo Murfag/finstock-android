@@ -12,11 +12,17 @@ internal fun MigrationForm.trialReport():Snapshot {
     require(split>=1 && stage.totals.first()=="До переноса")
     val checks=coverage()
     val lengths=lengthCoverage()
+    val locations=stage.counts.values.map {it.warehouse}.filter {it.isNotBlank()}.distinct()
+    val location=when(locations.size) {
+        0 -> place.trim()
+        1 -> locations.single()
+        else -> "Складов · "+locations.size+". См. позиции на листе «Наличие»"
+    }
     val summary=listOf(
         listOf("Назначение","Проба без записи в профиль. Не подходит для восстановления."),
         listOf("Источник",if(pm) "FinancePM" else "Блокнот"),
         listOf("Дата среза",stage.cutoff),
-        if(pm) listOf("Часовой пояс",zone.trim()) else listOf("Склад",place.trim()),
+        if(pm) listOf("Часовой пояс",zone.trim()) else listOf("Склад",location),
         listOf("Строк в архиве пробы",stage.archive.size.toString()),
         listOf("Позиций для контроля",checks.total.toString()),
         listOf("Совпало",checks.matched.toString()),

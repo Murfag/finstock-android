@@ -10,14 +10,17 @@ data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,
                           val statements:List<PmStatement> = emptyList(),val cutoff:String="",
                           val massChoices:Set<Int> = emptySet(),val counts:Map<Int,NotebookCount> = emptyMap(),
                           val loans:List<LoanControl> = emptyList(),
-                          val reconciliation:List<PmReviewGroup> = emptyList()) {
+                          val reconciliation:List<PmReviewGroup> = emptyList(),
+                          val placeNames:List<String> = emptyList()) {
     internal val matchingLines by lazy {matchingReceiptLines(counts)}
     val cells=trial.next.sheets.sumOf {it.columns.size*it.rows.size}
 }
 data class Cutover(val day:String,val year:Int?,val place:String,val zone:String,val currencies:Map<String,String>,
                    val ignored:Set<Int> = emptySet(),val edits:Map<Int,String> = emptyMap(),val loans:Set<Int> = emptySet(),
                    val manualRub:Map<Int,Long> = emptyMap(),val massLines:Set<Int> = emptySet(),
-                   val confirmedGaps:Map<Int,PmGapCheck> = emptyMap())
+                   val confirmedGaps:Map<Int,PmGapCheck> = emptyMap(),val linePlaces:Map<Int,String> = emptyMap()) {
+    fun destination(line:Int)=linePlaces.getOrDefault(line,place).trim()
+}
 private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massChoices:MutableSet<Int>):List<SourceRow> {
     if(journal().wallets().isEmpty()) throw ImportIssue("Сначала создайте кошелёк или перенесите FinancePM")
     val original=text.lines()
@@ -28,14 +31,26 @@ private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massCho
     val catalog=catalogDao()
     fun ignored(r:NoteRow)=r.line in options.ignored || r.bag?.continuation?.let {it in options.ignored}==true
     // Pure history and excluded lines must not create even an empty warehouse.
-    val destination=if(parsed.any {it.type==PRESENT && !ignored(it)}) {
+    if(options.linePlaces.keys.any {it !in 1..original.size})
+        throw ImportIssue("Склад выбран для строки, которой нет в блокноте")
+    val present=parsed.filter {it.type==PRESENT && !ignored(it)}
+    val byName=java.util.TreeMap<String,Place>(String.CASE_INSENSITIVE_ORDER)
+    if(present.isNotEmpty()) {
         catalog.seed()
-        val title=options.place.trim()
-        if(title.isEmpty()) throw ImportIssue("Укажите склад для начального наличия")
-        val place=stock.places().firstOrNull {it.name.equals(title,true)} ?: Place(uid(),title).also {stock.savePlace(it)}
-        if(place.archived) throw ImportIssue("Для остатков выберите действующий склад")
-        place
-    } else null
+        stock.places().forEach {byName[it.name]=it}
+        for(row in present) {
+            val title=options.destination(row.line)
+            if(title.isEmpty()) throw ImportIssue("Укажите склад для начального наличия")
+            if(title.any {it=='\n' || it=='\r'}) throw ImportIssue("Введите название склада в одну строку")
+            val known=byName[title]
+            if(known?.archived==true) throw ImportIssue("Строка "+row.line+" · для остатков выберите действующий склад")
+            if(known==null) {
+                val created=Place(uid(),title)
+                stock.savePlace(created)
+                byName[title]=created
+            }
+        }
+    }
     val cards=mutableMapOf<String,String>()
     return parsed.map {r->
         val excluded=ignored(r)
@@ -58,7 +73,7 @@ private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massCho
         val correction=if(r.line in options.edits) " · Исправлено на "+r.raw else ""
         val source=SourceRow(key,r.line,r.day,kind,original[r.line-1],note+correction)
         if(kind!=PRESENT) return@map source
-        val place=requireNotNull(destination)
+        val place=byName.getValue(options.destination(r.line))
         val bag=r.bag
         if(bag!=null) {
             require(bag.material in listOf("ПНД","ПВД"))
@@ -183,6 +198,7 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
             val ledger=sandbox.journal().ledger()
             ledger.wallets.filter {it.isLoanSettlement}.map {LoanControl(it.id,it.name,ledger.balances.getValue(it.id))}
         } else emptyList()
-        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes,statements,if(seen.isEmpty()) options.day else "",massChoices,counts,loans,reconciliation)
+        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes,statements,if(seen.isEmpty()) options.day else "",massChoices,counts,loans,reconciliation,
+            if(counts.isEmpty()) emptyList() else sandbox.stockDao().places().filterNot {it.archived}.map {it.name}.sorted())
     } finally {sandbox.close()}
 }

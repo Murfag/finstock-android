@@ -13,6 +13,85 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class MigrationDbTest {
+    @Test fun oneNotebookRoutesEachLineToItsWarehouseAndRechecksOnlyMovedCounts()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.stockDao().savePlace(Place("home","Дом"))
+            val before=db.exportAll()
+            val film="14см45мк 280р/кг 4кг(190м);4кг(190м)"
+            val text=listOf("ПНД Белая",film,film,"Пакет","ПВД 18см*43см 65мк 70шт 3,74р.").joinToString("\n")
+            val form=MigrationForm().apply {raw=text;day=dateLabel(opts.day);year="2026"}
+            val first=db.migrate(context,text,false,form.options())
+            form.result=first
+            check(first.matchingLines.keys==setOf(2,3))
+            for(i in listOf(2,3)) form.countLine(i,first.counts.getValue(i),"4(190);4(190)")
+            check(form.countProblems().isEmpty())
+            val oldSheet=Exchange.write(form.trialReport(),true)
+            form.approved=true
+            form.setLinePlace(3,"  дОМ  ")
+            check(form.retry && !form.approved && !form.canApprove())
+            check(runCatching {form.trialReport()}.isFailure)
+            form.setLinePlace(5,"Гараж")
+            val options=form.options()
+            val stage=db.migrate(context,text,false,options)
+            form.result=stage
+            form.retry=false
+            check(stage.counts.mapValues {it.value.warehouse}==mapOf(2 to "Склад",3 to "Дом",5 to "Гараж"))
+            check(stage.placeNames.toSet()==setOf("Склад","Дом","Гараж"))
+            check(stage.matchingLines.isEmpty())
+            check(form.countProblems().keys==setOf(3))
+            check(!form.canApprove())
+            check(stage.counts.values.flatMap {it.receiptIds}.toSet().size==5)
+            check(runCatching {db.compareTrialReport(form,stage,oldSheet)}.isFailure)
+            form.countLine(3,stage.counts.getValue(3),"4(190);4(190)")
+            form.countLine(5,stage.counts.getValue(5),"70")
+            check(form.canApprove())
+            val report=form.trialReport()
+            check(report.table("Наличие").rows.map {it[1].orEmpty().substringBefore(" · ")}==listOf("Склад","Дом","Гараж"))
+            check(report.table("Итоги").rows.single {it[0]=="Склад"}[1].orEmpty().startsWith("Складов · 3"))
+            db.compareTrialReport(form,stage,Exchange.write(report,true))
+            check(runCatching {db.checkMigration(context,stage,text,false,opts)}.exceptionOrNull() is ImportIssue)
+            db.checkMigration(context,stage,text,false,options)
+            check(db.exportAll()==before)
+            db.replace(stage.trial)
+            val stock=db.stockDao()
+            val locations=stock.places().associate {it.id to it.name}
+            check(locations.size==3 && locations["home"]=="Дом")
+            check(stock.items().groupingBy {locations.getValue(it.place)}.eachCount()==mapOf("Склад" to 2,"Дом" to 2,"Гараж" to 1))
+            val done=db.exportAll()
+            check(db.migrate(context,text,false,opts).trial.same && db.exportAll()==done)
+            check(db.inspect(Exchange.read(Exchange.write(done))).same)
+            form.reset()
+            check(form.options().linePlaces.isEmpty())
+        }
+    }
+
+    @Test fun excludedStockDoesNotCreateWarehousesAndArchivedDestinationRequiresCorrection()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val stock=db.stockDao()
+            stock.savePlace(Place("active","Цех"))
+            stock.savePlace(Place("closed","Закрытый",archived=true))
+            val text="ПНД Белая\n14см45мк 280р/кг 4кг\n18см45мк 280р/кг 6кг"
+            val old=db.exportAll()
+            val used=opts.copy(linePlaces=mapOf(2 to "Цех",3 to "закрытый"))
+            check(runCatching {db.migrate(context,text,false,used)}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll()==old)
+            val excluded=used.copy(ignored=setOf(3),linePlaces=mapOf(2 to "Цех",3 to "Новый"))
+            val stage=db.migrate(context,text,false,excluded)
+            check(stage.placeNames==listOf("Цех") && stage.counts.keys==setOf(2))
+            val form=MigrationForm().apply {raw=text;result=stage}
+            check(runCatching {form.setLinePlace(3,"Склад")}.isFailure)
+            check(runCatching {form.setLinePlace(2," ")}.isFailure)
+            form.setLinePlace(2,"Цех")
+            form.setLinePlace(2,null)
+            check(form.options().linePlaces.isEmpty())
+            db.replace(stage.trial)
+            check(stock.places().map {it.id}.toSet()==setOf("active","closed"))
+            check(stock.items().single().place=="active")
+        }
+    }
+
     @Test fun trialAmountsSurviveExcelAndIncludeSignedDifference()=runBlocking {
         val books=trialSheets(context)
         check(books.size==2)
