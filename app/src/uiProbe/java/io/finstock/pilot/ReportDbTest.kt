@@ -284,6 +284,10 @@ class ReportDbTest {
                 check(comparison.expectedChanges().single().document=="service" && comparison.expectedChanges().sumKnown()==0L)
                 val detail=a.dealDetail("goods",date,method)
                 check(detail.inventory==252000L-diff && detail.lines.single().value==detail.inventory)
+                val bridge=a.profitBridge(date,method,"",a.report(day,date,method))
+                check(bridge.reconciled && bridge.complete && bridge.results.last().second==102000L+diff)
+                check(bridge.parts.single {it.title=="Стоимость отгруженных запасов"}.amount==diff-252000L)
+                check(bridge.parts.flatMap {it.rows}.none {it.document=="service"})
                 val flow=a.stockTurnover(day,date,method)
                 check(flow.incoming.sumKnown()==432000L && flow.outgoing.sumKnown()==diff-252000L)
                 val movement=flow.outgoing.single()
@@ -1292,6 +1296,81 @@ class ReportDbTest {
             val text=report.sheets.flatMap {it.rows}.toString()
             check(listOf("Второй клиент","Служебная заметка","456,78","456.78","307,25","307.25").none {it in text})
             check(Exchange.checkReport(Exchange.write(report,true),report).contains("Первый клиент"))
+        }
+    }
+
+    @Test fun profitComponentsRebuildPaidServiceAcrossPeriodsWithoutLeakingPersonalIncome()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val journal=db.journal()
+            journal.setup(Profile(),legacyWallets[0])
+            db.tradeDao().saveParty(Party("client","Покупатель",customer=true))
+            val sales=Sales(db)
+            val first="2026-03-31"
+            val last="2026-04-30"
+            val d=Deal("service","client",first,service="Описание визита",direct=10000,freight=40000,compensation=20000)
+            sales.create(d,listOf(Sold(d.id,"work","1","2500","услуга")))
+            sales.deliver(Handover("served",d.id,first),emptyMap())
+            sales.receipt("client",SettlementInput("",first,70000L,"card"),mapOf(d.id to 70000L))
+            sales.receipt("client",SettlementInput("",last,200000L,"card"),mapOf(d.id to 200000L))
+            journal.commit(Draft(kind=0,wallet="card",amount="300",business=true,day=last,label="Аренда"))
+            journal.commit(Draft(kind=1,wallet="card",amount="50",business=false,day=last,label="Подарок"))
+            val tax=TaxBook(db)
+            val bill=TaxBill("service",1,true,regimes.first(),"Сбор",first,last,last,"",15000L,source="Пример")
+            tax.record(bill,emptyList())
+            tax.pay(SettlementInput("",last,9000L,"card"),mapOf(bill.id to 9000L))
+            val before=db.exportAll()
+            val a=db.analytics()
+            for(method in methods) {
+                val unpaid=a.profitBridge(first,method,"",a.report(first,first,method))
+                check(unpaid.parts.all {it.rows.isEmpty()} && unpaid.reconciled)
+                val report=a.report(last,last,method)
+                val actual=a.profitBridge(last,method,"",report)
+                check(actual.complete && actual.reconciled && actual.adjustments==1)
+                check(actual.parts.map {it.amount}==listOf(250000L,20000L,0L,-40000L,-10000L,-30000L,0L,-15000L,5000L))
+                check(actual.results.map {it.second}==listOf(270000L,220000L,190000L,175000L,180000L))
+                check(actual.parts.flatMap {it.rows}.all {it.day==last})
+                check(!a.profitBridge(last,method,"",report.copy(earned=report.earned.map {it.copy(value=1L)})).reconciled)
+            }
+            val request=ProfitExport(last,last,methods.first(),"","")
+            val all=request.snapshot(a)
+            check(all.table("Итоги").rows.last()[2]=="1800.00")
+            check(all.table("Статьи").rows[3][2]=="-400.00")
+            val bytes=Exchange.write(all,true)
+            check(Exchange.checkReport(bytes,all).contains("Прибыль по статьям"))
+            val one=request.copy(returnClient="client",clientName="Покупатель").snapshot(a)
+            check(one.table("Итоги").rows.last()[2]=="2200.00")
+            val exported=one.sheets.flatMap {it.rows}.toString()
+            check(listOf("Описание визита","Аренда","Подарок","Начисления ИП","Сбор","1750.00").none {it in exported})
+            check(runCatching {Exchange.checkReport(bytes,one)}.isFailure)
+            check(db.exportAll().sheets==before.sheets)
+        }
+    }
+
+    @Test fun profitBridgeRetainsUnknownStockCostAndSeparatesBuyerPaidFreight()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val day="2026-03-01"
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.tradeDao().saveParty(Party("client","Клиент",customer=true))
+            val catalog=db.catalogDao()
+            catalog.seed()
+            catalog.createVariant(Variant("v","film",1,"Рукав","295","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            db.stockDao().savePlace(Place("s","Склад"))
+            val roll=db.stockDao().receive("start","v","s",day,"",START_STOCK,listOf(Intake("10"))).single()
+            val sales=Sales(db)
+            sales.create(Deal("goods","client",day,freight=9500L,clientPays=true),listOf(Sold("goods","v","10","295","кг")))
+            sales.deliver(Handover("out","goods",day,"s"),mapOf(roll to "10"))
+            sales.receipt("client",SettlementInput("",day,295000,"card"),mapOf("goods" to 295000L))
+            val model=db.analytics()
+            for(method in methods) {
+                val result=model.report(day,day,method)
+                val bridge=model.profitBridge(day,method,"",result)
+                check(!bridge.complete && bridge.reconciled && result.net==null)
+                check(bridge.parts.single {it.title=="Доставка покупателю за счёт ИП"}.rows.isEmpty())
+                val file=ProfitExport(day,day,method,"","").snapshot(model)
+                check(file.table("Итоги").rows[1][2]=="2950.00")
+                check(file.table("Итоги").rows.last()[2]=="Нет полной оценки")
+                check(Exchange.checkReport(Exchange.write(file,true),file).contains(method))
+            }
         }
     }
 }

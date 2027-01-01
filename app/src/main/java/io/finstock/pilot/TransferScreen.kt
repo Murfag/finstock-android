@@ -307,6 +307,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         }
         TextButton({leave()},enabled=!busy) {Text(if(pending) "Отменить загрузку" else "Назад")}
         Text(if(reportRequest==null) "Обмен файлами" else if(reportRequest is CashExport) "Отчёт о деньгах"
+            else if(reportRequest is ProfitExport) "Прибыль по статьям"
             else if(reportRequest is RevenueExport) "Сверка выручки" else "Отчёт по складу",style=MaterialTheme.typography.headlineSmall)
         if(status.isNotBlank()) SelectionContainer {Text(status)}
         if(busy) {LinearProgressIndicator();return@Sheet}

@@ -155,6 +155,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
     val stockRows=remember(model,mode,applied,site) {ReportLoad<StockSummary>()}
     val materialRows=remember(model,mode,applied) {ReportLoad<MaterialPeriod>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
+    val bridgeRows=remember(model,applied) {ReportLoad<ProfitBridge>()}
     val revenueRows=remember(model,applied) {ReportLoad<RevenueCheck>()}
     val profitRows=remember(comparison) {ReportLoad<List<GroupTotal>>()}
     val periodTaxRows=remember(model,applied) {ReportLoad<List<TaxPosition>>()}
@@ -347,6 +348,36 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                                 },enabled=!busy) {Text("Сверка выручки в Excel и PDF")}
                             }
                             Text("Вычитаются авансы и доли оплат по ещё не исполненным или не полностью оплаченным сделкам. Из прежних оплат добавляются только доли признанных сейчас сделок.")
+                        }
+                    }
+                    var showProfit by rememberSaveable(range.start,range.endInclusive,client,method) {
+                        mutableStateOf(resume is ProfitExport && resume.first==range.start &&
+                            resume.last==range.endInclusive && resume.returnClient==client && resume.method==method)
+                    }
+                    TextButton({showProfit=!showProfit}) {
+                        Text(if(showProfit) "Скрыть статьи прибыли" else "Разобрать прибыль по статьям")
+                    }
+                    if(showProfit) {
+                        val loaded by bridgeRows.read(range,client) {
+                            withContext(Dispatchers.Default) {a.profitBridge(range.endInclusive,method,client,r)}
+                        }
+                        val bridge=loaded
+                        if(bridge==null) LinearProgressIndicator() else {
+                            Text("По дате признания сделки. Расходы со знаком минус. Нажмите статью для просмотра документов.")
+                            for(part in bridge.parts) if(part.rows.isNotEmpty()) metric(part.title,part.rows,part.amount)
+                            if(client.isNotBlank()) Text("Для покупателя показан только результат его сделок.")
+                            HorizontalDivider()
+                            for((title,value) in bridge.results) Text("Итог · "+title+" · "+rubles(value))
+                            if(bridge.adjustments>0) Text("Проверьте начисления ИП · "+bridge.adjustments)
+                            when {
+                                !bridge.reconciled -> Text("Статьи расходятся с отчётом. Проверьте операции.",color=MaterialTheme.colorScheme.error)
+                                !bridge.complete -> Text("Оценка неполная. Неизвестные затраты не заменяются нулём.")
+                                else -> Text("Суммы по статьям совпали с отчётом.")
+                            }
+                            if(exportReport!=null && bridge.reconciled) OutlinedButton({
+                                exportReport(ProfitExport(range.start,range.endInclusive,method,client,
+                                    if(client.isBlank()) "" else s.trade.name(client)))
+                            },enabled=!busy) {Text("Статьи прибыли в Excel и PDF")}
                         }
                     }
                     metric("Результат сделок",r.earned)

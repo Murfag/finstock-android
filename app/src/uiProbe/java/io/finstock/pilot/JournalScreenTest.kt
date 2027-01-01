@@ -2684,4 +2684,25 @@ class JournalScreenTest {
             check(terms.cardProgress(ledger).rows.single().revision.document==original.document)
         }
     }
+
+    @Test fun profitComponentReportReturnsToSamePeriodWithFreshConsent() {
+        click("Настройки")
+        tapBatch("Отчёты")
+        revealBatch("Разобрать прибыль по статьям")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("01.02.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("29.02.2024")
+        tapBatch("Рассчитать")
+        tapBatch("Разобрать прибыль по статьям")
+        revealBatch("Суммы по статьям совпали с отчётом.")
+        tapBatch("Статьи прибыли в Excel и PDF")
+        revealBatch("Прибыль по статьям")
+        revealBatch(dateLabel("2024-02-01")+" — "+dateLabel("2024-02-29"))
+        ui.onNodeWithText("Отчёт Excel").assertIsNotEnabled()
+        toggleBatch(0)
+        ui.onNodeWithText("Отчёт PDF").assertIsEnabled()
+        tapBatch("Назад")
+        revealBatch("Скрыть статьи прибыли")
+        tapBatch("Статьи прибыли в Excel и PDF")
+        ui.onNodeWithText("Отчёт PDF").assertIsNotEnabled()
+    }
 }
