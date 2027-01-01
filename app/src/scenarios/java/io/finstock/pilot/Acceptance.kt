@@ -567,6 +567,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                 val expected=if(cards) listOf("Кредитныекартынадату","Зачисленияповыпискам","сначалавыписки900.00",
                     "позжесрокана19дн.","вденьсрока","RUB","USD","250.00","12.25","Нетданных",
                     "суммынескладывать","срокнеуказан","Графиккредитов","Платежипокредитам",
+                    "Переводывнеграфика","Безпривязки","комиссия2.75RUB","125.25",
                     "пландолга1500.00","планпроцентов50.00","нехваталовсрок900.00",
                     "процентыикомиссии30.00","Процентыпопериодам","планвыплаты180.00",
                     "отклонение-0.20","зачислено2024-02-01","Безподтверждения","Будущийпериод") else if(expectedText.isNotEmpty()) expectedText else if(balances)
@@ -668,6 +669,9 @@ private suspend fun verifyCardDates(context:Context) {
         pay("2024-02-10",60000,2000)
         pay("2024-02-15",40000,1000)
         pay("2024-02-21",50000,2000)
+        val unmatched=Draft(kind=2,wallet="bank",target="loan",amount="125,25",fee="2,75",day="2024-02-19")
+        check(dao.commit(unmatched))
+        check(dao.commit(Draft(kind=2,wallet="bank",target="loan",amount="7",day="2024-02-21")))
         val savings=Contract("savings",1,SAVINGS,"source","2024-01-30","2024-02-22",
             payoutTerms("30.01.2024 22.02.2024 10",listOf(java.time.LocalDate.parse("2024-01-31"),
                 java.time.LocalDate.parse("2024-02-18"))),calendar=365,monthly=false)
@@ -685,6 +689,9 @@ private suspend fun verifyCardDates(context:Context) {
         check(earned.size==3 && earned.map {it[7]}==listOf("20.00","180.00","40.00"))
         check(earned.map {it[2]}==listOf("19.80",null,null) && earned.first()[8]=="-0.20")
         check(earned.drop(1).all {it[9]==null && it[11]==null && it[12]==null})
+        val separate=full.table(BANK_UNLINKED).rows.single()
+        check(separate.take(8)==listOf("2024-02-19","Без привязки","125.25","RUB","Учебный кредит","Погашения","2.75","RUB"))
+        check(separate[8]==unmatched.document && separate[13]==c.graceDate)
         val plan=full.table(BANK_SCHEDULE).rows
         check(plan.size==2 && plan.first()[2]=="500.00" && plan.first()[10]=="900.00")
         check(plan.last()[10]==null && plan.all {it[11]==null})

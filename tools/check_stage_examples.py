@@ -234,6 +234,20 @@ def verify_cards(path, allow_legacy=False):
             require(row[2].data_type == row[6].data_type == "n", "Loan payments must remain numeric")
             checked[("repayment", date)] = values
         require(transfers[1][7].value != transfers[2][7].value, "Duplicate loan payment")
+        outside = "Переводы вне графика"
+        if allow_legacy and outside not in book.sheetnames:
+            print("SKIP unlinked transfers absent in legacy desktop sample")
+        else:
+            unlinked = list(book[outside].rows)
+            require(len(unlinked) == 2 and len(unlinked[0]) == 14, "Unexpected unlinked transfers")
+            row = unlinked[1]
+            values = tuple(cell.value for cell in row)
+            require(values[:8] == ("2024-02-19", "Без привязки", 125.25, "RUB", "Учебный кредит",
+                                   "Погашения", 2.75, "RUB"), "Wrong unlinked amount or fee")
+            require(values[8] and values[8] not in (transfers[1][7].value, transfers[2][7].value) and
+                    values[9:] == ("1", "1", "loan", "bank", "2024-02-20"), "Wrong loan or duplicate credit")
+            require(row[2].data_type == row[6].data_type == "n", "Unlinked amounts must remain numeric")
+            checked[("unlinked", values[0])] = values
         interest = "Проценты по периодам"
         if allow_legacy and interest not in book.sheetnames:
             print("SKIP savings schedule absent in legacy desktop sample")
@@ -587,6 +601,8 @@ def main(folder, excel=None):
         if ("interest", "2024-01-31") in statements:
             print(f"PASS Android XLSX and {editor} interest 20 planned 19.80 received -0.20 variance 180 pending 40 future")
         if ("schedule", "2024-02-10") in statements:
+            if ("unlinked", "2024-02-19") in statements:
+                print(f"PASS Android XLSX and {editor} unlinked loan credit 125.25 fee 2.75 future excluded")
             print(f"PASS Android XLSX and {editor} loan schedule 900 gap, 500 remaining, 30 charges, 2 of 3 payments")
         print(f"PASS Android XLSX and {editor} cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
         require(verify_balances(result / cutoff.name) == verified, f"{editor} changed balances or document links")

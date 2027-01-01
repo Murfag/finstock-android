@@ -3,6 +3,7 @@ package io.finstock.pilot
 import java.math.BigInteger
 
 internal const val BANK_SCHEDULE="График кредитов"
+internal const val BANK_UNLINKED="Переводы вне графика"
 internal const val BANK_PAYMENTS="Платежи по кредитам"
 
 // One row per contractual date. Payments are separate so the same scheduled
@@ -12,10 +13,17 @@ internal fun Ledger.loanTables(through:String):List<TableData> {
     if(loans.isEmpty()) return emptyList()
     val schedule=mutableListOf<List<String?>>()
     val payments=mutableListOf<List<String?>>()
+    val unlinked=mutableListOf<List<String?>>()
     fun value(n:BigInteger)=n.toBigDecimal(2).toPlainString()
     fun amount(n:Long)=value(n.toBigInteger())
-    for((account,contract,report) in loans) {
+    for((account,contract,report,pending) in loans) {
         val version=contract.version.toString()
+        for(item in pending) {
+            val tx=item.entry
+            unlinked.add(listOf(tx.revision.day,"Без привязки",amount(item.credit),account.currency,
+                account.name,item.source.name,amount(tx.fee),item.source.currency,tx.revision.document,
+                tx.revision.version.toString(),version,account.id,item.source.id,through))
+        }
         if(report==null) {
             schedule.add(listOf(through,"Нужны данные договора",null,account.currency,account.name,
                 null,null,null,null,null,null,null,null,version,account.id))
@@ -46,6 +54,10 @@ internal fun Ledger.loanTables(through:String):List<TableData> {
         if(payments.isNotEmpty()) add(TableData(BANK_PAYMENTS,listOf("Дата платежа","Назначение",
             "Основной долг","Валюта","Кредит","Срок","Проценты и комиссии","Документ","Версия платежа",
             "Версия договора","Код счёта"),payments.sortedBy {it[0]}))
+        if(unlinked.isNotEmpty()) add(TableData(BANK_UNLINKED,listOf("Дата перевода","Состояние",
+            "Зачислено","Валюта","Кредит","Откуда","Комиссия","Валюта комиссии","Документ",
+            "Версия перевода","Версия договора","Код счёта","Код источника","Дата сверки"),
+            unlinked.sortedWith(compareBy<List<String?>> {it[0]}.thenBy {it[8]})))
     }
 }
 
@@ -55,7 +67,13 @@ internal fun loanPrintLabel(table:String,line:List<String?>,fits:(String)->Boole
     val fields=buildList<String> {
         add(requireNotNull(line[4])+" · "+line[3])
         add(requireNotNull(line[1]))
-        line[5]?.let {add("срок "+it)}
+        if(table==BANK_UNLINKED) {
+            add("откуда "+line[5])
+            add("комиссия "+line[6]+" "+line[7])
+            add("документ "+line[8]+" · версия "+line[9])
+            add("версия договора "+line[10])
+            add("сверка по "+line[13])
+        } else line[5]?.let {add("срок "+it)}
         if(table==BANK_SCHEDULE) {
             if(line[5]!=null) {
                 add("план долга "+line[6])
@@ -67,7 +85,7 @@ internal fun loanPrintLabel(table:String,line:List<String?>,fits:(String)->Boole
                 if(line[12]!="0.00") add("сверх графика "+line[12])
             }
             add("версия договора "+line[13])
-        } else {
+        } else if(table!=BANK_UNLINKED) {
             require(table==BANK_PAYMENTS)
             add("проценты и комиссии "+line[6])
             add("документ "+line[7]+" · версия "+line[8])

@@ -71,7 +71,7 @@ object Exchange {
         val bankMoney=when(table.name) {
             INTEREST_SHEET -> column==2 || column in 7..8 || column==10
             BANK_SCHEDULE -> column==2 || column in 6..10 || column==12
-            BANK_PAYMENTS -> column==2 || column==6
+            BANK_PAYMENTS, BANK_UNLINKED -> column==2 || column==6
             else -> false
         }
         if(bankMoney && money.matches(value)) return value

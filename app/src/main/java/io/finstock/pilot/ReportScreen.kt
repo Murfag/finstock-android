@@ -201,8 +201,16 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
             if(selectedLoan!=null) {
                 val payment=creditEntry
                 Text(selectedLoan.wallet.name+" · график кредита",style=MaterialTheme.typography.titleLarge)
-                if(payment==null) LoanBreakdown(selectedLoan.contract,selectedLoan.wallet,requireNotNull(selectedLoan.cutoff)) {
-                    creditEntry=it
+                if(payment==null) {
+                    val cutoff=selectedLoan.cutoff
+                    if(cutoff==null) {
+                        Text("График не задан · по "+applied[1]+" включительно")
+                        UnlinkedLoanPanel(selectedLoan.wallet,selectedLoan.unlinked) {creditEntry=it}
+                    } else LoanBreakdown(selectedLoan.contract,selectedLoan.wallet,cutoff) {creditEntry=it}
+                } else if(selectedLoan.unlinked.any {it.entry.revision.document==payment.revision.document}) {
+                    Text("Перевод без привязки от "+dateLabel(payment.revision.day))
+                    Text("Перевод не уменьшает долг по графику.")
+                    CashDocumentDetails(a.book,payment)
                 } else {
                     Text("Платёж по кредиту от "+dateLabel(payment.revision.day))
                     CashDocumentDetails(a.book,payment,"Проценты и комиссия")

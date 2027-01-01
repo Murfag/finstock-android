@@ -53,6 +53,7 @@ internal fun LoanBreakdown(contract:Contract,account:Wallet,report:LoanCutoff,op
     if(report.excess.signum()>0)
         Text("Сверх графика · "+money(report.excess)+". Излишек не переносится на другие сроки.")
     if(report.later>0) Text("Платежей после выбранной даты · "+report.later+". Они исключены из сверки.")
+    UnlinkedLoanPanel(account,report.unlinked,open)
     ToggleLabel("Только недоплаты к сроку · "+report.missed.size,missedOnly) {missedOnly=it}
     if(missedOnly && report.missed.isEmpty()) Text("По наступившим срокам недоплат не было.")
     else key(through,missedOnly) {
@@ -81,8 +82,13 @@ internal fun LoanBreakdown(contract:Contract,account:Wallet,report:LoanCutoff,op
 @Composable
 internal fun BankLoanSummary(loan:BankLoan,open:()->Unit) {
     val report=loan.cutoff
+    if(loan.unlinked.isNotEmpty()) {
+        val sum=loan.unlinked.sumOf {it.credit.toBigInteger()}.toBigDecimal(2).toPlainString().replace('.',',')
+        Text(loan.wallet.name+" · вне графика "+sum+" "+loan.wallet.currency+" · переводов "+loan.unlinked.size)
+    }
     if(report==null) {
         Text(loan.wallet.name+" · нужны данные договора")
+        if(loan.unlinked.isNotEmpty()) TextButton(open) {Text(loan.wallet.name+" · переводы без графика")}
         return
     }
     fun amount(value:BigInteger)=value.toBigDecimal(2).toPlainString().replace('.',',')+" "+loan.wallet.currency
@@ -97,4 +103,19 @@ internal fun BankLoanSummary(loan:BankLoan,open:()->Unit) {
         Text("Уже внесено процентов и комиссий за этот срок · "+amount(first.fees))
     }
     if(report.excess.signum()>0) Text("Сверх графика · "+amount(report.excess))
+}
+
+@Composable
+internal fun UnlinkedLoanPanel(account:Wallet,rows:List<UnlinkedLoanTransfer>,open:((Posted)->Unit)?) {
+    if(rows.isEmpty()) return
+    val total=remember(rows) {rows.sumOf {it.credit.toBigInteger()}.toBigDecimal(2).toPlainString().replace('.',',')}
+    Text("Зачислено вне графика · "+total+" "+account.currency,style=MaterialTheme.typography.titleMedium)
+    Text("Эти переводы уже изменили баланс счёта. Срок погашения не выбран. Сверьте выписку перед новой оплатой.")
+    Text("Для привязки подходящего перевода откройте срок в банковских продуктах и выберите «Переводы из журнала».")
+    ReportPage(rows) {row->
+        val entry=row.entry
+        val title=dateLabel(entry.revision.day)+" · без привязки "+display(row.credit)+" "+account.currency
+        if(open==null) Text(title) else TextButton({open(entry)}) {Text(title)}
+        Text(row.source.name+" · комиссия "+display(entry.fee)+" "+row.source.currency+" · "+entry.revision.document.take(8))
+    }
 }

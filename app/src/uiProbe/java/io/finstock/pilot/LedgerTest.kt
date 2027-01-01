@@ -535,6 +535,59 @@ class LedgerTest {
         }
     }
 
+    @Test fun unlinkedLoanCreditTracksCorrectionLinkRemovalAndCancellationWithoutReposting()=runBlocking {
+        open("loan-unlinked").use {db->
+            val dao=db.journal()
+            val c=Contract("loan",1,LOAN,"bank","2024-02-01","2024-02-29","29.02.2024 1500 50")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-150000,c.start,type=LOAN),
+                Wallet("bank","Карта","RUB",250000,c.start))
+            dao.saveContract(c)
+            val tx=Draft(kind=2,wallet="bank",target="loan",day=c.start,amount="600",fee="20")
+            check(dao.commit(tx))
+            suspend fun report(day:String)=c.loanCutoff(dao.ledger(),day)
+            check(report(c.start).unlinked.single().credit==60000L)
+            val paid="2024-03-01"
+            check(dao.commit(dao.history(tx.document).first().edit().copy(day=paid,amount="590",received="590",fee="12")))
+            check(report(c.end).unlinked.isEmpty())
+            val before=report(paid)
+            check(before.unlinked.single().entry.fee==1200L && before.overdue.toLong()==150000L)
+            val balances=dao.ledger().balances
+            dao.matchLoanTransfer(dao.loanTransfers(c,c.end).single(),"Сверено")
+            val linked=report(paid)
+            check(linked.unlinked.isEmpty() && linked.paid.toLong()==59000L && linked.overdue.toLong()==91000L)
+            check(linked.missed.single().gapAtDue==150000L && linked.fees.toLong()==1200L)
+            dao.matchLoanTransfer(dao.loanTransfers(c,c.end).single())
+            check(report(paid).unlinked==before.unlinked && dao.ledger().balances==balances)
+            check(dao.commit(dao.history(tx.document).first().edit(),cancel=true))
+            check(report(paid).unlinked.isEmpty() && report(paid).outstanding.toLong()==150000L)
+        }
+    }
+
+    @Test fun unlinkedLoanReportsRespectStartCurrencyAndMissingTermsAcrossAccounts() {
+        val start="2025-01-01"
+        val cutoff="2025-02-01"
+        val source=Wallet("source","Источник","RUB",500000,start,archived=true)
+        val usd=Wallet("usd","Валютный","USD",-30000,start,type=LOAN)
+        val rub=Wallet("rub","Рублёвый","RUB",-200000,start,type=LOAN)
+        val bank=Wallet("bank","Банк","USD",0,start)
+        val c=Contract("usd",1,LOAN,"bank","2025-01-15","2025-03-31","31.03.2025 300 10")
+        val blank=c.copy(wallet="rub",other="source",terms="")
+        fun transfer(id:String,date:String,target:String,credit:Long)=Posted(
+            Revision(id,id,1,date,2,"",false,false,"Вручную",0L),source.id,-8300L,target,credit,25L)
+        val rows=listOf(transfer("early",start,"usd",100L),transfer("ok",c.start,"usd",100L),
+            transfer("other",cutoff,"rub",8300L),transfer("late","2025-02-02","usd",100L))
+        val book=Ledger(listOf(source,usd,rub,bank),rows,null,contracts=listOf(blank,c))
+        val loans=book.bankLoans(cutoff).associateBy {it.wallet.id}
+        val dollar=loans.getValue("usd")
+        check(dollar.unlinked==c.loanCutoff(book,cutoff).unlinked)
+        check(dollar.unlinked.single().credit==100L && dollar.unlinked.single().source==source)
+        check(loans.getValue("rub").cutoff==null && loans.getValue("rub").unlinked.single().credit==8300L)
+        val outside=book.loanTables(cutoff).single {it.name==BANK_UNLINKED}
+        check(outside.rows.map {it[8]}==listOf("ok","other"))
+        check(outside.rows.first().slice(2..7)==listOf("1.00","USD","Валютный","Источник","0.25","RUB"))
+        check(book.bankLoans(start).isEmpty())
+    }
+
     @Test fun loanCutoffCountsOnlyLinkedPrincipalAndSkipsPrepaidNextDate()=runBlocking {
         open("loan-prepaid").use {db->
             val dao=db.journal()

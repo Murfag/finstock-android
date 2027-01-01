@@ -835,6 +835,44 @@ class ReportDbTest {
         }
     }
 
+    @Test fun unlinkedLoanSheetSeparatesJournalTransferAndFeeUntilMatched()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dao=db.journal()
+            val c=Contract("loan",1,LOAN,"bank","2024-02-01","2024-02-29","29.02.2024 1500 50")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-150000,c.start,type=LOAN),
+                Wallet("bank","Карта","RUB",250000,c.start))
+            db.catalogDao().seed()
+            db.tradeDao().saveParty(Party("buyer","Клиент",supplier=false,customer=true))
+            dao.saveContract(c)
+            val draft=Draft(kind=2,wallet="bank",target="loan",day="2024-02-28",amount="125,25",fee="2,75")
+            check(dao.commit(draft))
+            val a=db.analytics()
+            val report=statementRows(a,c.end,c.end,methods.first())
+            val outside=report.table(BANK_UNLINKED)
+            val row=outside.rows.single()
+            check(row[8]==draft.document && row[13]==c.end && row[2]=="125.25" && row[6]=="2.75")
+            check(report.table(BANK_SCHEDULE).rows.single()[2]=="1500.00")
+            check(report.sheets.none {it.name==BANK_PAYMENTS})
+            check(statementRows(a,c.start,c.start,methods.first()).sheets.none {it.name==BANK_UNLINKED})
+            check(statementRows(a,c.end,c.end,methods.first(),"buyer").sheets.none {it.name==BANK_UNLINKED})
+            check(loanPrintLabel(BANK_UNLINKED,row).contains("комиссия 2.75 RUB"))
+            check(Exchange.reportNumber(outside,2,"125.25")=="125.25" && Exchange.reportNumber(outside,6,"2.75")=="2.75")
+            check(Exchange.reportNumber(outside,8,"123.00")==null)
+            Exchange.checkReport(Exchange.write(report,true),report)
+            val changed=report.copy(sheets=report.sheets.map {sheet->
+                if(sheet.name!=BANK_UNLINKED) sheet else sheet.copy(rows=listOf(row.mapIndexed {i,value->if(i==2) "900.00" else value}))
+            })
+            val error=runCatching {Exchange.checkReport(Exchange.write(changed,true),report)}.exceptionOrNull()
+            check(error is ImportIssue && "$BANK_UNLINKED · C2" in error.detail)
+            dao.matchLoanTransfer(dao.loanTransfers(c,c.end).single(),"Часть")
+            val linked=statementRows(db.analytics(),c.end,c.end,methods.first())
+            check(linked.sheets.none {it.name==BANK_UNLINKED})
+            check(linked.table(BANK_PAYMENTS).rows.single()[7]==draft.document)
+            check(linked.table(BANK_SCHEDULE).rows.single()[2]=="1374.75")
+            check(dao.ledger().live.size==1)
+        }
+    }
+
     @Test fun bankLoanExportSeparatesInstalmentsFromPaymentsAndVerifiesExactCells()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
             val dao=db.journal()

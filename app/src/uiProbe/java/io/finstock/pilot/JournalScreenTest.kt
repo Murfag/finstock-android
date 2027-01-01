@@ -1671,6 +1671,38 @@ class JournalScreenTest {
         ui.onNodeWithText("Налоги и взносы на 31.03.2024").assertDoesNotExist()
     }
 
+    @Test fun loanDebtReportShowsUnlinkedTransferWithoutReducingDebtAndReturnsToSchedule() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("loan",1,LOAN,"card","2024-02-01","2024-02-29","29.02.2024 1500 50")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("loan","Станок","RUB",-150000,c.start,type=LOAN))
+            dao.saveContract(c)
+            check(dao.commit(Draft(kind=2,wallet="card",target="loan",day=c.end,amount="125,25",fee="2,75")))
+            check(dao.commit(Draft(kind=2,wallet="card",target="loan",day="2024-03-02",amount="50")))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Долги")
+        revealBatch("Покупатель на дату · Все")
+        for(i in 0..1) ui.onAllNodes(hasSetTextAction())[i]
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
+                check(enter(androidx.compose.ui.text.AnnotatedString("01.03.2024")))
+            }
+        tapBatch("Рассчитать")
+        revealBatch("Станок · вне графика 125,25 RUB · переводов 1")
+        tapBatch("Станок · график кредита")
+        revealBatch("Остаток основного долга · 1500,00 RUB")
+        revealBatch("Зачислено вне графика · 125,25 RUB")
+        ui.onNodeWithText("02.03.2024 · без привязки 50,00 RUB").assertDoesNotExist()
+        tapBatch("29.02.2024 · без привязки 125,25 RUB")
+        revealBatch("Перевод без привязки от 29.02.2024")
+        revealBatch("Перевод не уменьшает долг по графику.")
+        tapBatch("Назад")
+        revealBatch("Не хватало в срок · 1500,00 RUB")
+    }
+
     @Test fun loanDebtReportOpensOnlyLinkedPaymentsAndKeepsClosingDateOnReturn() {
         val db=(ui.activity.application as PilotApplication).db
         val c=Contract("loan",1,LOAN,"card","2024-02-01","2024-03-31",
