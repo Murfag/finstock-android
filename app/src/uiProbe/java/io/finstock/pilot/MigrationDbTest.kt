@@ -2371,13 +2371,16 @@ class MigrationDbTest {
         check(months.rows.map(::numbers)==totals)
         val runs=book.table("Выпуск по строкам")
         check(runs.rows.map {it[1]}==listOf("4","6"))
-        check(runs.rows.map(::numbers)==totals)
+        check(runs.rows.map {numbers(it.take(5))}==totals)
+        check(runs.rows.all {it.takeLast(2)==listOf("13","45")})
         val products=book.table("Изделия по размерам")
         check("Расход, кг" !in products.columns)
-        check(products.rows.map(::numbers)==listOf(listOf("25","12","3"),listOf("30","8","2.4"),listOf("25","10","2.5")))
+        check(products.rows.all {it.takeLast(2)==listOf("13","45")})
+        check(products.rows.map {numbers(it.take(5))}==listOf(listOf("25","12","3"),listOf("30","8","2.4"),listOf("25","10","2.5")))
         val unknown=book.table("Выпуск неизвестен")
         check(unknown.rows.map {it[1]}==listOf("7","7"))
-        check(unknown.rows.map(::numbers)==listOf(listOf("1","0.25"),listOf("2","0.25")))
+        check(unknown.rows.all {it.takeLast(2)==listOf("13","45")})
+        check(unknown.rows.map {numbers(it.take(4))}==listOf(listOf("1","0.25"),listOf("2","0.25")))
         check(Exchange.reportNumber(runs,1,"4")==null)
         check(Exchange.reportNumber(months,0,"2025-12")==null)
         check(Exchange.reportNumber(runs,2,"2.75")=="2.75")
@@ -2390,15 +2393,78 @@ class MigrationDbTest {
         val item=SourceRow("note-test",14,"2026-03-02",ARCHIVE,raw,"Сверено · Исправлено на 0,5кг(2шт.32,5см)")
         val other=item.copy(line=9,day="2026-03-01",raw="1кг(5шт.20см)",note="")
         val result=notebookOutputSheets(listOf(item,other,item.copy(line=15,type=REVIEW),item.copy(line=16,type=GUIDE)))
-        check(result.size==3 && result.none {raw in it.rows.toString()})
+        check(result.size==4 && result.last().name==FILM_USAGE)
+        check(result.last().rows.single().slice(1..2)==listOf(null,null))
+        check(result.none {raw in it.rows.toString()})
         val sum=result.first().rows.single()
         check(sum.take(2)==listOf("2026-03","2"))
         check(sum.drop(2).map {requireNotNull(it).toBigDecimal().stripTrailingZeros().toPlainString()}==listOf("1.5","7","1.65"))
         check(result[1].rows.map {it[1]}==listOf("9","14"))
         val partial=item.copy(type=MASS_ARCHIVE,note="Сверено · Исправлено на 2кг+2кг")
-        check(notebookOutputSheets(listOf(partial)).single().rows.size==2)
+        val missing=notebookOutputSheets(listOf(partial))
+        check(missing.single {it.name=="Выпуск неизвестен"}.rows.size==2)
+        check(missing.single {it.name==FILM_USAGE}.rows.single().takeLast(2)==listOf(null,null))
         check(notebookOutputSheets(listOf(item.copy(type=REVIEW))).isEmpty())
         check(runCatching {notebookOutputSheets(listOf(item.copy(note="")))}.exceptionOrNull() is ImportIssue)
+    }
+
+    @Test fun changedFilmGaugeInvalidatesTrialEvenWithSameWeightsAndProductLengths()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val raw="14.05\n18,5см60мк\n3кг(6шт.20см;5шт.30см)\n0,25кг+0,25кг\n15.05\n18,5см50мк 1кг"
+            val options=opts.copy(massLines=setOf(4,6))
+            val stage=db.migrate(context,raw,false,options)
+            val form=MigrationForm().apply {result=stage}
+            val book=form.trialReport()
+            val file=Exchange.write(book,true)
+            db.compareTrialReport(form,stage,file)
+            val summary=book.table(FILM_USAGE)
+            check(summary.rows.size==2 && summary.rows.first().takeLast(2)==listOf(null,null))
+            val mixed=summary.rows.last()
+            check(mixed.take(3)==listOf("2026-05","18.5","60"))
+            check(mixed.drop(3).map {requireNotNull(it).toBigDecimal().stripTrailingZeros().toPlainString()}==
+                listOf("3.5","3","0.5","2","11","2.7"))
+            check(book.table("Изделия по размерам").rows.all {it.takeLast(2)==listOf("18.5","60")})
+            check(Exchange.reportNumber(summary,1,"18.5")=="18.5")
+            check(Exchange.reportNumber(summary,0,"2026")==null)
+            val changed=db.migrate(context,raw,false,options.copy(edits=mapOf(2 to "18,5см70мк")))
+            form.result=changed
+            val current=form.trialReport()
+            check(current.table("Выпуск по месяцам")==book.table("Выпуск по месяцам"))
+            check(current.table("Выпуск по строкам").rows.single().last()=="70")
+            val issue=runCatching {db.compareTrialReport(form,changed,file)}.exceptionOrNull()
+            check(issue is ImportIssue && "Выпуск по строкам · G2" in issue.detail) {issue.toString()}
+            db.compareTrialReport(form,changed,Exchange.write(current,true))
+            check(!form.approved && db.exportAll().sheets==before.sheets)
+            db.replace(changed.trial)
+            check(db.journal().ledger().live.isEmpty() && db.stockDao().items().isEmpty())
+            check(filmUsageTable(db.sourceDao().rows())==current.table(FILM_USAGE))
+            val recovered=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+            try {
+                recovered.replace(recovered.inspect(Exchange.read(Exchange.write(db.exportAll()))))
+                check(filmUsageTable(recovered.sourceDao().rows())==current.table(FILM_USAGE))
+            } finally {recovered.close()}
+        }
+    }
+
+    @Test fun trialWorkbookRejectsEditedCombinedMassAndInventedPieceCount()=runBlocking {
+        val original=trialSheets(context).getValue("trial-rolls.xlsx")
+        val table=original.table(FILM_USAGE)
+        val changed=table.copy(rows=table.rows.mapIndexed {i,row->
+            if(i==0) row else row.mapIndexed {j,value->if(j==3) "1.00" else value}
+        })
+        val revised=original.copy(sheets=original.sheets.map {if(it.name==FILM_USAGE) changed else it})
+        val wrong=runCatching {Exchange.checkReport(Exchange.write(revised,true),original)}.exceptionOrNull()
+        check(wrong is ImportIssue && "Расход по размерам · D3" in wrong.detail)
+        val only=SourceRow("note-a",2,"2026-01-01",MASS_ARCHIVE,"4кг","Не указан фактический выпуск · 12см30мк · 4кг")
+        val unknown=filmUsageTable(listOf(only))
+        val expected=original.copy(sheets=listOf(unknown))
+        Exchange.checkReport(Exchange.write(expected,true),expected)
+        val zero=unknown.copy(rows=listOf(unknown.rows.single().mapIndexed {i,v->if(i==7) "0" else v}))
+        val swapped=Exchange.write(expected.copy(sheets=listOf(zero)),true)
+        val error=runCatching {Exchange.checkReport(swapped,expected)}.exceptionOrNull()
+        check(error is ImportIssue && "Расход по размерам · H2" in error.detail)
     }
 
     @Test fun trialComparisonDistinguishesAnUnmatchedBalanceFromAnEditedWorkbook()=runBlocking {

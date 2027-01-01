@@ -350,6 +350,8 @@ def verify_trial(path, allow_legacy=False):
         history = ["Выпуск по месяцам", "Выпуск по строкам", "Изделия по размерам", "Выпуск неизвестен"]
         if not accounts and (not allow_legacy or any(name in book.sheetnames for name in history)):
             tail += history
+            if not allow_legacy or "Расход по размерам" in book.sheetnames:
+                tail.append("Расход по размерам")
         require(book.sheetnames == ["Описание", "Итоги", "До переноса", "После переноса", "Изменения"] + tail,
                 "Unexpected trial sheets")
         require(book["Описание"]["A1"].value == "Отчёт", "Expected report, not backup")
@@ -390,15 +392,33 @@ def verify_trial(path, allow_legacy=False):
             require(len(rolls) == 3 and {r[1] for r in rolls} == {"1", "2", "3"}, "Individual rolls")
             require({r[2:] for r in rolls} == {(4, 190), (4, 185.5), (3.25, "—")}, "Weight and length pairs")
             if history[0] in result:
+                sizes = "Расход по размерам"
+                dims = ()
+                if sizes in result:
+                    dims = (13, 45)
+                    require(result[sizes][0] == ("Месяц", "Ширина, см", "Толщина, мкм", "Всего, кг",
+                            "С выпуском, кг", "Без данных о выпуске, кг", "Рулонов без выпуска в записи",
+                            "Выпуск, шт", "Без припусков, м"), "Film usage columns")
+                    require(result[sizes][1:] == [("2025-12", 13, 45, 2.75, 2.75, 0, 0, 20, 5.4),
+                                                  ("2026-01", 13, 45, 1.5, 1, 0.5, 2, 10, 2.5)],
+                            "Known output and unallocated mass by month and film size")
+                    for row in list(book[sizes].rows)[1:]:
+                        require(all(c.data_type == "n" for c in row[1:]), "Film measures must be numeric")
+                    for title in history[1:]:
+                        require(result[title][0][-2:] == ("Ширина, см", "Толщина, мкм"), "Missing film size")
+                        for row in list(book[title].rows)[1:]:
+                            require(all(c.data_type == "n" for c in row[-2:]), "Film dimensions must be numeric")
+                else:
+                    print("SKIP film dimensions absent in legacy desktop sample")
                 require(result[history[0]][1:] == [("2025-12", 1, 2.75, 20, 5.4), ("2026-01", 1, 1, 10, 2.5)],
                         "Output month, consumption, count or length")
-                require(result[history[1]][1:] == [("2025-12-31", "4", 2.75, 20, 5.4),
-                                                   ("2026-01-01", "6", 1, 10, 2.5)], "Input duplicated or cutoff ignored")
-                require(result[history[2]][1:] == [("2025-12-31", "4", 25, 12, 3),
-                                                   ("2025-12-31", "4", 30, 8, 2.4),
-                                                   ("2026-01-01", "6", 25, 10, 2.5)], "Output sizes or units")
-                require(result[history[3]][1:] == [("2026-01-01", "7", "1", 0.25),
-                                                   ("2026-01-01", "7", "2", 0.25)], "Missing output must stay separate")
+                require(result[history[1]][1:] == [("2025-12-31", "4", 2.75, 20, 5.4) + dims,
+                                                   ("2026-01-01", "6", 1, 10, 2.5) + dims], "Input duplicated or cutoff ignored")
+                require(result[history[2]][1:] == [("2025-12-31", "4", 25, 12, 3) + dims,
+                                                   ("2025-12-31", "4", 30, 8, 2.4) + dims,
+                                                   ("2026-01-01", "6", 25, 10, 2.5) + dims], "Output sizes or units")
+                require(result[history[3]][1:] == [("2026-01-01", "7", "1", 0.25) + dims,
+                                                   ("2026-01-01", "7", "2", 0.25) + dims], "Missing output must stay separate")
             else:
                 print("SKIP historical output sheets in legacy desktop sample")
         return result
@@ -550,6 +570,8 @@ def main(folder, excel=None):
         for name, before in checked.items():
             require(verify_trial(result / name, allow_legacy=excel is not None) == before, f"{editor} changed {name}")
             print(f"PASS Android XLSX and {editor} {name} all cells and numeric controls")
+        if "Расход по размерам" in checked.get("trial-rolls.xlsx", {}):
+            print(f"PASS Android XLSX and {editor} film 13 cm 45 microns, 1 kg known plus 2 x 0.25 kg without output")
         if ("day", "2024-02-20") in statements:
             print(f"PASS Android XLSX and {editor} daily card credits 100 + 800, both thresholds, 19 days")
         if "trial-rolls.xlsx" in checked and "Цена продажи, ₽" in checked["trial-rolls.xlsx"]["Наличие"][0]:

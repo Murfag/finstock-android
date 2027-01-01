@@ -3,6 +3,40 @@ package io.finstock.pilot
 import org.junit.Test
 
 class NotebookTest {
+    @Test fun sizeUsageKeepsUnknownOutputsAndDecimalWidthsSeparate() {
+        val raw="20.08\n9,5см45мк\n2кг(10шт.30см;5шт.40см)\n9.50см45мк 1кг(4шт.25см)\n"+
+            "0,7кг+0,7кг\n9,5см40мк 2кг\n12см45мк 1кг(2шт.25см)\n21.08\n3кг\n01.09\n9,5см45мк 2кг"
+        val rows=notebook(raw,2026).map {row->
+            val type=if(row.line in setOf(5,6,11)) MASS_ARCHIVE else row.type
+            SourceRow("note-test",row.line,row.day,type,row.raw,row.issue)
+        }
+        val usage=filmUsage(rows)
+        check(usage.size==4)
+        check(usage.map {it.size?.width}==listOf("9,5","9,5","12","9,5"))
+        check(usage.first().size?.gauge=="40" && usage.first().pieces==null)
+        val combined=usage[1]
+        check(combined.month=="2026-08" && combined.rows.map {it.line}==listOf(3,4,5))
+        check(combined.knownKg.label()=="3" && combined.unknownKg.label()=="1,4" && combined.total.label()=="4,4")
+        check(combined.pieces==19L && combined.metres?.label()=="6" && combined.missingRolls==2)
+        check(usage.last().month=="2026-09" && usage.last().missingRolls==1)
+        check(usage.last().pieces==null && usage.last().metres==null)
+        check(usage.sumOf {it.total}.label()=="9,4")
+    }
+
+    @Test fun sizeUsageDoesNotGuessMissingDimensionsOrReadPrivateNotesAsSizes() {
+        val a=SourceRow("note-A",1,"2026-01-01",ARCHIVE,"5кг(5шт.25см)","Личная запись")
+        val b=a.copy(line=2,type=MASS_ARCHIVE,raw="1кг",note="Личная запись · 99см80мк")
+        val c=a.copy(line=3,raw="4кг(6шт.20см)",note="13см45мк · Сверено")
+        val all=listOf(c,b,a,a.copy(type=REVIEW),b.copy(source="pm-B"),c.copy(type=GUIDE))
+        val grouped=filmUsage(all)
+        check(grouped.size==2 && grouped.first().size==MaterialSize("13","45"))
+        check(grouped.last().size==null && grouped.last().total.label()=="6")
+        check(grouped.last().pieces==5L && grouped.last().missingRolls==1)
+        val lines=notebookOutputSheets(all)
+        check(lines.none {"Личная запись" in it.rows.toString() || "99см" in it.rows.toString()})
+        check(lines.single {it.name=="Выпуск неизвестен"}.rows.single().takeLast(2)==listOf(null,null))
+    }
+
     @Test fun datedArchiveWithMultipleOutputs() {
         val notes=notebook("""19.09
 32см 75мк

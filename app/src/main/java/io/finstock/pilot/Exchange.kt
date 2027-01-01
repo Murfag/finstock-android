@@ -58,9 +58,11 @@ object Exchange {
     private val accountAmounts=setOf("Остаток в пробе","Введено","Отклонение")
     private val productionMeasures=mapOf(
         "Выпуск по месяцам" to setOf("Записей","Расход, кг","Выпуск, шт","Без припусков, м"),
-        "Выпуск по строкам" to setOf("Расход, кг","Выпуск, шт","Без припусков, м"),
-        "Изделия по размерам" to setOf("Длина, см","Выпуск, шт","Без припусков, м"),
-        "Выпуск неизвестен" to setOf("Расход, кг")
+        "Выпуск по строкам" to setOf("Расход, кг","Выпуск, шт","Без припусков, м").plus(filmColumns),
+        "Изделия по размерам" to setOf("Длина, см","Выпуск, шт","Без припусков, м").plus(filmColumns),
+        "Выпуск неизвестен" to setOf("Расход, кг").plus(filmColumns),
+        FILM_USAGE to setOf("Всего, кг","С выпуском, кг","Без данных о выпуске, кг",
+            "Рулонов без выпуска в записи","Выпуск, шт","Без припусков, м").plus(filmColumns)
     )
     internal fun reportNumber(table:TableData,column:Int,value:String):String? {
         val header=table.columns[column]

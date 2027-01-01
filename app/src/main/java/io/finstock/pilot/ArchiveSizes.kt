@@ -38,7 +38,7 @@ internal fun archiveSizes(rows:List<SourceRow>):ArchiveSizes {
         if(row.type!=ARCHIVE || !row.source.startsWith("note-")) continue
         // The archive note stores the effective dimensions even when the
         // original line inherited its size from a heading on the same day.
-        val size=materialSize(row.note.substringBefore(" · "))
+        val size=row.reviewedFilmSize()
         val run=recordedRun(row)
         if(size==null || run==null) {omitted++;continue}
         buckets.getOrPut(row.day.take(7) to size) {mutableListOf()}.add(SizeRun(row,run))
@@ -82,6 +82,38 @@ internal fun ProductionSizes(rows:List<SourceRow>) {
                         Text(row.note)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FilmUsageReview(rows:List<SourceRow>) {
+    var show by remember(rows) {mutableStateOf(false)}
+    OutlinedButton({show=!show}) {Text(if(show) "Свернуть расход" else "Расход плёнки по размерам")}
+    if(!show) return
+    val state by rememberLoad<Result<List<FilmUsage>>>(rows) {
+        withContext(Dispatchers.Default) {runCatching {filmUsage(rows)}}
+    }
+    if(state==null) {LinearProgressIndicator();return}
+    val groups=state?.getOrNull()
+    if(groups==null) {Text("Не удалось сверить расход. Проверьте записи архива.");return}
+    Text("Весь архив по месяцам, ширине и толщине. Разные марки плёнки одного размера могут попасть в одну группу.")
+    Text("Общий расход включает подтверждённую массу без данных о выпуске. Количество и длина изделий относятся только к известному выпуску.")
+    var selected by remember(groups) {mutableStateOf<FilmUsage?>(null)}
+    ReportPage(groups) {g->
+        val size=g.size?.let {it.width+" см · "+it.gauge+" мкм"} ?: "Размер неизвестен"
+        TextButton({selected=if(selected===g) null else g}) {
+            Text(g.month+" · "+size+" · всего "+g.total.label()+" кг")
+        }
+        if(selected===g) key(g.month,g.size) {
+            if(g.pieces!=null) Text("С выпуском · "+g.knownKg.label()+" кг · "+g.pieces+" шт · "+
+                requireNotNull(g.metres).label()+" м без припусков")
+            else Text("Количество изделий неизвестно")
+            if(g.missingRolls>0) Text("Без данных о выпуске · "+g.unknownKg.label()+" кг · рулонов "+g.missingRolls)
+            ReportPage(g.rows) {row->
+                Text(dateLabel(row.day)+" · № "+row.line+" · "+row.raw)
+                Text(row.note)
             }
         }
     }

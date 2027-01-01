@@ -33,6 +33,13 @@ internal suspend fun trialSheets(context:Context):Map<String,Snapshot> {
         check(stock.rows.single().subList(4,6)==listOf("300.00","кг"))
         check(Exchange.reportNumber(stock,4,"300.00")=="300.00")
         check(Exchange.reportNumber(stock,3,"300.00")==null)
+        val usage=rolls.table(FILM_USAGE)
+        check(usage.rows.map {it[0]}==listOf("2025-12","2026-01"))
+        check(usage.rows.all {it[1]=="13" && it[2]=="45"})
+        val january=usage.rows.last()
+        check(january.drop(3).map {requireNotNull(it).toBigDecimal().stripTrailingZeros().toPlainString()}==
+            listOf("1.5","1","0.5","2","10","2.5"))
+        check(rolls.table("Выпуск неизвестен").rows.all {it.takeLast(2)==listOf("13","45")})
         Exchange.checkReport(Exchange.write(rolls,true),rolls)
         check(db.exportAll().sheets==before.sheets)
         return mapOf("trial-accounts.xlsx" to accounts,"trial-rolls.xlsx" to rolls)

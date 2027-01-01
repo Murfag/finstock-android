@@ -397,6 +397,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit,db:PilotDb?
         OutlinedButton({showSummary=!showSummary}) {Text(if(showSummary) "Свернуть итоги" else "История выпуска по месяцам")}
         if(showSummary) {
             Text("По разобранным записям. Спорные строки и остатки исключены. На склад и прибыль не влияет.")
+            FilmUsageReview(rows)
             if(summaries.isNotEmpty()) {
                 Text("С известным выпуском")
                 summaries.forEach {Text(it)}
