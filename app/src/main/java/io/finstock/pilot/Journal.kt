@@ -403,6 +403,30 @@ abstract class Journal {
     @Insert protected abstract suspend fun addDependency(link: Dependency)
     @Query("SELECT * FROM TradeLink WHERE document=:id") abstract suspend fun tradeLink(id:String):TradeLink?
     @Query("SELECT EXISTS(SELECT 1 FROM TaxPayment WHERE document=:id)") abstract suspend fun isTax(id:String):Boolean
+    // Resolve the latest version before checking whether it still contains
+    // the source. An older decision must not reappear after removal.
+    @Query("""SELECT h.*, b.revision AS evidenceRevision, b.amount AS selectedAmount,
+              b.included AS selectedIncluded, p.amount AS allocated,
+              COALESCE((SELECT SUM(a.amount) FROM TaxPayment a WHERE a.bill=h.id),0) AS paidTotal
+              FROM TaxBill h
+              LEFT JOIN TaxBasis b ON b.bill=h.id AND b.version=h.version AND b.document=:document
+              LEFT JOIN TaxPayment p ON p.bill=h.id AND p.document=:document
+              WHERE h.id IN (SELECT bill FROM TaxBasis WHERE document=:document
+                             UNION SELECT bill FROM TaxPayment WHERE document=:document)
+                AND h.version=(SELECT MAX(t.version) FROM TaxBill t WHERE t.id=h.id)
+                AND (b.document IS NOT NULL OR p.document IS NOT NULL)
+              ORDER BY h.due,h.id""")
+    protected abstract suspend fun journalTaxLinks(document:String):List<JournalTaxLink>
+
+    open suspend fun journalTaxes(document:String)=JournalTaxReview(document,journalTaxLinks(document))
+
+    @Transaction
+    open suspend fun commitSourceChange(row:Draft,cancel:Boolean,seen:JournalTaxReview):Boolean {
+        require(row.base>0 && row.kind in 0..1)
+        if(seen.locked || journalTaxes(row.document)!=seen) throw TaxJournalChanged()
+        return commit(row,cancel)
+    }
+
     @Query("SELECT * FROM Dependency WHERE parent=:id OR child=:id")
     abstract suspend fun links(id: String): List<Dependency>
     @Query(POSTED + LATEST + "ORDER BY r.day DESC, d.rowid DESC")

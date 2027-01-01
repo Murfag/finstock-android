@@ -57,6 +57,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
     val review=remember(ledger,initial.document) {
         if(initial.base>0 && initial.kind==2) ledger.paymentReview(initial.document) else null
     }
+    var reviewedTaxes by remember(initial.document) {mutableStateOf<JournalTaxReview?>(null)}
     var impacts by remember(review) { mutableStateOf<List<String>>(emptyList()) }
     fun update(next: Draft) {
         if (busy) return
@@ -107,17 +108,23 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
                     require(iso!=null)
                     val row=draft.copy(day=iso)
                     if(!confirmed) {
+                        val taxes=if(row.base>0 && row.kind!=2) dao.journalTaxes(row.document) else null
+                        if(taxes?.locked==true) throw TaxJournalChanged()
+                        reviewedTaxes=taxes
                         impacts=withContext(Dispatchers.Default) {
-                            review?.impact(row,false).orEmpty()+limitWarnings(row,ledger)+if(row.base>0 || ledger.live.any { it.revision.day>iso })
+                            taxes?.impact(row,false,ledger).orEmpty()+review?.impact(row,false).orEmpty()+
+                                limitWarnings(row,ledger)+if(row.base>0 || ledger.live.any { it.revision.day>iso })
                                 ledger.impact(row,false) else emptyList()
                         }
                         if(impacts.isNotEmpty()) return@launch
                     }
                     if(row.base>0 && row.kind==2) dao.commitTransferChange(row,false,review)
+                    else if(row.base>0) dao.commitSourceChange(row,false,requireNotNull(reviewedTaxes))
                     else dao.commit(row)
                 } else dao.discard(draft.action)
                 done()
             } catch (e: CancellationException) { throw e }
+            catch (_: TaxJournalChanged) { error="Связи с налогами изменились. Проверьте операцию заново. Распределённый платёж нельзя исправить в журнале." }
             catch (_: MissingPaymentReason) { error="Укажите причину изменения суммы или комиссии в поле «Комментарий или основание»." }
             catch (e: BeforeAgreement) { error="Дата раньше начала договора · "+dateLabel(e.first) }
             catch (_: IllegalArgumentException) { error="Заполните поля. Проверьте сумму, категорию и дату открытия счёта." }
@@ -326,6 +333,8 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
     if(id!=null) {
         var versions by remember(id) { mutableStateOf<List<Posted>>(emptyList()) }
         var links by remember(id) { mutableStateOf<List<Dependency>>(emptyList()) }
+        val taxLoad=rememberJournalTaxes(dao,id)
+        val taxLinks=taxLoad?.review
         LaunchedEffect(id) { versions=dao.history(id);links=dao.links(id) }
         BackHandler { details=null }
         Sheet {
@@ -334,9 +343,17 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
             versions.firstOrNull()?.let { row ->
                 val active=available.any { it.id==row.wallet } && (row.target==null || available.any { it.id==row.target })
                 if(!active) Text("Верните счёт из архива, чтобы повторить или исправить операцию.")
-                if(active && !row.revision.voided && links.isEmpty()) Button({begin(row.edit())}) { Text("Исправить") }
-                if(active) OutlinedButton({begin(row.edit().copy(base=0,document=UUID.randomUUID().toString(),
+                if(taxLoad!=null && taxLinks==null) Text("Не удалось проверить налоги. Откройте историю заново.")
+                if(active && !row.revision.voided && links.isEmpty() && taxLinks?.locked==false)
+                    Button({begin(row.edit())}) { Text("Исправить") }
+                if(active && taxLinks?.locked==false) OutlinedButton({begin(row.edit().copy(base=0,document=UUID.randomUUID().toString(),
                     day=java.time.LocalDate.now().toString()))}) { Text("Повторить") }
+                if(taxLinks!=null && taxLinks.links.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text("Связи с налогами",style=MaterialTheme.typography.titleMedium)
+                    for(line in taxLinks.details(row.revision.version,row.revision.voided)) Text(line)
+                    if(taxLinks.locked) Text("Для нового платежа откройте раздел «Налоги».")
+                }
             }
             links.forEach { link ->
                 val other=if(link.parent==id) link.child else link.parent
@@ -456,23 +473,37 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
     }
     remove?.let { row ->
         val review=remember(row) { ledger.paymentReview(row.revision.document) }
-        val changes=remember(row) {
-            review?.impact(row.edit(),true).orEmpty()+ledger.transferReversal(row)+ledger.impact(row.edit(),true)
+        val taxLoad=rememberJournalTaxes(dao,row.revision.document)
+        val taxes=taxLoad?.review
+        val changes=remember(row,taxes) {
+            when {
+                taxes==null->emptyList()
+                taxes.locked->taxes.details(row.revision.version,row.revision.voided)
+                else->taxes.impact(row.edit(),true,ledger)+review?.impact(row.edit(),true).orEmpty()+
+                    ledger.transferReversal(row)+ledger.impact(row.edit(),true)
+            }
         }
-        AlertDialog(onDismissRequest={remove=null},title={Text("Отменить операцию?")},
+        AlertDialog(onDismissRequest={remove=null},title={
+            Text(if(taxes?.locked==true) "Налоговый платёж" else "Отменить операцию?")
+        },
             text={Column {
                 Text(row.revision.label+" · "+display(row.amount)+" "+byId.getValue(row.wallet).unit())
-                Text("Движения будут исключены из остатков. История сохранится.")
+                when {
+                    taxLoad==null->Text("Проверяем связи операции…")
+                    taxes==null->Text("Не удалось проверить налоги. Повторите проверку.")
+                    !taxes.locked->Text("Движения будут исключены из остатков. История сохранится.")
+                }
                 if(changes.isNotEmpty()) ImpactList(changes)
             }},
-            confirmButton={ TextButton({
+            confirmButton={ if(taxes!=null && !taxes.locked) TextButton({
                 remove=null
                 scope.launch {
                     try {
                         if(row.revision.kind==2) dao.commitTransferChange(row.edit(),true,review)
-                        else dao.commit(row.edit(),cancel=true)
+                        else dao.commitSourceChange(row.edit(),true,taxes)
                         error=""
                     }
+                    catch (_: TaxJournalChanged) { error="Связи с налогами изменились. Проверьте операцию заново." }
                     catch (e: Exception) { error=e.storageMessage("Отмена не выполнена. Проверьте связанные документы и доступное место.") }
                 }
             }) { Text("Удалить") } },
