@@ -477,6 +477,134 @@ class LedgerTest {
         }
     }
 
+    @Test fun matchLoanJournalTransferPreservesBalancesDeadlineAndPortableSchedule()=runBlocking {
+        open("loan-attach").use {db->
+            val dao=db.journal()
+            val due="2024-02-29"
+            val late="2024-03-02"
+            val c=Contract("loan",1,LOAN,"bank","2024-02-01","2024-03-31",
+                "29.02.2024 1500 50\n31.03.2024 500 10")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-200000,c.start,type=LOAN),
+                Wallet("bank","Банк","RUB",250000,c.start))
+            dao.saveContract(c)
+            suspend fun state()=c.loanSchedule(dao.ledger()).first()
+            val debit=Draft(kind=2,wallet="bank",target="loan",day=due,amount="600",fee="20")
+            check(dao.commit(debit))
+            val money=dao.ledger()
+            val choice=dao.loanTransfers(c,due).single()
+            check(choice.fits && choice.needsReason && choice.linked==null)
+            check(choice.preview().principalLeft==90000L && choice.preview().deadlineGap==90000L)
+            check(runCatching {dao.matchLoanTransfer(choice)}.isFailure)
+            check(dao.ledger()==money)
+            dao.matchLoanTransfer(choice,"Часть по выписке")
+            check(dao.ledger().balances==money.balances && dao.ledger().rows==money.rows)
+            check(dao.loanTransfers(c,c.end).isEmpty())
+            check(runCatching {dao.matchLoanTransfer(choice,"Ещё раз")}.isFailure)
+            val stale=dao.loanTransfers(c,due).single()
+            val row=state()
+            dao.settle("loan",1,row.key(90000),late,90000,3000,"Доплата",reviewedLoan=row)
+            val closed=dao.ledger()
+            check(state().principalLeft==0L && state().deadlineGap==90000L)
+            check(closed.balances==mapOf("loan" to -50000L,"bank" to 95000L))
+            check(runCatching {dao.matchLoanTransfer(stale)}.isFailure)
+            check(dao.ledger()==closed)
+            val detach=dao.loanTransfers(c,due).single()
+            check(detach.linked!=null && detach.preview().principalLeft==60000L)
+            dao.matchLoanTransfer(detach)
+            val unlinked=dao.ledger()
+            check(unlinked.balances==closed.balances && unlinked.rows==closed.rows)
+            check(unlinked.settlements.single().period==due+"/1")
+            check(state().principalLeft==60000L && state().deadlineGap==150000L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+            dao.matchLoanTransfer(dao.loanTransfers(c,due).single(),"По первой строке")
+            val snapshot=Exchange.read(Exchange.write(db.exportAll()))
+            val expected=state()
+            check(expected.usedSlots==2 && expected.payments.size==2)
+            check(expected.principalLeft==0L && expected.deadlineGap==90000L && expected.charges.toLong()==5000L)
+            open("loan-attach-copy").use {copy->
+                copy.replace(copy.inspect(snapshot))
+                val restored=copy.journal().ledger()
+                check(restored.balances==closed.balances)
+                val line=c.loanSchedule(restored).first()
+                check(line.principalLeft==0L && line.deadlineGap==90000L && line.usedSlots==2)
+                check(copy.journal().loanTransfers(c,due).single().linked?.period==due+"/2")
+            }
+        }
+    }
+
+    @Test fun loanDuplicateReviewAndMatchFailWhenJournalOrContractChanges()=runBlocking {
+        open("loan-review").use {db->
+            val dao=db.journal()
+            val c=Contract("loan",1,LOAN,"bank","2026-01-01","2026-01-31","31.01.2026 100 8")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-10000,c.start),
+                Wallet("bank","Банк","RUB",50000,c.start))
+            dao.saveContract(c)
+            val original=Draft(kind=2,wallet="bank",target="loan",day=c.end,amount="100",fee="8")
+            dao.commit(original)
+            val before=dao.ledger()
+            val row=c.loanSchedule(before).single()
+            val candidate=dao.loanTransfers(c,c.end).single()
+            check(!candidate.needsReason && candidate.preview().principalLeft==0L)
+            val seen=before.similarCardCredits(c,c.end,10000)
+            check(seen.single().link==null)
+            check(runCatching {
+                dao.settle(c.wallet,1,c.end,c.end,10000,800,"",reviewedLoan=row)
+            }.exceptionOrNull() is CardCreditsChanged)
+            check(dao.ledger()==before)
+            dao.commit(candidate.entry.edit().copy(fee="7",note="Уточнение"))
+            val edited=dao.ledger()
+            check(runCatching {dao.matchLoanTransfer(candidate)}.isFailure)
+            check(runCatching {
+                dao.settle(c.wallet,1,c.end,c.end,10000,800,"",reviewedCredits=seen,reviewedLoan=row)
+            }.exceptionOrNull() is CardCreditsChanged)
+            check(dao.ledger()==edited)
+            val stale=dao.loanTransfers(c,c.end).single()
+            val revised=c.copy(version=2,comment="Новая редакция")
+            dao.saveContract(revised)
+            check(runCatching {dao.matchLoanTransfer(stale,"Уточнение")}.isFailure)
+            val fresh=dao.loanTransfers(revised,c.end).single()
+            check(fresh.needsReason)
+            dao.matchLoanTransfer(fresh,"Уточнение")
+            val live=dao.ledger()
+            check(live.settlements.single().actual==800L)
+            check(revised.loanSchedule(live).single().charges.toLong()==700L)
+            check(live.balances==edited.balances && db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+            dao.commit(fresh.entry.edit(),true)
+            check(dao.loanTransfers(revised,c.end).isEmpty())
+            check(revised.loanSchedule(dao.ledger()).single().principalLeft==10000L)
+        }
+    }
+
+    @Test fun detachingTransferPreservesCancelledSlotsAndFullPaymentKey()=runBlocking {
+        open("loan-detach").use {db->
+            val dao=db.journal()
+            val c=Contract("loan",1,LOAN,"bank","2026-01-01","2026-01-31","31.01.2026 100 8")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-10000,c.start),
+                Wallet("bank","Банк","RUB",50000,c.start))
+            dao.saveContract(c)
+            suspend fun row()=c.loanSchedule(dao.ledger()).single()
+            fun transfer(value:String)=Draft(kind=2,wallet="bank",target="loan",day=c.end,amount=value)
+            dao.commit(transfer("30"))
+            dao.matchLoanTransfer(dao.loanTransfers(c,c.end).single(),"Часть")
+            dao.commit(transfer("100"))
+            val over=dao.loanTransfers(c,c.end).single {it.linked==null}
+            check(!over.fits && runCatching {dao.matchLoanTransfer(over,"Сверх")}.isFailure)
+            dao.commit(over.entry.edit().copy(amount="70",received="70",note="Уточнение"))
+            dao.matchLoanTransfer(dao.loanTransfers(c,c.end).single {it.linked==null},"По выписке")
+            val paid=dao.loanTransfers(c,c.end).single {it.amount==7000L}
+            dao.commit(paid.entry.edit(),true)
+            val left=row()
+            dao.settle(c.wallet,1,left.key(7000),c.end,7000,800,"Доплата",reviewedLoan=left)
+            val before=dao.ledger()
+            dao.matchLoanTransfer(dao.loanTransfers(c,c.end).single())
+            val after=dao.ledger()
+            check(after.balances==before.balances && after.rows==before.rows)
+            check(after.settlements.map {it.period}.toSet()==setOf(c.end,c.end+"/2"))
+            check(row().usedSlots==2 && row().principalLeft==3000L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
     @Test fun correctingLegacyLoanPaymentReopensRowAndRejectsStaleTopUp()=runBlocking {
         open("loan-reprice").use {db->
             val dao=db.journal()
@@ -501,7 +629,12 @@ class LedgerTest {
             }.isFailure)
             check(db.exportAll()==old)
             val fresh=state()
-            dao.settle(c.wallet,1,fresh.key(5000),c.end,5000,0,"Доплата",reviewedLoan=fresh)
+            val similar=dao.ledger().similarCardCredits(c,c.end,5000)
+            check(similar.single().link!=null)
+            check(runCatching {
+                dao.settle(c.wallet,1,fresh.key(5000),c.end,5000,0,"Доплата",reviewedLoan=fresh)
+            }.exceptionOrNull() is CardCreditsChanged)
+            dao.settle(c.wallet,1,fresh.key(5000),c.end,5000,0,"Доплата",reviewedCredits=similar,reviewedLoan=fresh)
             check(state().principalLeft==0L && state().deadlineGap==0L)
             check(dao.ledger().balances["loan"]==0L)
             check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)

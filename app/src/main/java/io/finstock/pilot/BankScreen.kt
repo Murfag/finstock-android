@@ -161,6 +161,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
     var selectedEnd by remember {mutableStateOf("")}
     var calendar by remember {mutableStateOf(false)}
     var matching by remember(wallet) {mutableStateOf<Contract?>(null)}
+    var matchingLoan by remember(wallet) {mutableStateOf<Pair<Contract,String>?>(null)}
     val statementIndex=statements.indexOfFirst {it.end==selectedEnd}.coerceAtLeast(0)
     val contract=statements.getOrNull(statementIndex) ?: history.firstOrNull()
     val balance=book.balances.getValue(wallet)
@@ -173,7 +174,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
         if(busy) return
         busy=true
         scope.launch {
-            try { action(); edit=false; pay=null;matching=null;error="" }
+            try { action(); edit=false; pay=null;matching=null;matchingLoan=null;error="" }
             catch (_:CardCreditsChanged) {error="Похожие переводы изменились. Проверьте их перед записью платежа."}
             catch (_:StaleStatement) {error="Выписка или платежи изменились. Откройте условия заново и сверьте сроки."}
             catch (_:Exception) {error="Проверьте условия и даты, сумму или повтор платежа. Для расхождения укажите пояснение."}
@@ -183,7 +184,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
     fun back() {
         if(busy) return
         error=""
-        when { matching!=null->matching=null; calendar->calendar=false; pay!=null -> pay=null; edit->edit=false; versions->versions=false;else->close() }
+        when { matchingLoan!=null->matchingLoan=null; matching!=null->matching=null; calendar->calendar=false; pay!=null -> pay=null; edit->edit=false; versions->versions=false;else->close() }
     }
     BackHandler {back()}
     Sheet {
@@ -194,7 +195,15 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
         // Checking the journal should preserve typed values, never confirmation.
         val fields=remember(payment) {payment?.let(::PaymentFields)}
         val matchTerms=matching
-        if(matchTerms!=null) {
+        val loanChoice=matchingLoan
+        if(loanChoice!=null) {
+            if(contract!=loanChoice.first) Text("Договор изменился. Вернитесь к графику и выберите строку заново.")
+            else key(book,loanChoice) {
+                MatchLoanScreen(book,dao,account,loanChoice.first,loanChoice.second,busy) {choice,reason->
+                    run {dao.matchLoanTransfer(choice,reason)}
+                }
+            }
+        } else if(matchTerms!=null) {
             if(contract!=matchTerms) Text("Выписка изменилась. Вернитесь и выберите её заново.")
             else key(book,matchTerms) {
                 MatchCardScreen(book,dao,account,matchTerms,busy) {choice,reason->
@@ -258,21 +267,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                     if(preview==null) emptyList() else book.similarCardCredits(contract,preview.day,preview.amount)
                 }
                 var separate by remember(similar,preview,day,amount,fee,note) {mutableStateOf(false)}
-                if(similar.isNotEmpty()) {
-                    Text("Похожие переводы · "+similar.size,style=MaterialTheme.typography.titleMedium)
-                    Text("В журнале уже есть перевод между этими счетами в тот же день на ту же сумму. Новый платёж спишет деньги ещё раз.",
-                        color=MaterialTheme.colorScheme.error)
-                    ReportPage(similar) {match->
-                        val row=match.entry
-                        Text("№ "+row.creation+" · "+dateLabel(row.revision.day)+" · "+display(requireNotNull(row.received))+" "+account.currency)
-                        Text("Комиссия · "+display(row.fee)+" "+account.currency)
-                        Text(match.link?.let {"Выписка до "+dateLabel(it.statementEnd)} ?: "Без привязки к выписке")
-                    }
-                    OutlinedButton({matching=contract;error=""},enabled=!busy) {Text("Проверить переводы из журнала")}
-                    TextButton({separate=!separate},enabled=!busy) {
-                        Text(if(separate) "Отменить выбор отдельного платежа" else "Это отдельный платёж")
-                    }
-                }
+                SimilarTransfers(similar,account,false,busy,separate,{separate=!separate}) {matching=contract;error=""}
                 if(preview!=null) {
                     Text("Спишется с учётом комиссии · "+display(preview.debit)+" "+account.currency)
                     Text("Зачислено по выписке · "+display(progress.paid())+" → "+display(preview.paidAfter)+" "+account.currency)
@@ -305,14 +300,24 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                     Text("Останется основного долга по строке · "+display(loan.principalLeft-principal)+" "+account.currency)
                     if(loan.explain(principal,charge)) Text("Укажите пояснение для оплаты частями или отличия от графика.")
                 }
+                val similar=remember(book,contract,posting,principal) {
+                    if(posting==null || principal==null) emptyList()
+                    else book.similarCardCredits(contract,posting,principal)
+                }
+                var separate by remember(similar,day,amount,fee,note) {mutableStateOf(false)}
+                SimilarTransfers(similar,account,true,busy,separate,{separate=!separate}) {
+                    matchingLoan=contract to loan.plan.date
+                    error=""
+                }
                 Button({
                     val value=requireNotNull(principal)
                     val date=requireNotNull(posting)
                     val cost=requireNotNull(charge)
                     val reason=note
-                    run {dao.settle(contract.wallet,contract.version,loan.key(value),date,value,cost,reason,reviewedLoan=loan)}
+                    run {dao.settle(contract.wallet,contract.version,loan.key(value),date,value,cost,reason,reviewedCredits=similar,reviewedLoan=loan)}
                 },enabled=!busy && !from.archived && posting!=null && posting>=earliest &&
-                    principal!=null && charge!=null && loan.accepts(principal,charge,note)) {Text("Подтвердить по выписке")}
+                    principal!=null && charge!=null && loan.accepts(principal,charge,note) &&
+                    (similar.isEmpty() || separate)) {Text("Подтвердить по выписке")}
             } else {
                 Button({run {dao.settle(wallet,contract.version,payment.period,parseDate(day),minor(amount),fee.optionalMoney() ?: 0L,note)}},
                     enabled=!busy && posting!=null && posting>=contract.start) {Text("Подтвердить по выписке")}
@@ -467,7 +472,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                         Text("К погашению по счёту "+display((-balance).coerceAtLeast(0)))
                         if(c.terms.isBlank()) Text("Нужны данные договора")
                         else {
-                            Text("В строках графика учитываются только платежи, внесённые здесь. Сравните с банком. Проценты и комиссии не погашают основной долг.")
+                            Text("Привяжите уже внесённый перевод к сроку или запишите новый платёж. Сравните с банком. Проценты и комиссии не погашают основной долг.")
                             val schedule=remember(c,book) {c.loanSchedule(book)}
                             val today=LocalDate.now().toString()
                             ReportPage(schedule) {row->
@@ -480,6 +485,9 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                                         " · проценты и комиссия "+display(paid.fee))
                                     for(hint in c.timing(p.date,paid.revision.day)) Text(hint)
                                 }
+                                OutlinedButton({matchingLoan=c to p.date;error=""},enabled=!busy) {
+                                    Text("Переводы из журнала · "+dateLabel(p.date))
+                                }
                                 if(row.principalLeft>0L) TextButton({
                                     pay=PayForm(p.date,row.principalLeft,row.chargeSuggestion,statement=c,loan=row)
                                 },enabled=connected!=null && !busy) {
@@ -490,6 +498,27 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SimilarTransfers(similar:List<SimilarCardCredit>,account:Wallet,loan:Boolean,busy:Boolean,
+                             separate:Boolean,toggle:()->Unit,open:()->Unit) {
+    if(similar.isNotEmpty()) {
+        Text("Похожие переводы · "+similar.size,style=MaterialTheme.typography.titleMedium)
+        Text("В журнале уже есть перевод между этими счетами в тот же день на ту же сумму. Новый платёж спишет деньги ещё раз.",
+            color=MaterialTheme.colorScheme.error)
+        ReportPage(similar) {match->
+            val row=match.entry
+            Text("№ "+row.creation+" · "+dateLabel(row.revision.day)+" · "+display(requireNotNull(row.received))+" "+account.currency)
+            Text((if(loan) "Проценты и комиссия · " else "Комиссия · ")+display(row.fee)+" "+account.currency)
+            Text(match.link?.let {(if(loan) "Срок по графику · " else "Выписка до ")+dateLabel(it.statementEnd)}
+                ?: if(loan) "Без привязки к графику" else "Без привязки к выписке")
+        }
+        OutlinedButton(open,enabled=!busy) {Text("Проверить переводы из журнала")}
+        TextButton(toggle,enabled=!busy) {
+            Text(if(separate) "Отменить выбор отдельного платежа" else "Это отдельный платёж")
         }
     }
 }

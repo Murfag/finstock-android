@@ -92,7 +92,7 @@ data class SimilarCardCredit(val entry:Posted,val link:Settlement?)
 internal class CardCreditsChanged:IllegalStateException()
 
 internal fun Ledger.similarCardCredits(terms:Contract,day:String,amount:Long):List<SimilarCardCredit> {
-    require(terms.type==CREDIT)
+    require(terms.type==CREDIT || terms.type==LOAN)
     val matches=live.filter {
         it.revision.kind==2 && it.wallet==terms.other && it.target==terms.wallet &&
             it.revision.day==day && it.received==amount

@@ -232,21 +232,21 @@ abstract class Journal {
         AND (EXISTS (SELECT 1 FROM Settlement WHERE document=r.document)
             OR (NOT EXISTS (SELECT 1 FROM Dependency WHERE parent=r.document OR child=r.document)
                 AND NOT EXISTS (SELECT 1 FROM Contribution WHERE document=r.document)))""")
-    protected abstract suspend fun cardOrigins(wallet:String):List<Posted>
+    protected abstract suspend fun transferOrigins(wallet:String):List<Posted>
 
     @Query("DELETE FROM Settlement WHERE wallet=:wallet AND period=:period AND document=:document")
-    protected abstract suspend fun deleteCardLink(wallet:String,period:String,document:String):Int
+    protected abstract suspend fun deleteSettlementLink(wallet:String,period:String,document:String):Int
 
     @Transaction
     open suspend fun cardTransfers(terms:Contract):List<CardTransfer> =
-        ledger().cardTransfers(terms,cardOrigins(terms.wallet))
+        ledger().cardTransfers(terms,transferOrigins(terms.wallet))
 
     // Never create, edit or cancel a money movement while matching a statement.
     @Transaction
     open suspend fun matchCardTransfer(choice:CardTransfer,reason:String="") {
         val terms=choice.terms
         val book=ledger()
-        val fresh=book.cardTransfers(terms,cardOrigins(terms.wallet))
+        val fresh=book.cardTransfers(terms,transferOrigins(terms.wallet))
             .single {it.entry.revision.document==choice.entry.revision.document}
         check(fresh==choice)
         val existing=fresh.linked
@@ -255,7 +255,44 @@ abstract class Journal {
             check(book.wallets.any {it.id==terms.other && !it.archived})
             writeSettlement(fresh.settlement(reason))
         } else {
-            check(deleteCardLink(existing.wallet,existing.period,existing.document)==1)
+            check(deleteSettlementLink(existing.wallet,existing.period,existing.document)==1)
+        }
+    }
+
+    @Transaction
+    open suspend fun loanTransfers(terms:Contract,date:String):List<LoanTransfer> =
+        ledger().loanTransfers(terms,date,transferOrigins(terms.wallet))
+
+    @Transaction
+    open suspend fun matchLoanTransfer(choice:LoanTransfer,reason:String="") {
+        val terms=choice.terms
+        val date=choice.review.plan.date
+        val book=ledger()
+        val fresh=book.loanTransfers(terms,date,transferOrigins(terms.wallet))
+            .single {it.entry.revision.document==choice.entry.revision.document}
+        check(fresh==choice)
+        val link=fresh.linked
+        if(link==null) {
+            check(book.wallets.any {it.id==terms.wallet && !it.archived})
+            check(book.wallets.any {it.id==terms.other && !it.archived})
+            writeSettlement(fresh.settlement(reason))
+            return
+        }
+        check(deleteSettlementLink(link.wallet,link.period,link.document)==1)
+        // Keep the contiguous numbering required by portable backups.
+        // Only metadata moves. Cancelled payments still occupy their slots.
+        val later=book.settlements.filter {it.wallet==terms.wallet && it.statementEnd==date &&
+            it.loanSlot()>link.loanSlot()}.sortedBy {it.loanSlot()}
+        for(part in later) {
+            val next=part.loanSlot()-1
+            val key=if(next==1) {
+                val original=history(part.document).single {it.revision.version==1}
+                val recorded=book.contracts.single {it.wallet==part.wallet && it.version==part.version}
+                val principal=recorded.schedule().single {it.date==date}.principal
+                if(original.received==principal) date else date+"/1"
+            } else date+"/"+next
+            check(deleteSettlementLink(part.wallet,part.period,part.document)==1)
+            writeSettlement(part.copy(period=key))
         }
     }
 
@@ -274,6 +311,7 @@ abstract class Journal {
                 val state=terms.loanSchedule(book).single {it.plan.date==period.substringBefore("/")}
                 check(reviewedLoan==state || (reviewedLoan==null && period==state.plan.date))
                 require(period==state.key(amount) && state.accepts(amount,interest,reason))
+                if(book.similarCardCredits(terms,day,amount)!=reviewedCredits) throw CardCreditsChanged()
                 state.plan.interest
             }
             CREDIT -> {
