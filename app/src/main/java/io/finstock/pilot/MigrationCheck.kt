@@ -44,6 +44,8 @@ internal suspend fun PilotDb.checkMigration(context:Context,migration:MigrationT
     }
     verify(!trial.same && migration.cutoff==options.day,"Проверьте файл и дату среза заново.")
     if(!finance) verify(migration.counts.all {(line,row)->
+        if(options.placementProducts[line]?.let {it!=row.placementProduct()}==true)
+            throw ImportIssue("Строка "+line+" · изменился товар. Подтвердите склад заново.")
         val distribution=options.rollPlaces[line]
         row.amounts.indices.all {i->
             row.site(i).equals(distribution?.sites?.get(i)?.trim() ?: options.destination(line),ignoreCase=true)

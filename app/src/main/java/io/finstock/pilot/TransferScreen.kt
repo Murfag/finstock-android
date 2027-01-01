@@ -345,7 +345,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                 status=""
             }
         }
-        if(prepared!=null && !prepared.trial.same && !form.retry) {
+        if(prepared!=null && !prepared.trial.same && !form.retry && form.changedPlacements.isEmpty()) {
             OutlinedButton({task {
                 checkFailed=true
                 replace=false
@@ -382,6 +382,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                     Field(form.place,"Склад начальных остатков") {form.place=it}
                 }
             }
+            RetryPlacements(form) {task {rehearse()}}
             Button({task {rehearse()}}) {Text("Повторить проверку")}
             TextButton({leave()}) {Text("Закрыть без переноса")}
             if(form.result==null) return@Sheet

@@ -35,7 +35,8 @@ data class Cutover(val day:String,val year:Int?,val place:String,val zone:String
                    val ignored:Set<Int> = emptySet(),val edits:Map<Int,String> = emptyMap(),val loans:Set<Int> = emptySet(),
                    val manualRub:Map<Int,Long> = emptyMap(),val confirmedMass:Map<Int,MassReading> = emptyMap(),
                    val confirmedGaps:Map<Int,PmGapCheck> = emptyMap(),val linePlaces:Map<Int,String> = emptyMap(),
-                   val rollPlaces:Map<Int,RollPlacement> = emptyMap()) {
+                   val rollPlaces:Map<Int,RollPlacement> = emptyMap(),
+                   val placementProducts:Map<Int,PlacementProduct> = emptyMap()) {
     fun destination(line:Int)=linePlaces.getOrDefault(line,place).trim()
 }
 private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massReadings:MutableMap<Int,MassReading>):List<SourceRow> {

@@ -8,6 +8,7 @@ internal fun MigrationForm.trialReport():Snapshot {
     val stage=result
     if(stage==null || stage.trial.same || retry || pendingRub || stage.cutoff.isBlank())
         throw ImportIssue("Завершите пробу и повторите выгрузку")
+    if(changedPlacements.isNotEmpty()) throw ImportIssue("Подтвердите склады изменённых позиций перед выгрузкой.")
     val split=stage.totals.indexOf("После переноса")
     require(split>=1 && stage.totals.first()=="До переноса")
     val checks=coverage()

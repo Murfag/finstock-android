@@ -1,5 +1,10 @@
 package io.finstock.pilot
 
+// The product comes from the generated card, not the label shown next to
+// a warehouse. A price edit or moving a roll does not change the product.
+data class PlacementProduct(val name:String,val rolls:Boolean)
+internal fun NotebookCount.placementProduct()=PlacementProduct(productName,rolls)
+
 // Positions are zero-based in the preview. A corrected row cannot silently
 // reuse the former position numbers for a different sequence of rolls.
 data class RollPlacement(val sequence:List<Pair<String,String>>, val sites:Map<Int,String>)

@@ -17,7 +17,8 @@ private data class CountedRoll(val kg:String,val metres:String="",val site:Strin
 data class NotebookCount(val title:String,val rolls:Boolean,val amounts:List<String>,
                          val metres:List<String> = emptyList(),val salePrice:String="",val priceUnit:String="",
                          val priorStock:String="",internal val receiptIds:List<String> = emptyList(),
-                         val warehouse:String="",val rollWarehouses:List<String> = emptyList()) {
+                         val warehouse:String="",val rollWarehouses:List<String> = emptyList(),
+                         val productName:String="") {
     init { require(rollWarehouses.isEmpty() || rolls && rollWarehouses.size==amounts.size) }
     fun site(i:Int)=rollWarehouses.getOrNull(i) ?: warehouse
     fun rollText(i:Int)="№ "+(i+1)+" · "+CountedRoll(amounts[i],metres.getOrNull(i).orEmpty()).description(hasLengths)+" · "+site(i)
@@ -158,7 +159,7 @@ internal suspend fun PilotDb.proposedCounts(key:String,rows:List<SourceRow>):Map
             if(mixed) places.getValue(site).name+" · "+balance else balance
         }.joinToString("\n")
         row.line to NotebookCount(title,rolls,amounts,metres,sale,card.priceUnit,previous,lines.map {it.item},
-            warehouse=warehouse,rollWarehouses=if(mixed) names else emptyList())
+            warehouse=warehouse,rollWarehouses=if(mixed) names else emptyList(),productName=card.name)
     }
 }
 

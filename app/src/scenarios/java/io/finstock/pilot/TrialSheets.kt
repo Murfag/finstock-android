@@ -26,6 +26,17 @@ internal suspend fun trialSheets(context:Context):Map<String,Snapshot> {
             "\n0,25кг+0,25кг\n31.12.2026\n13см45мк 1кг (10шт.25см)"
         val proposal=db.migrate(context,source,false,options)
         check(proposal.massChoices==setOf(7))
+        val routes=MigrationForm().apply {raw=source;day=dateLabel(options.day);year="2026";result=proposal}
+        routes.setRollPlace(2,1,"Дом")
+        routes.edits=mapOf(1 to "ПВД Белая")
+        val moved=db.migrate(context,source,false,routes.options())
+        routes.result=moved
+        routes.retry=false
+        check(routes.changedPlacements.keys==setOf(2) && !routes.canApprove())
+        check(moved.counts.getValue(2).rollWarehouses==listOf("Склад","Дом","Склад"))
+        routes.keepPlacement(moved,2)
+        check(routes.changedPlacements.isEmpty() && !routes.approved)
+        check(db.exportAll().sheets==before.sheets)
         val approved=options.copy(confirmedMass=proposal.massReadings)
         val changed=db.migrate(context,source,false,approved.copy(edits=mapOf(6 to "13см50мк 1кг (10шт.25см)")))
         check(changed.archive.single {it.line==7}.type==REVIEW && changed.massReadings.getValue(7).gauge=="50")

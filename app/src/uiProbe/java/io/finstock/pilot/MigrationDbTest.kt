@@ -368,6 +368,133 @@ class MigrationDbTest {
         }
     }
 
+    @Test fun mixedRollDestinationsRequireReviewAfterMaterialHeaderChanges()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val text="ПНД Белая\n14см45мк 280р/кг 4кг;5кг\n18см60мк 295р/кг 7кг"
+            val form=MigrationForm().apply {raw=text;day=dateLabel(opts.day);year="2026"}
+            suspend fun trial():MigrationTrial {
+                val t=db.migrate(context,text,false,form.options())
+                form.result=t
+                form.retry=false
+                return t
+            }
+            trial()
+            form.setRollPlace(2,1,"Дом")
+            val a=trial()
+            check(a.counts.getValue(2).rollWarehouses==listOf("Склад","Дом") && form.canApprove())
+            form.approved=true
+            form.edits=mapOf(1 to "ПВД Белая")
+            val b=trial()
+            check(form.changedPlacements.keys==setOf(2))
+            check("ПНД" in form.changedPlacements.getValue(2).name && "ПВД" in b.counts.getValue(2).productName)
+            check(!form.canApprove() && !form.approved)
+            check(runCatching {form.trialReport()}.exceptionOrNull() is ImportIssue)
+            check(runCatching {db.checkMigration(context,b,text,false,form.options())}.exceptionOrNull() is ImportIssue)
+            check(runCatching {form.keepPlacement(a,2)}.isFailure)
+            check(runCatching {form.setRollPlace(2,1,"Дом")}.isFailure)
+            form.keepPlacement(b,2)
+            check(form.canApprove() && !form.approved)
+            db.compareTrialReport(form,b,Exchange.write(form.trialReport(),true))
+            db.checkMigration(context,b,text,false,form.options())
+            check(db.exportAll().sheets==before.sheets)
+            db.replace(b.trial)
+            check(db.migrate(context,text,false,opts).trial.same)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+            check(db.journal().ledger().live.isEmpty())
+        }
+    }
+
+    @Test fun bagPriceKeepsWarehouseButGaugeRequiresSeparateStockCheck()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val line="ПВД 18см*43см 65мк 70шт 3,74р."
+            val text="Пакет\n"+line
+            val form=MigrationForm().apply {raw=text;day=dateLabel(opts.day);year="2026"}
+            suspend fun trial():MigrationTrial {
+                val t=db.migrate(context,text,false,form.options())
+                form.result=t
+                form.retry=false
+                return t
+            }
+            trial()
+            form.setLinePlace(2,"Цех · Дом")
+            val a=trial()
+            form.countLine(2,a.counts.getValue(2),"70")
+            form.edits=mapOf(2 to line.replace("3,74","3,75"))
+            val price=trial()
+            check(price.counts.getValue(2).salePrice=="3.75")
+            check(form.changedPlacements.isEmpty() && form.countProblems().isEmpty() && form.canApprove())
+            form.edits=mapOf(2 to line.replace("65мк","70мк"))
+            val gauge=trial()
+            check(form.changedPlacements.keys==setOf(2) && !form.canApprove())
+            form.keepPlacement(gauge,2)
+            check(form.changedPlacements.isEmpty() && form.countProblems().keys==setOf(2) && !form.canApprove())
+            val current=gauge.counts.getValue(2)
+            check(current.warehouse=="Цех · Дом")
+            form.countLine(2,current,"70")
+            check(form.canApprove() && !form.readyToApply())
+        }
+    }
+
+    @Test fun obsoleteRollSequenceCanBeResetWithoutDiscardingOtherDestinations()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val film="14см45мк 280р/кг 4кг;5кг"
+            val text="ПНД Белая\n"+film+"\n18см60мк 295р/кг 7кг"
+            val form=MigrationForm().apply {raw=text;day=dateLabel(opts.day);year="2026"}
+            form.result=db.migrate(context,text,false,form.options())
+            form.setRollPlace(2,1,"Дом")
+            form.setLinePlace(3,"Гараж")
+            form.result=db.migrate(context,text,false,form.options())
+            form.retry=false
+            form.edits=mapOf(2 to film.replace("4кг;5кг","5кг;4кг"))
+            form.reopenOptions()
+            check(runCatching {db.migrate(context,text,false,form.options())}.exceptionOrNull() is ImportIssue)
+            check(form.result==null)
+            form.resetPlacement(2)
+            check(form.retry && form.options().placementProducts.keys==setOf(3))
+            val t=db.migrate(context,text,false,form.options())
+            form.result=t
+            form.retry=false
+            check(t.counts.getValue(2).warehouse=="Склад" && "Дом" !in t.placeNames)
+            check(t.counts.getValue(3).warehouse=="Гараж" && form.canApprove())
+        }
+    }
+
+    @Test fun reversedEditDoesNotReviveApprovalAndExcludedLineLosesItsRoute()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val text="ПНД Белая\n14см45мк 280р/кг 4кг;5кг\n18см60мк 295р/кг 7кг"
+            val form=MigrationForm().apply {raw=text;day=dateLabel(opts.day);year="2026"}
+            suspend fun trial() {
+                form.result=db.migrate(context,text,false,form.options())
+                form.retry=false
+            }
+            trial()
+            form.setLinePlace(2,"Дом")
+            form.setLinePlace(3,"Гараж")
+            form.edits=mapOf(1 to "ПВД Белая")
+            trial()
+            check(form.changedPlacements.keys==setOf(2,3))
+            form.edits=emptyMap()
+            trial()
+            check(form.changedPlacements.keys==setOf(2,3) && !form.canApprove())
+            form.ignored=setOf(2)
+            trial()
+            check(form.changedPlacements.keys==setOf(3) && form.options().placementProducts.keys==setOf(3))
+            form.ignored=emptySet()
+            trial()
+            val current=requireNotNull(form.result)
+            check(current.counts.getValue(2).warehouse=="Склад")
+            form.keepPlacement(current,3)
+            check(form.canApprove() && form.linePlaces==mapOf(3 to "Гараж"))
+            form.reset()
+            check(form.options().placementProducts.isEmpty() && form.changedPlacements.isEmpty())
+        }
+    }
+
     @Test fun rollRoutingRejectsChangedOrderAndResetsToOneWarehouse()=runBlocking {
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
             db.journal().setup(Profile(),legacyWallets[0])

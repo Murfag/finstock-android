@@ -14,24 +14,57 @@ class MigrationForm {
         private set
     internal var rollPlaces by mutableStateOf(emptyMap<Int,RollPlacement>())
         private set
+    private var placedProducts by mutableStateOf(emptyMap<Int,PlacementProduct>())
+    internal var changedPlacements by mutableStateOf(emptyMap<Int,PlacementProduct>())
+        private set
+
+    private fun rememberPlace(line:Int,item:NotebookCount) {
+        placedProducts=if(line in linePlaces || line in rollPlaces)
+            placedProducts+(line to item.placementProduct()) else placedProducts-line
+        changedPlacements=changedPlacements-line
+    }
+
+    internal fun keepPlacement(seen:MigrationTrial,line:Int) {
+        check(!pm && !retry && result===seen && !seen.trial.same && line in changedPlacements)
+        val item=seen.counts.getValue(line)
+        check(line in linePlaces || line in rollPlaces)
+        check(rollPlaces[line]?.let {it.sequence==item.sequence()}!=false)
+        // The preview already shows these exact warehouses. A new physical
+        // count, if required, is independent from this placement decision.
+        rememberPlace(line,item)
+        approved=false
+    }
+
+    internal fun resetPlacement(line:Int) {
+        check(!pm && (line in linePlaces || line in rollPlaces))
+        rollPlaces=rollPlaces-line
+        linePlaces=linePlaces-line
+        placedProducts=placedProducts-line
+        changedPlacements=changedPlacements-line
+        beginTrial()
+    }
+
     internal fun setRollPlace(line:Int,index:Int,value:String?) {
         val stage=requireNotNull(result)
         val item=stage.counts.getValue(line)
+        check(line !in changedPlacements)
         check(!pm && !stage.trial.same && item.rolls && item.amounts.size>1 && index in item.amounts.indices)
         val title=value?.trim()
         require(title==null || title.isNotEmpty() && title.none {it=='\n' || it=='\r'})
         val sites=rollPlaces[line]?.sites.orEmpty()
         val updated=if(title==null) sites-index else sites+(index to title)
         rollPlaces=if(updated.isEmpty()) rollPlaces-line else rollPlaces+(line to RollPlacement(item.sequence(),updated))
+        rememberPlace(line,item)
         beginTrial()
     }
     internal fun setLinePlace(line:Int,value:String?) {
         val stage=requireNotNull(result)
-        check(!pm && !stage.trial.same && line in stage.counts)
+        check(!pm && !stage.trial.same && line in stage.counts && line !in changedPlacements)
         val title=value?.trim()
         require(title==null || (title.isNotEmpty() && title.none {it=='\n' || it=='\r'}))
         rollPlaces=rollPlaces-line
         linePlaces=if(title==null) linePlaces-line else linePlaces+(line to title)
+        rememberPlace(line,stage.counts.getValue(line))
         beginTrial()
     }
     var codes by mutableStateOf("")
@@ -45,6 +78,10 @@ class MigrationForm {
             if(value!=null) linePlaces=linePlaces.filterKeys {it in value.counts}
             if(value!=null) rollPlaces=rollPlaces.filterKeys {it in value.counts}
             if(value!=null) {
+                placedProducts=placedProducts.filterKeys {it in linePlaces || it in rollPlaces}
+                changedPlacements=placedProducts.filter { (line,product)->
+                    line in changedPlacements || value.counts.getValue(line).placementProduct()!=product
+                }
                 val invalid=confirmedMass.filter { (line,check)->value.massReadings[line]!=check }
                 // Never revive a discarded approval if a later edit changes
                 // the heading back to the old values.
@@ -206,7 +243,7 @@ class MigrationForm {
         return Coverage(total,matched,missing,balances.size+loanAmounts.size+counts.size-matched)
     }
     fun hasDifferences()=coverage().errors>0
-    fun canApprove()=staleMass.isEmpty() && result?.trial?.same==false && !retry && !pendingRub &&
+    fun canApprove()=changedPlacements.isEmpty() && staleMass.isEmpty() && result?.trial?.same==false && !retry && !pendingRub &&
         coverage().let {it.errors==0 && (!strict || it.missing==0)} &&
         (!requireMetres || lengthCoverage().outstanding.isEmpty())
     fun readyToApply()=approved && canApprove()
@@ -237,6 +274,8 @@ class MigrationForm {
         editingOptions=false
         linePlaces=emptyMap()
         rollPlaces=emptyMap()
+        placedProducts=emptyMap()
+        changedPlacements=emptyMap()
         confirmedMass=emptyMap()
         staleMass=emptyMap()
         raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList()
@@ -254,7 +293,7 @@ class MigrationForm {
                 ?: throw ImportIssue("Проверьте год записей. Укажите четыре цифры или оставьте поле пустым.")
         }
         return Cutover(parseDate(day),archiveYear,place,zone.trim(),map,ignored,edits,loans,rublesByLine(),confirmedMass,confirmedGaps,
-            if(pm) emptyMap() else linePlaces,if(pm) emptyMap() else rollPlaces)
+            if(pm) emptyMap() else linePlaces,if(pm) emptyMap() else rollPlaces,if(pm) emptyMap() else placedProducts)
     }
 }
 @Composable
@@ -415,6 +454,8 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit,db:PilotDb?
             if(form.requireMetres && lengths.outstanding.isNotEmpty())
                 Text("Осталось строк · "+lengths.outstanding.size+". В сверке наличия укажите метры в скобках после веса только там, где длина известна.")
         }
+        if(edit && !form.retry && form.changedPlacements.isNotEmpty())
+            PlacementReview(form,migration,recheck)
         if(edit && !form.retry && form.staleMass.isNotEmpty()) key(migration,form.staleMass) {
             Text("Повторная сверка расхода · "+form.staleMass.size,color=MaterialTheme.colorScheme.error)
             Text("Сведения изменились. Прежние подтверждения сняты. Сравните каждую запись перед переносом.")

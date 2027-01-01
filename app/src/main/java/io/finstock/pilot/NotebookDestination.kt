@@ -7,6 +7,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 @Composable
 internal fun NotebookDestination(form:MigrationForm,stage:MigrationTrial,line:Int,item:NotebookCount,recheck:()->Unit) {
     val focus=LocalFocusManager.current
+    if(line in form.changedPlacements) {
+        Text("Проверьте склад в разделе «Изменились позиции» · строка № "+line)
+        return
+    }
     val custom=form.linePlaces[line]
     var expanded by remember(stage,line,custom) {mutableStateOf(false)}
     Text("Склад строки "+line+" · "+item.warehouse)
@@ -47,4 +51,44 @@ internal fun NotebookDestination(form:MigrationForm,stage:MigrationTrial,line:In
     if(selected!=null && placement?.sites?.containsKey(selected)==true)
         TextButton({applyPlace(null)}) {Text("Вернуть склад строки · "+default)}
     if(selected==null && (custom!=null || placement!=null)) TextButton({applyPlace(null)}) {Text("Вернуть склад по умолчанию · "+form.place.trim())}
+}
+
+@Composable
+internal fun PlacementReview(form:MigrationForm,stage:MigrationTrial,recheck:()->Unit) {
+    Text("Изменились позиции · "+form.changedPlacements.size,color=MaterialTheme.colorScheme.error)
+    Text("Сравните товары до переноса. Старые назначения показаны в пробе. Для выгрузки и переноса подтвердите их или верните склад по умолчанию.")
+    key(stage,form.changedPlacements) {
+        ReportPage(form.changedPlacements.keys.sorted()) {line->
+            val current=stage.counts.getValue(line)
+            val old=form.changedPlacements.getValue(line)
+            Text("Строка № "+line+" · было "+old.name)
+            Text("Сейчас · "+current.productName+" · "+current.summary())
+            if(current.rollWarehouses.isEmpty()) Text("Склад · "+current.warehouse)
+            else ReportPage(current.amounts.indices.toList()) {i->Text(current.rollText(i))}
+            OutlinedButton({form.keepPlacement(stage,line)}) {Text("Сохранить размещение · № "+line)}
+            TextButton({form.resetPlacement(line);recheck()}) {
+                Text("На склад «"+form.place.trim()+"» · вся строка № "+line)
+            }
+        }
+    }
+}
+
+// A failed recalculation can leave no usable preview (for instance, after
+// reopening options with an obsolete roll sequence). Allow per-line recovery.
+@Composable
+internal fun RetryPlacements(form:MigrationForm,recheck:()->Unit) {
+    val assigned=(form.linePlaces.keys+form.rollPlaces.keys).sorted()
+    if(form.pm || assigned.isEmpty()) return
+    var show by remember(assigned) {mutableStateOf(false)}
+    TextButton({show=!show}) {Text(if(show) "Скрыть назначения" else "Проверить назначения складов")}
+    if(show) {
+        Text("Если изменился порядок рулонов или склад закрыт, снимите назначение только с нужной строки и повторите пробу.")
+        ReportPage(assigned) {line->
+            Text("Строка № "+line+" · "+(form.linePlaces[line] ?: form.place.trim()))
+            form.rollPlaces[line]?.let {plan->
+                ReportPage(plan.sites.keys.sorted()) {i->Text("Рулон № "+(i+1)+" · "+plan.sites.getValue(i))}
+            }
+            TextButton({form.resetPlacement(line);recheck()}) {Text("Сбросить склады строки № "+line+" и пересчитать")}
+        }
+    }
 }
