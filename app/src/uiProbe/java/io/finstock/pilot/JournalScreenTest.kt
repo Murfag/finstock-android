@@ -1671,6 +1671,58 @@ class JournalScreenTest {
         ui.onNodeWithText("Налоги и взносы на 31.03.2024").assertDoesNotExist()
     }
 
+    @Test fun loanDebtReportOpensOnlyLinkedPaymentsAndKeepsClosingDateOnReturn() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("loan",1,LOAN,"card","2024-02-01","2024-03-31",
+            "29.02.2024 1500 50\n31.03.2024 500 10")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("loan","Станок","RUB",-200000,c.start,type=LOAN))
+            dao.saveContract(c)
+            for((day,amount) in listOf("2024-02-28" to 60000L,"2024-03-02" to 90000L)) {
+                val row=c.loanSchedule(dao.ledger()).first()
+                dao.settle(c.wallet,1,row.key(amount),day,amount,if(amount==60000L) 2000L else 3000L,
+                    "Часть",reviewedLoan=row)
+            }
+            db.tradeDao().saveParty(Party("buyer","Заказчик",supplier=false,customer=true))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Долги")
+        revealBatch("Покупатель на дату · Все")
+        fun date(index:Int,value:String) {
+            ui.onAllNodes(hasSetTextAction())[index]
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
+                    check(enter(androidx.compose.ui.text.AnnotatedString(value)))
+                }
+        }
+        date(0,"01.03.2024")
+        date(1,"01.03.2024")
+        tapBatch("Рассчитать")
+        revealBatch("Банковские кредиты на 01.03.2024")
+        revealBatch("В том числе просрочено · 900,00 RUB")
+        revealBatch("Первый непогашенный срок · 29.02.2024 · 900,00 RUB")
+        tapBatch("Станок · график кредита")
+        revealBatch("Остаток основного долга · 1400,00 RUB")
+        ui.onNodeWithText("02.03.2024 · основной долг 900,00 RUB · проценты и комиссия 30,00 RUB").assertDoesNotExist()
+        tapBatch("28.02.2024 · основной долг 600,00 RUB · проценты и комиссия 20,00 RUB")
+        revealBatch("Платёж по кредиту от 28.02.2024")
+        revealBatch("Проценты и комиссия · 20,00 RUB")
+        tapBatch("Назад")
+        revealBatch("Не хватало в срок · 900,00 RUB")
+        tapBatch("Назад")
+        revealBatch("Банковские кредиты на 01.03.2024")
+        date(1,"02.03.2024")
+        tapBatch("Рассчитать")
+        revealBatch("Первый непогашенный срок · 31.03.2024 · 500,00 RUB")
+        tapBatch("Покупатель на дату · Все")
+        tapBatch("Заказчик")
+        tapBatch("Рассчитать")
+        revealBatch("Покупатели на 02.03.2024")
+        ui.onNodeWithText("Банковские кредиты на 02.03.2024").assertDoesNotExist()
+    }
+
     @Test fun cardDebtReportOpensOnlyCreditsThroughClosingAndRetainsDate() {
         val db=(ui.activity.application as PilotApplication).db
         val c=Contract("cc",1,CREDIT,"card","2024-01-01","2024-01-31",minimumDue=35000,

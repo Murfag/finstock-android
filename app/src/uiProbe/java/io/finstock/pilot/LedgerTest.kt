@@ -477,6 +477,64 @@ class LedgerTest {
         }
     }
 
+    @Test fun bankLoanCalendarKeepsCurrenciesAndUnknownTermsSeparateAndUsesLatestVersion() {
+        val start="2024-01-01"
+        val before="2024-02-01"
+        val rub=Wallet("r","Первый","RUB",-10000,start,type=LOAN)
+        val usd=Wallet("u","Второй","USD",-5000,start,type=LOAN)
+        val extra=Wallet("other","Без графика","RUB",0,start,type=LOAN)
+        val old=Contract("r",1,LOAN,"source",start,"2024-05-31","31.05.2024 100 10")
+        val current=old.copy(version=2,terms="01.02.2024 60 4\n31.05.2024 40 2")
+        val second=old.copy(wallet="u",other="dollars",terms="31.01.2024 50 2")
+        val empty=old.copy(wallet="other",terms="")
+        val wallets=listOf(rub,usd,extra,rub.copy(id="archived",archived=true),rub.copy(id="later"),
+            Wallet("source","Банк","RUB",0,start),Wallet("dollars","Наличные","USD",0,start))
+        val history=listOf(current,second,empty,old,old.copy(wallet="archived"),
+            old.copy(wallet="later",start="2024-04-01"))
+        val book=Ledger(wallets,emptyList(),null,contracts=history)
+        val rows=book.bankLoans(before)
+        check(rows.map {it.wallet.currency}==listOf("USD","RUB","RUB"))
+        check(rows.map {it.contract}==listOf(second,current,empty))
+        check(rows[0].cutoff!!.overdue==5000L.toBigInteger())
+        check(rows[1].cutoff!!.dueToday==6000L.toBigInteger() && rows.last().cutoff==null)
+        check(rows[1].cutoff!!.plannedInterest==600L.toBigInteger())
+        check(rows[1].cutoff!!.rows==current.loanCutoff(book,before).rows)
+        val schedule=book.loanTables(before).single()
+        check(schedule.name==BANK_SCHEDULE && schedule.rows.size==4)
+        val unknown=schedule.rows.last()
+        check(unknown[2]==null && unknown[1]=="Нужны данные договора" && loanPrintLabel(BANK_SCHEDULE,unknown).contains("Без графика"))
+        check(book.bankLoans("2023-12-31").isEmpty())
+    }
+
+    @Test fun bankLoanCalendarReconcilesLatePaymentExcessAndCancellationWithoutOffsettingNextDate()=runBlocking {
+        open("calendar-revision").use {db->
+            val dao=db.journal()
+            val due="2024-02-29"
+            val paid="2024-03-01"
+            val c=Contract("loan",1,LOAN,"bank","2024-02-01","2024-03-31",
+                "29.02.2024 1500 50\n31.03.2024 500 10")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-200000,c.start,type=LOAN),
+                Wallet("bank","Банк","RUB",250000,c.start))
+            dao.saveContract(c)
+            dao.settle("loan",1,due,paid,150000,5000,"")
+            val change=c.copy(version=2,terms="29.02.2024 1400 40\n31.03.2024 500 10")
+            dao.saveContract(change)
+            val book=dao.ledger()
+            val earlier=requireNotNull(book.bankLoans(due).single().cutoff)
+            check(earlier.dueToday==140000L.toBigInteger() && earlier.earliestOpen?.plan?.date==due)
+            val now=requireNotNull(book.bankLoans(paid).single().cutoff)
+            check(now.excess==10000L.toBigInteger() && now.outstanding==50000L.toBigInteger())
+            check(now.earliestOpen?.plan?.date==c.end && now.missed.single().completed==paid)
+            val line=book.loanTables(paid).first().rows.first()
+            check(line[7]=="40.00" && line[9]=="50.00" && line[10]=="1400.00")
+            check(line[11]==paid && line[12]=="100.00" && line[13]=="2")
+            check(dao.commit(now.rows.first().payments.single().edit(),true))
+            val after=dao.ledger()
+            check(after.loanTables(paid).single().rows.first()[2]=="1400.00")
+            check(after.bankLoans(paid).single().cutoff!!.fees.signum()==0)
+        }
+    }
+
     @Test fun loanCutoffCountsOnlyLinkedPrincipalAndSkipsPrepaidNextDate()=runBlocking {
         open("loan-prepaid").use {db->
             val dao=db.journal()

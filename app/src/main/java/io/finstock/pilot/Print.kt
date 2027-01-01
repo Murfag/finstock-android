@@ -233,6 +233,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         table("За отправку сейчас",a.carrierDues)
     }
     if(client.isEmpty()) {
+        sheets.addAll(a.book.loanTables(last))
         val cards=a.book.cardCalendar(last)
         if(cards.isNotEmpty()) {
             sheets.add(cardTable(last,cards))
@@ -352,6 +353,8 @@ fun printReport(s:Snapshot):ByteArray {
             "Минуты" -> "Работа, основание и комментарий"
             "Количество" -> "Показатель и единица измерения"
             "Сумма" -> "Карта, выписка и срок · суммы не складывать"
+            "Остаток долга" -> "Кредит и срок · основной долг на дату"
+            "Основной долг" -> "Кредит и срок · платежи по графику"
             else -> "Статья и документ"
         }
         canvas.drawText(description,112f,y+4,header)
@@ -382,6 +385,7 @@ fun printReport(s:Snapshot):ByteArray {
             if(rows.isEmpty()) title(table)
             for((i,line) in rows.withIndex()) {
                 val label=if(table.name==STOCK_PIECES) physicalStockLabel(line)
+                else if(table.name==BANK_SCHEDULE || table.name==BANK_PAYMENTS) loanPrintLabel(table.name,line)
                 else if(table.name==CARD_DAYS) {
                     listOfNotNull(line[4],line[3],"выписка "+line[5],"с начала выписки "+line[6],
                         line[8]?.let {"обязательный платёж · "+it},

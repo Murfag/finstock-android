@@ -66,6 +66,12 @@ object Exchange {
         val header=table.columns[column]
         if(numeric(header,value)) return value
         if(table.name==CARD_DAYS && header=="С начала выписки" && money.matches(value)) return value
+        val loanMoney=when(table.name) {
+            BANK_SCHEDULE -> column==2 || column in 6..10 || column==12
+            BANK_PAYMENTS -> column==2 || column==6
+            else -> false
+        }
+        if(loanMoney && money.matches(value)) return value
         val measure=table.name==STOCK_PIECES && (column in 5..7 || column==10) ||
             productionMeasures[table.name]?.contains(header)==true ||
             table.name=="Рулоны" && (header=="Вес, кг" || header=="Длина, м")

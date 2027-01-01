@@ -14,7 +14,6 @@ internal fun LoanCutoffScreen(contract:Contract,book:Ledger,account:Wallet) {
     val focus=LocalFocusManager.current
     var through by rememberSaveable {mutableStateOf(maxOf(contract.start,LocalDate.now().toString()))}
     var input by rememberSaveable {mutableStateOf(dateLabel(through))}
-    var missedOnly by rememberSaveable {mutableStateOf(false)}
     val parsed=runCatching {parseDate(input)}.getOrNull()
     val valid=parsed!=null && parsed>=contract.start
     Text(account.name+" · график на дату",style=MaterialTheme.typography.titleLarge)
@@ -32,6 +31,13 @@ internal fun LoanCutoffScreen(contract:Contract,book:Ledger,account:Wallet) {
         LinearProgressIndicator()
         return
     }
+    LoanBreakdown(contract,account,report)
+}
+
+@Composable
+internal fun LoanBreakdown(contract:Contract,account:Wallet,report:LoanCutoff,open:((Posted)->Unit)?=null) {
+    val through=report.through
+    var missedOnly by rememberSaveable(through,contract.wallet) {mutableStateOf(false)}
     fun money(n:BigInteger)=n.toBigDecimal(2).toPlainString().replace('.',',')+" "+account.currency
     Text("По "+dateLabel(through)+" включительно · версия договора "+contract.version)
     Text("Учтены привязанные платежи с последними исправлениями. Остаток счёта может отличаться.")
@@ -42,6 +48,8 @@ internal fun LoanCutoffScreen(contract:Contract,book:Ledger,account:Wallet) {
     report.next?.let {Text("Следующий срок · "+dateLabel(it.plan.date)+" · "+money(it.outstanding))}
     Text("Погашено по операциям · "+money(report.paid))
     Text("Проценты и комиссии · "+money(report.fees))
+    Text("План процентов по всему графику · "+money(report.plannedInterest))
+    Text("Проценты в графике указаны по договору. В платеже проценты и комиссия записаны одной суммой.")
     if(report.excess.signum()>0)
         Text("Сверх графика · "+money(report.excess)+". Излишек не переносится на другие сроки.")
     if(report.later>0) Text("Платежей после выбранной даты · "+report.later+". Они исключены из сверки.")
@@ -51,6 +59,8 @@ internal fun LoanCutoffScreen(contract:Contract,book:Ledger,account:Wallet) {
         ReportPage(if(missedOnly) report.missed else report.rows) {line->
             HorizontalDivider()
             Text("Срок "+dateLabel(line.plan.date)+" · план "+money(line.plan.principal.toBigInteger()))
+            Text("План процентов · "+money(line.plan.interest.toBigInteger())+
+                " · проценты и комиссии по операциям · "+money(line.fees))
             Text("Зачислено · "+money(line.paid)+" · осталось "+money(line.outstanding))
             line.gapAtDue?.let {Text("Не хватало в срок · "+money(it.toBigInteger()))}
             line.completed?.let {day->
@@ -60,9 +70,31 @@ internal fun LoanCutoffScreen(contract:Contract,book:Ledger,account:Wallet) {
             if(line.excess.signum()>0) Text("Излишек по строке · "+money(line.excess))
             if(line.later>0) Text("Исключено более поздних платежей · "+line.later)
             for(entry in line.payments) {
-                Text(dateLabel(entry.revision.day)+" · основной долг "+money(requireNotNull(entry.received).toBigInteger())+
-                    " · проценты и комиссия "+money(entry.fee.toBigInteger()))
+                val label=dateLabel(entry.revision.day)+" · основной долг "+money(requireNotNull(entry.received).toBigInteger())+
+                    " · проценты и комиссия "+money(entry.fee.toBigInteger())
+                if(open==null) Text(label) else TextButton({open(entry)}) {Text(label)}
             }
         }
     }
+}
+
+@Composable
+internal fun BankLoanSummary(loan:BankLoan,open:()->Unit) {
+    val report=loan.cutoff
+    if(report==null) {
+        Text(loan.wallet.name+" · нужны данные договора")
+        return
+    }
+    fun amount(value:BigInteger)=value.toBigDecimal(2).toPlainString().replace('.',',')+" "+loan.wallet.currency
+    TextButton(open) {Text(loan.wallet.name+" · график кредита")}
+    Text("Основной долг · "+amount(report.outstanding))
+    if(report.overdue.signum()>0) Text("В том числе просрочено · "+amount(report.overdue))
+    val first=report.earliestOpen
+    if(first==null) Text("Основной долг по графику погашен")
+    else {
+        Text("Первый непогашенный срок · "+dateLabel(first.plan.date)+" · "+amount(first.outstanding))
+        Text("Проценты по плану за этот срок · "+amount(first.plan.interest.toBigInteger()))
+        Text("Уже внесено процентов и комиссий за этот срок · "+amount(first.fees))
+    }
+    if(report.excess.signum()>0) Text("Сверх графика · "+amount(report.excess))
 }

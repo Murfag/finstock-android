@@ -93,6 +93,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
     var group by remember {mutableStateOf((resume as? CashExport)?.group ?: "Категория")}
     var mode by remember {mutableStateOf(resume?.section ?: "Бизнес")}
     var details by remember {mutableStateOf<List<Figure>?>(null)}
+    var bankLoan by remember {mutableStateOf<BankLoan?>(null)}
     var statement by remember {mutableStateOf<StatementReview?>(null)}
     var creditEntry by remember {mutableStateOf<Posted?>(null)}
     var doc by remember {mutableStateOf<Figure?>(null)}
@@ -135,6 +136,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
         if(details!=null) timing.cancel()
         if(branchChoices!=null) {holder.removeState("choose-branch");branchChoices=null}
         else if(creditEntry!=null) {holder.removeState("payment");creditEntry=null}
+        else if(bankLoan!=null) {holder.removeState("bank-loan");bankLoan=null}
         else if(statement!=null) {holder.removeState("statement");statement=null}
         else if(doc!=null) {holder.removeState("entry");doc=null}
         else if(details!=null) {holder.removeState("list");details=null} else close()
@@ -143,6 +145,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
     // Keep completed sections when showing a document. Rebuild them on
     // filter, section or snapshot changes, not on the back gesture.
     val taxRows=remember(model,mode,applied) {ReportLoad<List<TaxClosing>>()}
+    val bankLoanRows=remember(model,mode,applied) {ReportLoad<List<BankLoan>>()}
     val cardRows=remember(model,mode,applied) {ReportLoad<List<StatementReview>>()}
     val accountRows=remember(model,mode,applied) {ReportLoad<List<WalletPeriod>>()}
     var cashFilter by remember {mutableStateOf((resume as? CashExport)?.filter ?: CashSelection())}
@@ -165,6 +168,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
         showTiming->"timing"
         branchChoices!=null->"choose-branch"
         creditEntry!=null->"payment"
+        bankLoan!=null->"bank-loan"
         statement!=null->"statement"
         doc!=null->"entry"
         rows!=null->"list"
@@ -173,7 +177,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
         Sheet {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 TextButton({back()}) {Text("Назад")}
-                if(!showTiming && branchChoices==null && doc==null && statement==null && creditEntry==null)
+                if(!showTiming && branchChoices==null && doc==null && statement==null && bankLoan==null && creditEntry==null)
                     TextButton({showTiming=true},enabled=!busy && model!=null && timing.pending==null) {Text("Время отклика")}
             }
             if(showTiming) {
@@ -193,6 +197,18 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
             if(busy) LinearProgressIndicator()
             if(a==null) {if(!busy) Button({refresh()}) {Text("Повторить")};return@Sheet}
             val s=a.sales
+            val selectedLoan=bankLoan
+            if(selectedLoan!=null) {
+                val payment=creditEntry
+                Text(selectedLoan.wallet.name+" · график кредита",style=MaterialTheme.typography.titleLarge)
+                if(payment==null) LoanBreakdown(selectedLoan.contract,selectedLoan.wallet,requireNotNull(selectedLoan.cutoff)) {
+                    creditEntry=it
+                } else {
+                    Text("Платёж по кредиту от "+dateLabel(payment.revision.day))
+                    CashDocumentDetails(a.book,payment,"Проценты и комиссия")
+                }
+                return@Sheet
+            }
             val card=statement
             val purchasePayment=creditEntry
             if(card==null && purchasePayment!=null) {
@@ -714,6 +730,22 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                         }
                         val closed=positions.orEmpty().filter {it.closing==0L}.map {it.figure()}
                         if(closed.isNotEmpty()) metric("ИП · Закрыто за период",closed)
+                    }
+                    if(client.isBlank() && a.book.contracts.any {it.type==LOAN}) {
+                        val cutoff=range.endInclusive
+                        val loans by bankLoanRows.read(cutoff) {
+                            withContext(Dispatchers.Default) {a.book.bankLoans(cutoff)}
+                        }
+                        val current=loans
+                        if(current==null) LinearProgressIndicator()
+                        else if(current.isNotEmpty()) {
+                            Text("Банковские кредиты на "+last,style=MaterialTheme.typography.titleMedium)
+                            Text("Учтены платежи с начала договора по выбранный день. Остаток основного долга не включает проценты и комиссии.")
+                            key("bank-loans",cutoff) {
+                                ReportPage(current) {row->BankLoanSummary(row) {bankLoan=row}}
+                            }
+                            HorizontalDivider()
+                        }
                     }
                     if(client.isBlank() && a.book.contracts.any {it.type==CREDIT}) {
                         val cutoff=range.endInclusive

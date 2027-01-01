@@ -30,9 +30,12 @@ data class InstallmentReview(
 // Construct once for the whole schedule. Every receipt belongs to exactly one
 // date, regardless of the date of payment or changes in the repayment account.
 internal fun Contract.loanSchedule(book:Ledger):List<InstallmentReview> {
+    return loanSchedule(book.live.associateBy {it.revision.document},book.settlements.filter {it.wallet==wallet})
+}
+
+private fun Contract.loanSchedule(live:Map<String,Posted>,linksForAccount:List<Settlement>):List<InstallmentReview> {
     require(type==LOAN)
-    val live=book.live.associateBy {it.revision.document}
-    val links=book.settlements.filter {it.wallet==wallet}.groupBy {it.statementEnd}
+    val links=linksForAccount.groupBy {it.statementEnd}
     return schedule().map {plan->
         val parts=links[plan.date].orEmpty()
         val payments=parts.mapNotNull {live[it.document]}.sortedWith(
@@ -74,13 +77,19 @@ internal class LoanCutoff(val through:String,val rows:List<LoanCutoffRow>) {
     val fees=rows.sumOf {it.fees}
     val excess=rows.sumOf {it.excess}
     val later=rows.sumOf {it.later}
+    val earliestOpen=rows.firstOrNull {it.outstanding.signum()>0}
+    val plannedInterest=rows.sumOf {it.plan.interest.toBigInteger()}
     val next=rows.firstOrNull {it.plan.date>through && it.outstanding.signum()>0}
     val missed=rows.filter {(it.gapAtDue ?: 0L)>0L}
 }
 
 internal fun Contract.loanCutoff(book:Ledger,through:String):LoanCutoff {
     require(java.time.LocalDate.parse(through).toString()==through && through>=start)
-    return LoanCutoff(through,loanSchedule(book).map {row->
+    return loanSchedule(book).asOf(through)
+}
+
+private fun List<InstallmentReview>.asOf(through:String):LoanCutoff {
+    return LoanCutoff(through,map {row->
         val entries=row.payments.takeWhile {it.revision.day<=through}
         val principal=row.plan.principal.toBigInteger()
         var total=BigInteger.ZERO
@@ -95,4 +104,23 @@ internal fun Contract.loanCutoff(book:Ledger,through:String):LoanCutoff {
             (principal-total).max(BigInteger.ZERO),(total-principal).max(BigInteger.ZERO),
             row.deadlineGap.takeIf {row.plan.date<=through},completed)
     })
+}
+
+internal data class BankLoan(val wallet:Wallet,val contract:Contract,val cutoff:LoanCutoff?)
+
+// Use the latest version even for a past date, just as in the contract screen.
+// Index the entire journal only once for all active loan accounts.
+internal fun Ledger.bankLoans(through:String):List<BankLoan> {
+    require(java.time.LocalDate.parse(through).toString()==through)
+    val accounts=wallets.filterNot {it.archived || it.isLoanSettlement}.associateBy {it.id}
+    val active=contracts.groupBy {it.wallet}.values.map {rows->rows.maxBy {it.version}}
+        .filter {it.type==LOAN && it.wallet in accounts && it.start<=through}
+    if(active.isEmpty()) return emptyList()
+    val receipts=live.associateBy {it.revision.document}
+    val links=settlements.groupBy {it.wallet}
+    return active.map {c->
+        val report=if(c.terms.isBlank()) null else c.loanSchedule(receipts,links[c.wallet].orEmpty()).asOf(through)
+        BankLoan(accounts.getValue(c.wallet),c,report)
+    }.sortedWith(compareBy<BankLoan> {it.cutoff?.earliestOpen?.plan?.date ?: "9999-12-31"}
+        .thenBy {it.wallet.name}.thenBy {it.wallet.id})
 }

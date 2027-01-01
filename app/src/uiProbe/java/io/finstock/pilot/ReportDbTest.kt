@@ -786,6 +786,57 @@ class ReportDbTest {
         }
     }
 
+    @Test fun bankLoanExportSeparatesInstalmentsFromPaymentsAndVerifiesExactCells()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dao=db.journal()
+            val c=Contract("loan",1,LOAN,"bank","2024-02-01","2024-03-31",
+                "29.02.2024 1500 50\n31.03.2024 500 10")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-200000,c.start,type=LOAN),
+                Wallet("bank","Банк","RUB",250000,c.start))
+            db.catalogDao().seed()
+            db.tradeDao().saveParty(Party("buyer","Клиент",supplier=false,customer=true))
+            dao.saveContract(c)
+            suspend fun pay(day:String,principal:Long,fee:Long) {
+                val state=c.loanSchedule(dao.ledger()).first()
+                dao.settle(c.wallet,1,state.key(principal),day,principal,fee,"Часть",reviewedLoan=state)
+            }
+            pay("2024-02-28",60000,2000)
+            pay("2024-03-02",90000,3000)
+            val saved=db.exportAll()
+            val a=db.analytics()
+            fun report(day:String,client:String="")=statementRows(a,day,day,methods.first(),client)
+            val early=report("2024-02-27")
+            check(early.sheets.none {it.name==BANK_PAYMENTS})
+            check(early.table(BANK_SCHEDULE).rows.all {it[10]==null})
+            val due=report("2024-03-01")
+            val line=due.table(BANK_SCHEDULE).rows.first()
+            check(line.take(6)==listOf("2024-03-01","Просрочено","900.00","RUB","Кредит","2024-02-29"))
+            check(line.slice(6..11)==listOf("1500.00","50.00","600.00","20.00","900.00",null))
+            check(due.table(BANK_PAYMENTS).rows.single()[0]=="2024-02-28")
+            val later=report("2024-03-02")
+            val plan=later.table(BANK_SCHEDULE)
+            val money=later.table(BANK_PAYMENTS)
+            check(plan.rows.size==2 && money.rows.size==2 && money.rows.map {it[7]}.distinct().size==2)
+            check(plan.rows.first()[2]=="0.00" && plan.rows.first()[11]=="2024-03-02")
+            check(money.rows.map {it[6]}==listOf("20.00","30.00"))
+            check(loanPrintLabel(BANK_SCHEDULE,line).contains("не хватало в срок 900.00"))
+            check(loanPrintLabel(BANK_PAYMENTS,money.rows.first()).contains("проценты и комиссии 20.00"))
+            check(Exchange.reportNumber(plan,7,"50.00")=="50.00")
+            check(Exchange.reportNumber(plan,7,"1234567890123.01")==null)
+            check(Exchange.reportNumber(money,7,"12.00")==null)
+            for(file in listOf(early,due,later)) Exchange.checkReport(Exchange.write(file,true),file)
+            val corrupted=later.copy(sheets=later.sheets.map {sheet->
+                if(sheet.name!=BANK_PAYMENTS) sheet else sheet.copy(rows=sheet.rows.map {row->
+                    row.mapIndexed {column,value->if(column==6) "99.00" else value}
+                })
+            })
+            val failure=runCatching {Exchange.checkReport(Exchange.write(corrupted,true),later)}.exceptionOrNull()
+            check(failure is ImportIssue && failure.message.orEmpty().contains("G2"))
+            check(report(c.end,"buyer").sheets.none {it.name==BANK_SCHEDULE || it.name==BANK_PAYMENTS})
+            check(db.exportAll()==saved)
+        }
+    }
+
     @Test fun cardReportPreservesCutoffAndOmitsBankDataWhenFilteringCustomers()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
             val dao=db.journal()

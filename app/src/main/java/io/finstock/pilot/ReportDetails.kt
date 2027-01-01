@@ -219,7 +219,7 @@ internal fun DetailRows(rows:List<Figure>,method:String=methods.first(),open:(Fi
 }
 
 @Composable
-internal fun CashDocumentDetails(book:Ledger,row:Posted) {
+internal fun CashDocumentDetails(book:Ledger,row:Posted,feeTitle:String="Комиссия") {
     val r=row.revision
     val from=book.wallets.first {it.id==row.wallet}
     val to=row.target?.let {id->book.wallets.first {it.id==id}}
@@ -236,7 +236,7 @@ internal fun CashDocumentDetails(book:Ledger,row:Posted) {
         Text(to.name+" · +"+display(requireNotNull(row.received))+" "+to.currency)
         row.rateLines(from,to).forEach {Text(it)}
     }
-    if(row.fee>0) Text("Комиссия · "+display(row.fee)+" "+from.currency)
+    if(row.fee>0) Text(feeTitle+" · "+display(row.fee)+" "+from.currency)
     if(r.tags.isNotBlank()) Text("Метки · "+r.tags)
     if(r.note.isNotBlank()) Text(r.note)
     MovementHistory(book,row)
