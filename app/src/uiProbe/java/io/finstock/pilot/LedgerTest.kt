@@ -477,6 +477,123 @@ class LedgerTest {
         }
     }
 
+    @Test fun loanCutoffCountsOnlyLinkedPrincipalAndSkipsPrepaidNextDate()=runBlocking {
+        open("loan-prepaid").use {db->
+            val dao=db.journal()
+            val c=Contract("loan",1,LOAN,"bank","2024-02-01","2024-03-31",
+                "29.02.2024 1500 50\n31.03.2024 500 10")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-200000,c.start,type=LOAN),
+                Wallet("bank","Банк","RUB",250000,c.start))
+            dao.saveContract(c)
+            val due="2024-02-29"
+            check(dao.commit(Draft(kind=2,wallet="bank",target="loan",day=c.start,amount="1500",fee="50")))
+            val before=dao.ledger()
+            check(c.loanCutoff(before,c.start).paid.signum()==0)
+            dao.matchLoanTransfer(dao.loanTransfers(c,due).single())
+            val after=dao.ledger()
+            val report=c.loanCutoff(after,c.start)
+            check(before.balances==after.balances)
+            check(report.paid==150000L.toBigInteger() && report.fees==5000L.toBigInteger())
+            check(report.upcoming==50000L.toBigInteger() && report.next?.plan?.date==c.end)
+            check(report.rows.first().completed==c.start && report.rows.first().gapAtDue==null)
+            check(c.loanCutoff(after,due).missed.isEmpty())
+            dao.matchLoanTransfer(dao.loanTransfers(c,due).single())
+            check(c.loanCutoff(dao.ledger(),c.start).rows==c.loanCutoff(before,c.start).rows)
+        }
+    }
+
+    @Test fun loanCutoffDistinguishesDueDayArrearsLateCompletionAndCancelledMoney()=runBlocking {
+        open("loan-cutoff").use {db->
+            val dao=db.journal()
+            val due="2024-02-29"
+            val later="2024-03-02"
+            val c=Contract("loan",1,LOAN,"bank","2024-02-01","2024-03-31",
+                "29.02.2024 1500 50\n31.03.2024 500 10")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-200000,c.start,type=LOAN),
+                Wallet("bank","Банк","RUB",250000,c.start))
+            dao.saveContract(c)
+            suspend fun part(day:String,amount:Long,charge:Long) {
+                val state=c.loanSchedule(dao.ledger()).first()
+                dao.settle(c.wallet,1,state.key(amount),day,amount,charge,"Часть",reviewedLoan=state)
+            }
+            part(later,90000,3000)
+            part(due,40000,1000)
+            part(due,20000,1000)
+            val book=dao.ledger()
+            check(runCatching {c.loanCutoff(book,"2024-01-31")}.isFailure)
+            val early=c.loanCutoff(book,"2024-02-28")
+            check(early.later==3 && early.paid.signum()==0 && early.missed.isEmpty())
+            check(early.rows.all {it.gapAtDue==null && it.completed==null})
+            val today=c.loanCutoff(book,due)
+            check(today.dueToday==90000L.toBigInteger() && today.overdue.signum()==0)
+            check(today.upcoming==50000L.toBigInteger() && today.next?.plan?.date==c.end)
+            check(today.paid==60000L.toBigInteger() && today.fees==2000L.toBigInteger())
+            check(today.later==1 && today.missed.single().gapAtDue==90000L)
+            val overdue=c.loanCutoff(book,"2024-03-01")
+            check(overdue.overdue==90000L.toBigInteger() && overdue.dueToday.signum()==0)
+            check(overdue.outstanding==140000L.toBigInteger())
+            val closed=c.loanCutoff(book,later)
+            check(closed.missed.single().completed==later && closed.missed.single().gapAtDue==90000L)
+            check(closed.later==0 && closed.fees==5000L.toBigInteger() && closed.overdue.signum()==0)
+            check(closed.outstanding==50000L.toBigInteger())
+            val change=c.copy(version=2,terms="29.02.2024 1300 50\n31.03.2024 500 10")
+            dao.saveContract(change)
+            val revised=change.loanCutoff(dao.ledger(),later)
+            check(revised.excess==20000L.toBigInteger() && revised.outstanding==50000L.toBigInteger())
+            check(dao.commit(closed.rows.first().payments.last().edit(),true))
+            val cancelled=change.loanCutoff(dao.ledger(),later)
+            check(cancelled.missed.single().completed==null && cancelled.later==0)
+            check(cancelled.overdue==70000L.toBigInteger() && cancelled.outstanding==120000L.toBigInteger())
+            val code=JournalBackup.recoveryCode()
+            val file=FullBackup.open(FullBackup.seal(db.exportAll(),code),code)
+            open("loan-cutoff-copy").use {copy->
+                copy.replace(copy.inspect(file))
+                val restored=change.loanCutoff(copy.journal().ledger(),later)
+                fun normalized(report:LoanCutoff)=report.rows.map {line->
+                    line.copy(payments=line.payments.map {it.copy(creation=0)})
+                }
+                check(normalized(restored)==normalized(cancelled))
+            }
+        }
+    }
+
+    @Test fun restoreCannotHideLiveLoanPaymentByDroppingItsDueDate()=runBlocking {
+        open("loan-current").use {db->
+            val dao=db.journal()
+            val due="2024-02-29"
+            val c=Contract("loan",1,LOAN,"bank","2024-02-01","2024-03-31",
+                "29.02.2024 1500 50\n31.03.2024 500 10")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-200000,c.start,type=LOAN),
+                Wallet("bank","Банк","RUB",250000,c.start))
+            dao.saveContract(c)
+            dao.settle(c.wallet,1,due,due,150000,5000,"")
+            val changed=c.copy(version=2,terms="31.03.2024 500 10")
+            check(runCatching {dao.saveContract(changed)}.isFailure)
+            dao.saveContract(c.copy(version=2,comment="Вторая версия"))
+            val file=Exchange.read(Exchange.write(db.exportAll()))
+            val bad=file.copy(sheets=file.sheets.map {t->
+                if(t.name!="Contract") t else t.copy(rows=t.rows.map {row->
+                    if(row[t.columns.indexOf("version")]!="2") row else
+                        row.toMutableList().apply {set(t.columns.indexOf("terms"),changed.terms)}
+                })
+            })
+            check(bad!=file)
+            open("loan-current-check").use {target->
+                val original=target.exportAll()
+                val issue=runCatching {target.inspect(bad)}.exceptionOrNull()
+                check(issue is ImportIssue && "Settlement" in issue.detail && "29.02.2024" in issue.detail)
+                check(target.exportAll().sheets==original.sheets)
+                target.replace(target.inspect(file))
+                check(c.loanCutoff(target.journal().ledger(),due).dueToday.signum()==0)
+            }
+            val payment=c.loanSchedule(dao.ledger()).first().payments.single()
+            check(dao.commit(payment.edit(),true))
+            dao.saveContract(changed.copy(version=3))
+            val released=Exchange.read(Exchange.write(db.exportAll()))
+            check(db.inspect(released).same)
+        }
+    }
+
     @Test fun loanJournalEditShowsDeadlineAndRejectsStalePaymentOrContract()=runBlocking {
         open("loan-edit-review").use {db->
             val dao=db.journal()
@@ -512,6 +629,9 @@ class LedgerTest {
             check(dao.commitTransferChange(change,false,fresh))
             val adjusted=review()
             check(adjusted.row.principalLeft==10000L && adjusted.row.deadlineGap==60000L)
+            val onTime=c.loanCutoff(dao.ledger(),due)
+            check(onTime.later==1 && onTime.dueToday==60000L.toBigInteger())
+            check(c.loanCutoff(dao.ledger(),change.day).overdue==10000L.toBigInteger())
             check(adjusted.row.charges.toLong()==4000L)
             val cancel=adjusted.original.edit()
             val removal=adjusted.impact(cancel,true)

@@ -1433,6 +1433,47 @@ class JournalScreenTest {
         }
     }
 
+    @Test fun loanCutoffIsReadOnlyAndCanRevisitPaidLateInstalments() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("card",1,LOAN,"source","2024-02-01","2024-02-29","29.02.2024 1500 50")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("source","Источник","RUB",250000,c.start))
+            dao.saveContract(c)
+            for((day,value) in listOf(c.end to 60000L,"2024-03-02" to 90000L)) {
+                val state=c.loanSchedule(dao.ledger()).single()
+                dao.settle(c.wallet,1,state.key(value),day,value,if(day==c.end) 2000L else 3000L,
+                    "Часть",reviewedLoan=state)
+            }
+        }
+        click("Настройки")
+        tapBatch("Банковские продукты")
+        tapBatch("Долг по графику на дату")
+        fun date(value:String) {
+            ui.onNode(hasSetTextAction()).performTextReplacement(value)
+            ui.mainClock.advanceTimeBy(100)
+        }
+        date("31.01.2024")
+        ui.onNodeWithText("Сверить график").assertIsNotEnabled()
+        date("01.03.2024")
+        tapBatch("Сверить график")
+        revealBatch("Просрочено по графику · 900,00 RUB")
+        revealBatch("Проценты и комиссии · 20,00 RUB")
+        revealBatch("Платежей после выбранной даты · 1. Они исключены из сверки.")
+        ui.onNodeWithText("Погасить").assertDoesNotExist()
+        date("02.03.2024")
+        tapBatch("Сверить график")
+        revealBatch("Просрочено по графику · 0,00 RUB")
+        revealBatch("Основной долг по строке погашен 02.03.2024")
+        revealBatch("Не хватало в срок · 900,00 RUB")
+        revealBatch("Проценты и комиссии · 50,00 RUB")
+        tapBatch("Назад")
+        revealBatch("Осталось по строке графика · 0,00 RUB")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.journal().ledger().settlements.size==2)
+        }
+    }
+
     @Test fun loanScreenOffersOnlyRemainingPrincipalAndShowsDeadlineGap() {
         val db=(ui.activity.application as PilotApplication).db
         val c=Contract("card",1,LOAN,"source","2024-02-01","2024-02-29","29.02.2024 1500 50")

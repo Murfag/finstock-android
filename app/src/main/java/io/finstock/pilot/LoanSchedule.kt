@@ -56,3 +56,43 @@ internal fun InstallmentReview.lines(currency:String,today:String):List<String> 
         if(diff.signum()!=0) add("Разница с планом процентов · "+format(diff))
     }
 }
+
+// A historical view of the current schedule and the latest journal revisions.
+// This must never supply a payment amount: a later instalment may already exist.
+internal data class LoanCutoffRow(
+    val plan:Installment,val payments:List<Posted>,val later:Int,val paid:BigInteger,
+    val fees:BigInteger,val outstanding:BigInteger,val excess:BigInteger,
+    val gapAtDue:Long?,val completed:String?
+)
+
+internal class LoanCutoff(val through:String,val rows:List<LoanCutoffRow>) {
+    val outstanding=rows.sumOf {it.outstanding}
+    val overdue=rows.filter {it.plan.date<through}.sumOf {it.outstanding}
+    val dueToday=rows.filter {it.plan.date==through}.sumOf {it.outstanding}
+    val upcoming=outstanding-overdue-dueToday
+    val paid=rows.sumOf {it.paid}
+    val fees=rows.sumOf {it.fees}
+    val excess=rows.sumOf {it.excess}
+    val later=rows.sumOf {it.later}
+    val next=rows.firstOrNull {it.plan.date>through && it.outstanding.signum()>0}
+    val missed=rows.filter {(it.gapAtDue ?: 0L)>0L}
+}
+
+internal fun Contract.loanCutoff(book:Ledger,through:String):LoanCutoff {
+    require(java.time.LocalDate.parse(through).toString()==through && through>=start)
+    return LoanCutoff(through,loanSchedule(book).map {row->
+        val entries=row.payments.takeWhile {it.revision.day<=through}
+        val principal=row.plan.principal.toBigInteger()
+        var total=BigInteger.ZERO
+        var fees=BigInteger.ZERO
+        var completed:String?=null
+        for(entry in entries) {
+            total+=requireNotNull(entry.received).toBigInteger()
+            fees+=entry.fee.toBigInteger()
+            if(completed==null && total>=principal) completed=entry.revision.day
+        }
+        LoanCutoffRow(row.plan,entries,row.payments.size-entries.size,total,fees,
+            (principal-total).max(BigInteger.ZERO),(total-principal).max(BigInteger.ZERO),
+            row.deadlineGap.takeIf {row.plan.date<=through},completed)
+    })
+}

@@ -22,6 +22,10 @@ internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes,rules:RuleBook=approvedR
             require(old.type==c.type && (c.type==CREDIT || old.start==c.start))
         }
     }
+    // Active payments must also be visible under the latest schedule. Validate
+    // amounts against the original contract, independently of revised amounts.
+    val currentLoans=book.contracts.filter {it.type==LOAN}.groupBy {it.wallet}
+        .mapValues {(_,versions)->versions.maxBy {it.version}}
     val loanSlots=mutableMapOf<Pair<String,String>,MutableSet<Int>>()
     val loanTotals=mutableMapOf<Triple<String,Int,String>,Long>()
     val schedules=mutableMapOf<Pair<String,Int>,Map<String,Installment>>()
@@ -43,6 +47,14 @@ internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes,rules:RuleBook=approvedR
                 }
                 c.type==LOAN -> {
                     val scheduled=schedules.getOrPut(key) {c.schedule().associateBy {it.date}}.getValue(p.statementEnd)
+                    if(!latest.revision.voided) {
+                        val active=currentLoans.getValue(c.wallet)
+                        val effective=schedules.getOrPut(active.wallet to active.version) {
+                            active.schedule().associateBy {it.date}
+                        }
+                        if(p.statementEnd !in effective) throw ImportIssue(
+                            "Settlement · в действующем графике нет срока "+dateLabel(p.statementEnd)+" с погашением")
+                    }
                     val amount=requireNotNull(first.received)
                     require(first.wallet==c.other && first.target==c.wallet && amount in 1..scheduled.principal)
                     require(p.forecast==scheduled.interest && p.actual==first.fee)
@@ -139,7 +151,7 @@ internal suspend fun PilotDb.verifyBankAndTax(tax:Taxes,rules:RuleBook=approvedR
 }
 
 private inline fun verifyReference(table:String,id:String,version:Int,validate:()->Unit) {
-    try {validate()} catch(e:Exception) {
+    try {validate()} catch(e:ImportIssue) {throw e} catch(e:Exception) {
         if(e is kotlinx.coroutines.CancellationException) throw e
         throw ImportIssue(table+" · "+id.take(12)+" · версия "+version+" · проверьте условия, даты, суммы и связи с операциями")
     }

@@ -161,6 +161,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
     var selectedEnd by remember {mutableStateOf("")}
     var calendar by remember {mutableStateOf(false)}
     var matching by remember(wallet) {mutableStateOf<Contract?>(null)}
+    var loanHistory by remember(wallet) {mutableStateOf(false)}
     var matchingLoan by remember(wallet) {mutableStateOf<Pair<Contract,String>?>(null)}
     val statementIndex=statements.indexOfFirst {it.end==selectedEnd}.coerceAtLeast(0)
     val contract=statements.getOrNull(statementIndex) ?: history.firstOrNull()
@@ -184,7 +185,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
     fun back() {
         if(busy) return
         error=""
-        when { matchingLoan!=null->matchingLoan=null; matching!=null->matching=null; calendar->calendar=false; pay!=null -> pay=null; edit->edit=false; versions->versions=false;else->close() }
+        when { loanHistory->loanHistory=false; matchingLoan!=null->matchingLoan=null; matching!=null->matching=null; calendar->calendar=false; pay!=null -> pay=null; edit->edit=false; versions->versions=false;else->close() }
     }
     BackHandler {back()}
     Sheet {
@@ -196,7 +197,11 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
         val fields=remember(payment) {payment?.let(::PaymentFields)}
         val matchTerms=matching
         val loanChoice=matchingLoan
-        if(loanChoice!=null) {
+        if(loanHistory) {
+            if(contract==null || contract.type!=LOAN || contract.terms.isBlank())
+                Text("График изменился. Вернитесь к договору.")
+            else key(contract) {LoanCutoffScreen(contract,book,account)}
+        } else if(loanChoice!=null) {
             if(contract!=loanChoice.first) Text("Договор изменился. Вернитесь к графику и выберите строку заново.")
             else key(book,loanChoice) {
                 MatchLoanScreen(book,dao,account,loanChoice.first,loanChoice.second,busy) {choice,reason->
@@ -470,9 +475,13 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                     }
                     LOAN -> {
                         Text("К погашению по счёту "+display((-balance).coerceAtLeast(0)))
+                        val asOf=LocalDate.now().toString()
+                        if(remember(book,wallet,asOf) {book.live.any { (it.target==wallet || it.wallet==wallet) && it.revision.day>asOf }})
+                            Text("В остатке счёта есть будущие операции. Для сверки по дням откройте график на дату.")
                         if(c.terms.isBlank()) Text("Нужны данные договора")
                         else {
                             Text("Привяжите уже внесённый перевод к сроку или запишите новый платёж. Сравните с банком. Проценты и комиссии не погашают основной долг.")
+                            OutlinedButton({loanHistory=true;error=""},enabled=!busy) {Text("Долг по графику на дату")}
                             val schedule=remember(c,book) {c.loanSchedule(book)}
                             val today=LocalDate.now().toString()
                             ReportPage(schedule) {row->
