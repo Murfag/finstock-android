@@ -16,6 +16,7 @@ data class DepositClosure(
 
 internal fun Contract.closure(book:Ledger,day:String):DepositClosure {
     require(type==DEPOSIT || type==SAVINGS)
+    require(payoutConflict(book)==null)
     require(LocalDate.parse(day)>=LocalDate.parse(end) && book.payment(wallet,"CLOSE")==null)
     val source=book.wallets.first {it.id==wallet && !it.archived}
     val target=book.wallets.first {it.id==other && !it.archived && it.currency==source.currency}

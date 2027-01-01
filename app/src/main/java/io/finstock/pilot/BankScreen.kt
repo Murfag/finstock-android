@@ -104,6 +104,8 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
             capitalise,minimum,monthly,daily,credit.optionalMoney(),mandatory.optionalMoney(),
             grace.optionalMoney(),graceDate.optionalDay(),due.optionalDay(),note)
     }.getOrNull()
+    val blocked=remember(book,row) {row?.payoutConflict(book)}
+    if(blocked!=null) Text(blocked,color=MaterialTheme.colorScheme.error)
     val correcting=type==CREDIT && previous!=null && previous.end==statementEnd
     val review=remember(book,row,correcting) {
         if(correcting && row!=null) book.statementRevision(row) else null
@@ -130,7 +132,7 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
     Button({
         invalid=row==null
         if(row!=null) save(row,review)
-    },enabled=!busy && !duplicate && review?.tooEarly==null && (!needsReview || agreed)) { Text("Сохранить условия") }
+    },enabled=!busy && blocked==null && !duplicate && review?.tooEarly==null && (!needsReview || agreed)) { Text("Сохранить условия") }
 }
 
 private data class PayForm(val period:String,val amount:Long,val fee:Long=0,val statement:Contract?=null,val progress:CardProgress?=null)
@@ -341,8 +343,10 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                 }
                 when(c.type) {
                     DEPOSIT,SAVINGS -> {
+                        val blocked=remember(book,c) {c.payoutConflict(book)}
                         val periods=remember(book,c) { runCatching { c.projection(book) }.getOrNull() }
-                        if(periods==null) Text("Нужны данные договора. Проверьте интервалы ставок и остатки.")
+                        if(blocked!=null) Text(blocked,color=MaterialTheme.colorScheme.error)
+                        else if(periods==null) Text("Нужны данные договора. Проверьте интервалы ставок и остатки.")
                         else {
                             Text("План процентов за срок · "+display(periods.sumOf { it.expected }))
                             Text("Подтверждено · "+display(periods.sumOf { it.actual ?: 0L }))
@@ -369,13 +373,13 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                                 } else TextButton({pay=PayForm(p.date,p.expected)}) {Text("Сверить")}
                             }
                         }
-                        if(connected!=null) DepositPanel(c,book,account,connected,busy) {row,value->
+                        if(connected!=null && blocked==null) DepositPanel(c,book,account,connected,busy) {row,value->
                             run {dao.terminateDeposit(row,value)}
                         }
                         if(connected!=null && balance>0) TextButton({
                             transfer(Draft(kind=2,wallet=wallet,target=c.other,amount=display(balance),title="Возврат вклада",business=account.business))
                         }) {Text("Перевести весь остаток")}
-                        if(connected!=null && balance>0 && LocalDate.now().toString()>=c.end) {
+                        if(connected!=null && blocked==null && balance>0 && LocalDate.now().toString()>=c.end) {
                             var confirm by remember(c) { mutableStateOf<DepositClosure?>(null) }
                             OutlinedButton({
                                 val quote=runCatching {c.closure(book,LocalDate.now().toString())}.getOrNull()

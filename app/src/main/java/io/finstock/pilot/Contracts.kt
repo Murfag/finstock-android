@@ -51,6 +51,44 @@ internal fun enteredPayouts(input:String,start:String,end:String):List<LocalDate
     return dates
 }
 
+// A payout settles an interval, not just a date. A new intermediate
+// boundary must not turn already credited days into a second open period.
+private fun Contract.periodStart(day:LocalDate,ends:List<LocalDate>):LocalDate? {
+    val first=LocalDate.parse(start)
+    val last=LocalDate.parse(end)
+    if(terms.isBlank() || day !in first..last) return null
+    if(monthly) {
+        if(day!=last && day.dayOfMonth!=day.lengthOfMonth()) return null
+        return maxOf(first,day.withDayOfMonth(1))
+    }
+    val index=if(day==last) ends.size else ends.binarySearch(day)
+    if(index<0) return null
+    return if(index==0) first else ends[index-1].plusDays(1)
+}
+
+internal fun Contract.payoutConflict(book:Ledger):String? {
+    if(type!=DEPOSIT && type!=SAVINGS) return null
+    val credits=book.settlements.filter {it.wallet==wallet && it.period!="CLOSE"}
+    if(credits.isEmpty()) return null
+    val live=book.live.mapTo(hashSetOf()) {it.revision.document}
+    val versions=book.contracts.filter {it.wallet==wallet}.associateBy {it.version}
+    val schedules=mutableMapOf<Int,List<LocalDate>>()
+    val nextEnds=payoutEnds()
+    for(credit in credits.sortedBy {it.period}) {
+        if(credit.document !in live) continue
+        val original=versions.getValue(credit.version)
+        val oldEnds=schedules.getOrPut(credit.version) {original.payoutEnds()}
+        val day=LocalDate.parse(credit.period)
+        val from=original.periodStart(day,oldEnds)
+        if(from==null || from!=periodStart(day,nextEnds)) {
+            val dates=if(from==null) dateLabel(credit.period)
+                else dateLabel(from.toString())+" — "+dateLabel(credit.period)
+            return "Проценты за период "+dates+" уже зачислены. Сохраните обе границы периода из версии "+credit.version+"."
+        }
+    }
+    return null
+}
+
 fun Contract.rates()=rateLines(terms).lineSequence().filterNot { it.isBlank() }.map { line->
     val values=line.trim().split(Regex("\\s+"))
     require(values.size==3)

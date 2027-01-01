@@ -1162,4 +1162,57 @@ class LedgerTest {
             check(plan.projection(dao.ledger()).single().expected==6000L)
         }
     }
+
+    @Test fun paidPeriodCannotBeSplitOrExtendedWhileItsCreditIsActive()=runBlocking {
+        open("fixed-window").use {db->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0],Wallet("safe","Вклад","RUB",3650000,"2026-02-01"))
+            val rates="01.02.2026 06.02.2026 10"
+            val plan=Contract("safe",1,DEPOSIT,"card","2026-02-01","2026-02-06",rates,calendar=365,monthly=false)
+            dao.saveContract(plan)
+            val split=plan.copy(version=2,terms=payoutTerms(rates,enteredPayouts("03.02.2026",plan.start,plan.end)))
+            check(split.payoutConflict(dao.ledger())==null)
+            dao.settle("safe",1,plan.end,"2026-02-07",6000,0,"По выписке")
+            val before=dao.ledger()
+            val warning=requireNotNull(split.payoutConflict(before))
+            check("01.02.2026" in warning && "06.02.2026" in warning)
+            check(runCatching {dao.saveContract(split)}.isFailure)
+            check(before==dao.ledger() && before.live.single().amount==6000L)
+            val legacy=before.copy(contracts=listOf(split,plan))
+            check(split.payoutConflict(legacy)==warning && plan.payoutConflict(legacy)==null)
+            check(runCatching {split.closure(legacy,plan.end)}.isFailure)
+            dao.commit(requireNotNull(before.payment("safe",plan.end)).edit(),true)
+            dao.saveContract(split)
+            check(split.projection(dao.ledger()).map {it.expected}==listOf(3000L,3000L))
+            dao.settle("safe",2,split.end,split.end,3000,0,"")
+            val merged=plan.copy(version=3)
+            check("04.02.2026" in requireNotNull(merged.payoutConflict(dao.ledger())))
+            check(runCatching {dao.saveContract(merged)}.isFailure)
+            check(dao.ledger().live.single().amount==3000L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun calendarChangeMayPreservePaidMonthAndSplitOnlyFutureDays()=runBlocking {
+        open("fixed-month").use {db->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0],Wallet("safe","Сбережения","RUB",3650000,"2026-01-30"))
+            val rates="30.01.2026 04.02.2026 10"
+            val plan=Contract("safe",1,SAVINGS,"card","2026-01-30","2026-02-04",rates,calendar=365)
+            dao.saveContract(plan)
+            dao.settle("safe",1,"2026-01-31","2026-02-01",2000,0,"")
+            fun revised(input:String)=plan.copy(version=2,monthly=false,
+                terms=payoutTerms(rates,enteredPayouts(input,plan.start,plan.end)))
+            val bad=revised("30.01.2026\n31.01.2026\n02.02.2026")
+            check(runCatching {dao.saveContract(bad)}.isFailure)
+            val allowed=revised("31.01.2026\n02.02.2026")
+            dao.saveContract(allowed)
+            val updated=dao.ledger()
+            check(allowed.payoutConflict(updated)==null)
+            check(allowed.projection(updated).map {it.actual}==listOf(2000L,null,null))
+            check(allowed.depositView(updated,"2026-02-02").remaining==4000L)
+            check(updated.live.single().amount==2000L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
 }

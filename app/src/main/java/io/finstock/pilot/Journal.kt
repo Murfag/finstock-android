@@ -206,6 +206,7 @@ abstract class Journal {
     open suspend fun saveContract(row:Contract) {
         val book=ledger()
         row.validate(book)
+        require(row.payoutConflict(book)==null)
         val old=book.contracts.firstOrNull { it.wallet==row.wallet }
         require(row.version==(old?.version ?: 0)+1 && (old==null || old.type==row.type))
         if(row.type==CREDIT && book.cardStatements(row.wallet).any {it.end==row.end}) {
@@ -263,6 +264,7 @@ abstract class Journal {
         val terms=book.settlementTerms(wallet,period)
         check(terms.version==version && book.payment(wallet,period)==null)
         terms.checkPostingDay(day)
+        require(terms.payoutConflict(book)==null)
         val credit=terms.type==CREDIT || terms.type==LOAN
         val principal=if(terms.type==LOAN) terms.schedule().first { it.date==period }.principal else amount
         val expected=when(terms.type) {
