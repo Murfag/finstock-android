@@ -929,7 +929,14 @@ class LedgerTest {
             dao.saveContract(revised)
             check(runCatching {dao.matchCardTransfer(original)}.isFailure)
             val stale=dao.cardTransfers(revised).single()
-            dao.settle("card",2,jan.end,jan.end,10000,0,"")
+            // This scenario deliberately posts two distinct transfers for the
+            // same amount on the same day. A duplicate requires a fresh decision.
+            val before=dao.ledger()
+            val matches=before.similarCardCredits(revised,jan.end,10000)
+            check(matches.single().entry==original.entry && matches.single().link==null)
+            check(runCatching {dao.settle("card",2,jan.end,jan.end,10000,0,"")}.exceptionOrNull() is CardCreditsChanged)
+            check(dao.ledger()==before)
+            dao.settle("card",2,jan.end,jan.end,10000,0,"",revised.cardProgress(before),matches)
             check(runCatching {dao.matchCardTransfer(stale)}.isFailure)
             val candidate=dao.cardTransfers(revised).single()
             check(candidate.linked==null && candidate.entry==original.entry)
