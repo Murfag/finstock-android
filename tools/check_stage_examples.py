@@ -209,6 +209,31 @@ def verify_cards(path, allow_legacy=False):
                                total, "c", mandatory, grace), "Daily credit timing or total")
             require(row[2].data_type == row[6].data_type == "n", "Daily credits must remain numeric")
             checked[("day", date)] = values
+        schedule, payments = "График кредитов", "Платежи по кредитам"
+        if allow_legacy and not {schedule, payments}.intersection(book.sheetnames):
+            print("SKIP loan reports absent in legacy desktop sample")
+            return checked
+        planned = list(book[schedule].rows)
+        require(len(planned) == 3 and len(planned[0]) == 15, "Expected two loan dates")
+        for row, state, due, principal, interest, paid, fees, gap in (
+                (planned[1], "Просрочено", "2024-02-10", 1500, 50, 1000, 30, 900),
+                (planned[2], "Будущий срок", "2024-03-31", 500, 10, 0, 0, None)):
+            values = tuple(c.value for c in row)
+            require(values == ("2024-02-20", state, 500, "RUB", "Учебный кредит", due,
+                               principal, interest, paid, fees, gap, None, 0, "1", "loan"), "Loan cutoff values")
+            for i in (2, 6, 7, 8, 9, 10, 12):
+                require(values[i] is None or row[i].data_type == "n", "Loan amount changed to text")
+            checked[("schedule", due)] = values
+        transfers = list(book[payments].rows)
+        require(len(transfers) == 3 and len(transfers[0]) == 11, "Future payment or missing instalment")
+        for row, date, principal, fee in ((transfers[1], "2024-02-10", 600, 20),
+                                          (transfers[2], "2024-02-15", 400, 10)):
+            values = tuple(c.value for c in row)
+            require(values[:7] == (date, "Погашение", principal, "RUB", "Учебный кредит", "2024-02-10", fee)
+                    and values[7] and values[8:] == ("1", "1", "loan"), "Wrong loan transfer or link")
+            require(row[2].data_type == row[6].data_type == "n", "Loan payments must remain numeric")
+            checked[("repayment", date)] = values
+        require(transfers[1][7].value != transfers[2][7].value, "Duplicate loan payment")
         return checked
     finally:
         book.close()
@@ -515,6 +540,8 @@ def main(folder, excel=None):
         require(converted == carried, f"{editor} changed material table dimensions")
         print(f"PASS Android XLSX and {editor} materials: March 50 pending, April -57 profit, one issue, stock +100 -50 once")
         require(verify_cards(result / cards.name, allow_legacy=excel is not None) == statements, f"{editor} changed card statements")
+        if ("schedule", "2024-02-10") in statements:
+            print(f"PASS Android XLSX and {editor} loan schedule 900 gap, 500 remaining, 30 charges, 2 of 3 payments")
         print(f"PASS Android XLSX and {editor} cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
         require(verify_balances(result / cutoff.name) == verified, f"{editor} changed balances or document links")
         sections = len(verified)

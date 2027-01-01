@@ -831,7 +831,7 @@ class ReportDbTest {
                 })
             })
             val failure=runCatching {Exchange.checkReport(Exchange.write(corrupted,true),later)}.exceptionOrNull()
-            check(failure is ImportIssue && failure.message.orEmpty().contains("G2"))
+            check(failure is ImportIssue && "$BANK_PAYMENTS · G2" in failure.detail)
             check(report(c.end,"buyer").sheets.none {it.name==BANK_SCHEDULE || it.name==BANK_PAYMENTS})
             check(db.exportAll()==saved)
         }

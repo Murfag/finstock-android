@@ -566,7 +566,9 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                 val compact=text.filterNot {it.isWhitespace()}.toString()
                 val expected=if(cards) listOf("Кредитныекартынадату","Зачисленияповыпискам","сначалавыписки900.00",
                     "позжесрокана19дн.","вденьсрока","RUB","USD","250.00","12.25","Нетданных",
-                    "суммынескладывать","срокнеуказан") else if(expectedText.isNotEmpty()) expectedText else if(balances)
+                    "суммынескладывать","срокнеуказан","Графиккредитов","Платежипокредитам",
+                    "пландолга1500.00","планпроцентов50.00","нехваталовсрок900.00",
+                    "процентыикомиссии30.00") else if(expectedText.isNotEmpty()) expectedText else if(balances)
                     listOf("Налогинадату","Остаткипоналогам","200.00","77.50","45.70","tax-a","tax-l",
                         "Сводка·Клиент","Сводка·Город","Сводка·Канал","Покупателинадату","Долгипокупателейнадату","Авансыпокупателейнадату",
                         "Закупкинадату","Долгипозакупкамнадату","Предоплатыпозакупкамнадату",
@@ -653,12 +655,29 @@ private suspend fun verifyCardDates(context:Context) {
         dao.addWallet(Wallet("cash","Наличные","USD",0,c.start))
         dao.saveContract(c.copy(wallet="usd",other="cash",minimumDue=1225,due="",
             graceAmount=null,graceDate=""))
+        val loan=Contract("loan",1,LOAN,"bank",c.start,"2024-03-31",
+            "10.02.2024 1500 50\n31.03.2024 500 10")
+        dao.addWallet(Wallet("loan","Учебный кредит","RUB",-200000,c.start,type=LOAN))
+        dao.addWallet(Wallet("bank","Погашения","RUB",220000,c.start))
+        dao.saveContract(loan)
+        suspend fun pay(day:String,principal:Long,fee:Long) {
+            val review=loan.loanSchedule(dao.ledger()).first()
+            dao.settle(loan.wallet,1,review.key(principal),day,principal,fee,"Часть",reviewedLoan=review)
+        }
+        pay("2024-02-10",60000,2000)
+        pay("2024-02-15",40000,1000)
+        pay("2024-02-21",50000,2000)
         val stats=db.analytics()
         val earlier=statementRows(stats,c.due,c.due,methods.first()).table("Кредитные карты на дату")
         val obligations=earlier.rows.filter {it[7]=="c"}
         check(obligations.size==6 && obligations.first()[2]=="100.00")
         check(obligations.none {it[1]=="Для льготы · недоставало в срок"})
         val full=statementRows(stats,c.graceDate,c.graceDate,methods.first())
+        val plan=full.table(BANK_SCHEDULE).rows
+        check(plan.size==2 && plan.first()[2]=="500.00" && plan.first()[10]=="900.00")
+        check(plan.last()[10]==null && plan.all {it[11]==null})
+        val installments=full.table(BANK_PAYMENTS).rows
+        check(installments.map {it[0]}==listOf("2024-02-10","2024-02-15"))
         val days=full.table(CARD_DAYS).rows
         check(days.map {it[0]}==listOf(c.due,c.graceDate))
         check(days.map {it[2]}==listOf("100.00","800.00") && days.map {it[6]}==listOf("100.00","900.00"))
