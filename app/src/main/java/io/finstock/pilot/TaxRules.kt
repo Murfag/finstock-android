@@ -49,15 +49,28 @@ internal class AnnualRule(
     // Restoration checks the recorded calculation even when the version has
     // expired or source movements have since been amended.
     fun verifyStored(scope:TaxScope,h:TaxBill,items:List<Pair<TaxBasis,Posted>>):RuleTrace {
+        return replay(scope,h,items.map {(line,tx)->
+            val rev=tx.revision
+            require(rev.document==line.document && rev.version==line.revision && !rev.voided)
+            RecordedEvidence(line,rev.day,rev.label,rev.title,rev.kind,rev.business,tx.wallet,tx.amount)
+        })
+    }
+
+    // Historical checks use the decision and posting frozen for this bill version.
+    // Expiry prevents new calculations but does not invalidate earlier records.
+    fun replay(scope:TaxScope,h:TaxBill,items:Collection<RecordedEvidence>):RuleTrace {
         require(covers(scope,h) && h.rule==version && items.isNotEmpty())
-        require(items.distinctBy {it.first.document}.size==items.size)
+        require(items.distinctBy {it.line.document}.size==items.size)
         var income=0L
         var expense=0L
-        for((item,tx) in items) {
-            require(item.bill==h.id && item.version==h.version && item.revision==tx.revision.version &&
-                item.document==tx.revision.document && !tx.revision.voided && tx.revision.kind in 0..1)
+        for(row in items) {
+            val item=row.line
+            require(item.bill==h.id && item.version==h.version && item.reason.isNotBlank())
+            require(row.day in h.start..h.end && row.kind in 0..1)
+            require(item.amount>=0 && item.amount.toBigInteger()<=row.posting.toBigInteger().abs())
             if(!item.included) continue
-            if(tx.revision.kind==1) income=Math.addExact(income,item.amount)
+            require(item.amount>0)
+            if(row.kind==1) income=Math.addExact(income,item.amount)
             else expense=Math.addExact(expense,item.amount)
         }
         return calculate(income,expense).also {require(it.total==h.amount)}

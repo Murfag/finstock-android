@@ -1967,6 +1967,7 @@ class JournalScreenTest {
             val expense=TaxBasis(h.id,1,cost.document,1,40000,true,"Часть расхода")
             val income=TaxBasis(h.id,1,cash.document,1,120000,true,"Выписка")
             t.record(h,listOf(expense,income))
+            t.pay(SettlementInput("",day,900L,"card"),mapOf(h.id to 900L))
             check(j.commit(j.history(cash.document).first().edit().copy(amount="1500")))
             t.record(h.copy(version=2,adjustment=850,reason="Повторная сверка"),listOf(
                 expense.copy(version=2),income.copy(version=2,revision=2,amount=140000,reason="По документу")))
@@ -1974,10 +1975,13 @@ class JournalScreenTest {
         }
         click("Настройки")
         tapBatch("Налоги")
-        tapBatch("31.03.2024 · ИП · Тест сверки · Осталось 8,50 ₽")
+        tapBatch("31.03.2024 · ИП · Тест сверки · Переплата 0,50 ₽")
         tapBatch("Сравнить версии 1 и 2")
         revealBatch("Изменение начисления · -1,50 ₽")
         revealBatch("Изменение разницы доходов и расходов · 200,00 ₽")
+        revealBatch("Сравнение с учётом всех внесённых платежей · 9,00 ₽")
+        revealBatch("По версии 1 · Осталось 1,00 ₽")
+        revealBatch("По версии 2 · Переплата 0,50 ₽")
         revealBatch("Итог версии 1 · 10,00 ₽")
         revealBatch("Итог версии 2 · 8,50 ₽")
         revealBatch("После версии 2 изменено или отменено в журнале · 1")

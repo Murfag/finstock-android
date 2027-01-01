@@ -13,6 +13,69 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TaxDbTest {
+    @Test fun closedPeriodRevisionReplaysBothSelectionsWithoutChangingPaymentAfterRestore()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val db=fresh()
+        val copy=fresh()
+        try {
+            val day="2025-12-15"
+            val asOf=java.time.LocalDate.of(2026,1,10)
+            val scope=TaxScope("profile",1,true,regimes.first(),"Пример","2025-01-01","2025-12-31","Учебный профиль")
+            val rule=AnnualRule("control",2025,scope.direction,scope.source,
+                "https://www.nalog.gov.ru/rn77/taxation/taxes/usn/","Только тест","Без авансов",
+                asOf,1500,100,"test-only",listOf(RuleControl(200000,0,30000),RuleControl(200000,200000,2000)))
+            val rules=RuleBook(listOf(rule))
+            val j=db.journal()
+            j.setup(Profile(),Wallet("card","Учебная карта","RUB",1000000,day,false))
+            val cash=Draft(kind=1,wallet="card",day=day,business=true,amount="1000",label="Услуга")
+            val cost=Draft(kind=0,wallet="card",day=day,business=true,amount="200",label="Сырьё")
+            check(j.commit(cash) && j.commit(cost))
+            val book=TaxBook(db)
+            book.saveScope(scope)
+            val first=TaxBill("a",1,true,scope.regime,"Пример",scope.start,scope.end,"2026-02-20",
+                scope.direction,12000L,source="Первый документ",changed="2026-01-01",confirmed=true)
+            val lines=listOf(TaxBasis("a",1,cash.document,1,100000,true,"Оплата"),
+                TaxBasis("a",1,cost.document,1,20000,true,"Первая сумма"))
+            val initial=RuleTrace(80000,12000,1000)
+            check(rules.available(scope,first,db.taxes().preview(first,lines),asOf)?.second==initial)
+            // Only manual entries can be persisted. The test rule is never installed.
+            check(runCatching {book.record(first.copy(rule=rule.version),lines,scope)}.isFailure)
+            check(db.taxes().history.isEmpty())
+            book.record(first,lines,scope)
+            book.pay(SettlementInput("","2026-01-02",9000,"card"),mapOf(first.id to 9000L))
+            check(db.taxes().due(first)==3000L)
+            check(j.commit(j.history(cost.document).first().edit().copy(amount="960")))
+            val state=db.taxes()
+            check(state.stale(first) && rules.available(scope,first,state.summary(first),asOf)==null)
+            val second=first.copy(version=2,amount=1000,source="Второй документ",changed="2026-01-10",reason="Исправлен расход")
+            val revised=listOf(lines.first().copy(version=2),
+                lines.last().revise(2,2,96000L,false).copy(included=true,reason="Уточнено по документу"))
+            val updated=RuleTrace(4000,600,1000)
+            val current=state.preview(second,revised)
+            check(rules.available(scope,second,current,asOf)?.second==updated)
+            check(rules.available(scope,second,current,asOf.plusDays(1))==null)
+            check(runCatching {book.record(second,lines.map {it.copy(version=2)},scope)}.isFailure)
+            book.record(second,revised,scope)
+            val snapshot=db.exportAll()
+            copy.replace(copy.inspect(Exchange.read(Exchange.write(snapshot))))
+            for(target in listOf(db,copy)) {
+                val journal=target.taxes()
+                val comparison=target.taxDao().compareEvidence(journal,second)
+                val old=requireNotNull(comparison.before)
+                val new=comparison.after
+                check(old.bill==first && new.bill==second && comparison.changes==1)
+                check(old.byId.getValue(cost.document).line.reason=="Первая сумма")
+                check(new.byId.getValue(cost.document).line.reason=="Уточнено по документу")
+                check(rule.replay(scope,old.bill.copy(rule=rule.version),old.byId.values)==initial)
+                check(rule.replay(scope,new.bill.copy(rule=rule.version),new.byId.values)==updated)
+                check(old.calculation==null && new.calculation==null)
+                check(journal.payments.single().amount==9000L && journal.due(second)== -8000L)
+                check(journal.stale(first) && !journal.stale(second))
+            }
+            check(db.exportAll().sheets==snapshot.sheets)
+        } finally {copy.close();db.close()}
+    }
+
     @Test fun earlierDeadlineAppearsInDebtsButDoesNotMoveProfit()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
             db.journal().setup(Profile(),legacyWallets[0])

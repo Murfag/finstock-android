@@ -26,6 +26,12 @@ internal fun TaxComparisonView(db:PilotDb,state:Taxes,bill:TaxBill) {
         Text("Изменение начисления · "+requireNotNull(check.amountDelta).calendarMoney())
         Text("Изменение разницы доходов и расходов · "+requireNotNull(check.differenceDelta).calendarMoney())
         Text("Изменённых строк с учётом добавленных и убранных · "+check.changes)
+        val paid=state.paid(bill.id)
+        if(paid>0L) {
+            Text("Сравнение с учётом всех внесённых платежей · "+rubles(paid))
+            for(h in listOf(previous.bill,bill)) Text("По версии "+h.version+" · "+taxBalanceLabel(h.total-paid))
+            Text("Для обеих версий взяты одни и те же платежи из текущего журнала. Остаток на дату записи мог отличаться.")
+        }
     }
     if(check.stale>0) Text("После версии "+bill.version+" изменено или отменено в журнале · "+check.stale,
         color=MaterialTheme.colorScheme.error)
@@ -38,6 +44,10 @@ internal fun TaxComparisonView(db:PilotDb,state:Taxes,bill:TaxBill) {
         Text(dateLabel(h.start)+" — "+dateLabel(h.end)+" · срок "+dateLabel(h.due))
         Text(h.source+" · "+h.rule)
         Text("Исходная сумма · "+rubles(h.amount))
+        item.calculation?.let {trace->
+            Text("Повторная сверка по сохранённым операциям · база "+rubles(trace.base))
+            Text("Основная сумма "+rubles(trace.standard)+" · минимум "+rubles(trace.minimum))
+        }
         if(h.adjustment!=null) Text("Уточнённая сумма · "+rubles(h.adjustment))
         if(h.reason.isNotBlank()) Text("Причина · "+h.reason)
         Text("Итог версии "+h.version+" · "+rubles(h.total))

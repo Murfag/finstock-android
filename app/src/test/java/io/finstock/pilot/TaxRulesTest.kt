@@ -65,6 +65,19 @@ class TaxRulesTest {
         check(conflict.quote==null && conflict.blocks.single()==RuleBlock.AMBIGUOUS)
     }
 
+    @Test fun replayChecksAmountsPeriodAndReasonsEvenIfTheMinimumWouldBeUnchanged() {
+        val rule=sample()
+        val income=RecordedEvidence(TaxBasis("a",1,"inc",1,totals.income,true,"Доход"),bill.start,
+            "Продажа","",1,true,"card",totals.income)
+        val expense=RecordedEvidence(TaxBasis("a",1,"out",1,totals.expenses,true,"Затраты"),bill.end,
+            "Товар","",0,true,"card",-totals.expenses)
+        check(rule.replay(scope,bill,listOf(income,expense)).total==bill.amount)
+        for(bad in listOf(expense.copy(day="2026-01-01"),expense.copy(posting=expense.posting+1),
+            expense.copy(line=expense.line.copy(reason=" ")),expense.copy(line=expense.line.copy(version=2)))) {
+            check(runCatching {rule.replay(scope,bill,listOf(income,bad))}.isFailure)
+        }
+    }
+
     @Test fun originalCalculationRemainsVerifiableAfterManualCorrection() {
         fun entry(doc:String,kind:Int,value:Long,included:Boolean=true):Pair<TaxBasis,Posted> {
             val item=TaxBasis("a",1,doc,1,value,included,"Пример")

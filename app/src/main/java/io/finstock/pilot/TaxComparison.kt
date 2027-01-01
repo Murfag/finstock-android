@@ -12,7 +12,8 @@ data class RecordedEvidence(
 
 internal data class RecordedSelection(
     val bill:TaxBill, val byId:Map<String,RecordedEvidence>,
-    val income:BigInteger, val expenses:BigInteger, val excluded:BigInteger
+    val income:BigInteger, val expenses:BigInteger, val excluded:BigInteger,
+    val calculation:RuleTrace?=null
 ) {
     val difference get()=income-expenses
 }
@@ -63,7 +64,11 @@ internal suspend fun TaxDao.compareEvidence(state:Taxes,bill:TaxBill):TaxCompari
             else if(row.kind==1) income+=amount
             else expenses+=amount
         }
-        return RecordedSelection(h,byId,income,expenses,excluded)
+        val calculation=if(h.rule==MANUAL_RULE) null else {
+            val rule=requireNotNull(approvedRules.byId(h.rule))
+            rule.replay(requireNotNull(state.scope(h)),h,rows)
+        }
+        return RecordedSelection(h,byId,income,expenses,excluded,calculation)
     }
     val before=prior?.let(::selection)
     val after=selection(bill)
