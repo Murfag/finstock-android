@@ -319,4 +319,47 @@ class AsyncStateTest {
         timing.finish(beforeReset)
         check(ReportStep.entries.all {timing[it]==null})
     }
+
+    @Test fun reportSummarySeparatesFirstPassAndOnlyCountsCompletedRepeats() {
+        var now=0L
+        val timing=ReportTiming {now}
+        fun summary()=timing.summary("1.0",34,150,12637)
+        fun record(step:ReportStep,duration:Long) {
+            val attempt=timing.start(step)
+            now+=duration
+            timing.finish(attempt)
+        }
+        check(summary()==null)
+        record(ReportStep.PERIOD,90_000_000L)
+        record(ReportStep.PERIOD,6_000_000L)
+        record(ReportStep.PERIOD,500_000L)
+        record(ReportStep.PERIOD,8_000_000L)
+        record(ReportStep.RECALCULATE,2_000_000L)
+        val pending=timing.start(ReportStep.LIST)
+        timing.cancel()
+        timing.finish(pending)
+        check(summary()==listOf(
+            "FinStock 1.0 · Android API 34 · шрифт 150%",
+            "Операций в журнале · 10 000–49 999",
+            "Открытие отчётов · нет замеров",
+            "Смена периода · первый замер 90 мс",
+            "Повторов 3 · минимум менее 1 мс · максимум 8 мс",
+            "Пересчёт · первый замер 2 мс",
+            "Переход к расшифровке · нет замеров"
+        ).joinToString("\n"))
+        check(timing[ReportStep.PERIOD]?.max==90_000_000L)
+        timing.clear()
+        check(summary()==null)
+        record(ReportStep.LIST,1_000_000L)
+        check("Повторов" !in requireNotNull(summary()))
+    }
+
+    @Test fun timingVolumeReportsOnlyTheChosenRange() {
+        for((min,max,label) in listOf(Triple(0,99,"до 100"),Triple(100,999,"100–999"),
+            Triple(1000,4999,"1 000–4 999"),Triple(5000,9999,"5 000–9 999"),
+            Triple(10000,49999,"10 000–49 999"),Triple(50000,Int.MAX_VALUE,"50 000 и более"))) {
+            check(operationRange(min)==label && operationRange(max)==label)
+        }
+        check(runCatching {operationRange(-1)}.isFailure)
+    }
 }

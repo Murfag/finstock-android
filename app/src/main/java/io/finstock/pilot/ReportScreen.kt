@@ -176,7 +176,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                     TextButton({showTiming=true},enabled=!busy && model!=null && timing.pending==null) {Text("Время отклика")}
             }
             if(showTiming) {
-                TimingPanel(timing)
+                TimingPanel(timing,model?.book?.live?.size ?: 0)
                 return@Sheet
             }
             val choices=branchChoices
