@@ -205,3 +205,28 @@ fun Taxes.deadlines(today:String):List<Pair<String,List<TaxBill>>> {
         else->"2"+rows.first().due
     }}
 }
+
+// The candidate list is wider than the purpose-specific review. An owner
+// can still select a personal item for a business bill and vice versa.
+internal fun Taxes.sourceRows(start:String,end:String):List<Posted> {
+    val rub=book.wallets.filter {it.currency=="RUB"}.map {it.id}.toSet()
+    return book.live.filter {it.wallet in rub && it.revision.kind in 0..1 && it.revision.day in start..end}
+}
+
+internal data class UnselectedSources(
+    val documents:Set<String>,val income:java.math.BigInteger,val expenses:java.math.BigInteger
+)
+
+internal fun unselectedSources(rows:List<Posted>,business:Boolean,selected:Set<String>):UnselectedSources {
+    val ids=linkedSetOf<String>()
+    var income=java.math.BigInteger.ZERO
+    var expenses=java.math.BigInteger.ZERO
+    for(tx in rows) {
+        val rev=tx.revision
+        if(rev.business!=business || rev.document in selected) continue
+        check(ids.add(rev.document))
+        if(rev.kind==1) income+=tx.amount.toBigInteger()
+        else expenses+=tx.amount.toBigInteger().abs()
+    }
+    return UnselectedSources(ids,income,expenses)
+}

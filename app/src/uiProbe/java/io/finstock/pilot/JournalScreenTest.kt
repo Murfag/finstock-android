@@ -2611,4 +2611,35 @@ class JournalScreenTest {
         revealBatch(dateLabel("2024-02-01")+" — "+dateLabel("2024-02-29"))
         ui.onNodeWithText("Отчёт Excel").assertIsNotEnabled()
     }
+
+    @Test fun reviewUnselectedTaxRowsKeepsDecisionVisibleUntilExplicitRefresh() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-01"
+        val h=TaxBill("sources",1,true,regimes[0],"Учебный расчёт",day,day,"2024-03-31","Торговля",1000L,source="Пример")
+        val cost=Draft(kind=0,wallet="card",day=day,business=true,amount="35",label="Упаковка")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            TaxBook(db).record(h,emptyList())
+            check(db.journal().commit(cost))
+            check(db.journal().commit(Draft(kind=1,wallet="card",day=day,business=false,amount="70",label="Подарок")))
+        }
+        click("Настройки")
+        tapBatch("Налоги")
+        tapBatch("31.03.2024 · ИП · Учебный расчёт · Осталось 10,00 ₽")
+        revealBatch("Вне выбора · ИП · 1 · доходы 0,00 ₽ · расходы 35,00 ₽")
+        tapBatch("Уточнить начисление")
+        revealBatch("Показать исходные операции · выбрано 0")
+        toggleBatch(0)
+        tapBatch("Показать невыбранные операции")
+        revealBatch("Не выбрано · ИП · 1")
+        toggleBatch(2)
+        revealBatch("Не выбрано · ИП · 0")
+        ui.onNode(hasText("Основание включения или исключения") and hasSetTextAction()).performTextReplacement("Сверка")
+        tapBatch("Обновить список невыбранных")
+        ui.onNodeWithText("Включено в расчёт").assertDoesNotExist()
+        tapBatch("Показать все операции периода")
+        ui.onNode(hasText("Основание включения или исключения") and hasSetTextAction()).assertTextContains("Сверка")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.taxes().sources(h).isEmpty() && db.taxes().due(h)==1000L)
+        }
+    }
 }

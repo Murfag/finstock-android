@@ -96,30 +96,44 @@ private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
     if(show && validPeriod) {
         var query by remember {mutableStateOf("")}
         var markedOnly by remember {mutableStateOf(false)}
-        Field(query,"Поиск по названию, категории и заметке") {query=it}
-        ToggleLabel("Только выбранные",markedOnly) {markedOnly=it}
-        val all=remember(state,start,end) {
-            val rub=state.book.wallets.filter {it.currency=="RUB"}.map {it.id}.toSet()
-            state.book.live.filter {it.wallet in rub && it.revision.kind!=2 && it.revision.day in start..end}
+        val all=remember(state,start,end) {state.sourceRows(start,end)}
+        val accounts=remember(state) {state.book.wallets.associateBy {it.id}}
+        val remaining=remember(all,business,chosen.keys) {unselectedSources(all,business,chosen.keys)}
+        // Freeze only the filter while typing a decision. A live filter would
+        // remove the new row before the user could enter the reason and amount.
+        var reviewIds by remember(state,start,end,business) {mutableStateOf<Set<String>?>(null)}
+        val owner=if(business) "ИП" else "Личное"
+        Text("Не выбрано · "+owner+" · "+remaining.documents.size)
+        Text("За весь период в рублях · доходы "+remaining.income.calendarMoney()+" · расходы "+remaining.expenses.calendarMoney())
+        if(reviewIds==null && remaining.documents.isNotEmpty()) {
+            TextButton({markedOnly=false;query="";reviewIds=remaining.documents}) {Text("Показать невыбранные операции")}
+        } else if(reviewIds!=null) {
+            Text("Список по назначению операции, независимо от карты. Проверьте основания по документам. Отмеченные строки останутся здесь до обновления.")
+            TextButton({reviewIds=remaining.documents;query=""}) {Text("Обновить список невыбранных")}
+            TextButton({reviewIds=null;query=""}) {Text("Показать все операции периода")}
         }
+        Field(query,"Поиск по названию, категории и заметке") {query=it}
+        ToggleLabel("Только выбранные",markedOnly) {markedOnly=it;reviewIds=null}
         val choicesById=remember(all) {all.associateBy {it.revision.document}}
         for(doc in chosen.keys.filterNot {it in choicesById}) {
             TextButton({chosen=chosen-doc}) {Text("Убрать недоступную операцию "+doc.take(6))}
         }
-        val visible=remember(all,query,markedOnly,if(markedOnly) chosen.keys else null) {
+        val visible=remember(all,query,markedOnly,reviewIds,if(markedOnly) chosen.keys else null) {
             all.filter {r->
                 val rev=r.revision
-                (!markedOnly || rev.document in chosen) &&
+                (reviewIds?.contains(rev.document)!=false) && (!markedOnly || rev.document in chosen) &&
                     (query.isBlank() || listOf(rev.label,rev.title,rev.note).any {it.contains(query.trim(),ignoreCase=true)})
             }
         }
-        key(start,end,query,markedOnly) {
+        key(start,end,query,markedOnly,reviewIds) {
             ReportPage(visible) {r->
                 val id=r.revision.document
                 key(id) {
                     val v=chosen[id]
                     val title=listOf(dateLabel(r.revision.day),r.revision.label,r.revision.title,display(r.amount)+" ₽",id.take(6))
                         .filter {it.isNotBlank()}.joinToString(" · ")
+                    val purpose=if(r.revision.business) "ИП" else "Личное"
+                    Text("Назначение · "+purpose+" · счёт "+accounts.getValue(r.wallet).name)
                     ToggleLabel(title,v!=null) {
                         chosen=if(it) chosen+(id to TaxBasis(key,version,id,r.revision.version,kotlin.math.abs(r.amount),false,"")) else chosen-id
                     }
@@ -293,6 +307,14 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                     Text("Исключено по основаниям "+display(totals.excluded))
                     if(totals.unresolved.isNotEmpty()) Text("Итоги неполные. Изменены или отменены операции · "+totals.unresolved.size)
                     if(totals.overlaps.isNotEmpty()) Text("Включены и в другие обязательства · "+totals.overlaps.size+". Сверьте распределение.")
+                    val omitted=remember(s,h) {
+                        unselectedSources(s.sourceRows(h.start,h.end),h.business,s.sources(h).map {it.document}.toSet())
+                    }
+                    if(omitted.documents.isNotEmpty()) {
+                        Text("Вне выбора · "+(if(h.business) "ИП" else "Личное")+" · "+omitted.documents.size+
+                            " · доходы "+omitted.income.calendarMoney()+" · расходы "+omitted.expenses.calendarMoney())
+                        Text("Чтобы проверить остальные рублёвые операции за период, откройте уточнение и покажите исходные операции. Эти суммы не меняют начисление.")
+                    }
                     SharedEvidencePanel(s,h,s.sources(h))
                     if(h.rule==MANUAL_RULE) Text("Сводка показывает введённые суммы. Начисление задаётся вручную по документу.")
                     else approvedRules.byId(h.rule)?.let {rule->

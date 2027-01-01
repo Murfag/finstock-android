@@ -478,4 +478,39 @@ class TaxDbTest {
             check(db.taxes().sharedEvidence(a,listOf(revised)).isEmpty())
         }
     }
+
+    @Test fun unselectedRubleSourcesFollowPurposeAndLatestPeriodWithoutChangingBill()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val start="2026-03-01"
+            val end="2026-03-31"
+            val j=db.journal()
+            j.setup(Profile(),Wallet("card","Личная","RUB",1000000,start,false),
+                Wallet("work","Рабочая","RUB",1000000,start,true))
+            val bill=TaxBill("usn",1,true,regimes[0],"Сводка",start,end,"2026-04-15","Торговля",1000L,source="Пример")
+            val excluded=Draft(kind=0,wallet="card",amount="37",business=true,day=start,label="Связь")
+            check(j.commit(excluded))
+            TaxBook(db).record(bill,listOf(TaxBasis(bill.id,1,excluded.document,1,3700,false,"Исключено")))
+            val late=Draft(kind=0,wallet="card",amount="38,15",business=true,day=start,label="Упаковка")
+            val income=Draft(kind=1,wallet="card",amount="120",business=true,day=end,label="Оплата")
+            val personal=Draft(kind=0,wallet="work",amount="50",business=false,day=start,label="Личное")
+            val removed=Draft(kind=0,wallet="card",amount="10",business=true,day=end,label="Отменено")
+            for(row in listOf(late,income,personal,removed,
+                Draft(kind=1,wallet="work",amount="55",business=true,day="2026-04-01",label="Апрель"),
+                Draft(kind=2,wallet="work",target="card",amount="3",received="3",business=true,day=start))) check(j.commit(row))
+            check(j.commit(j.ledger().live.single {it.revision.document==removed.document}.edit(),cancel=true))
+            val state=db.taxes()
+            val rows=state.sourceRows(start,end)
+            check(rows.size==4)
+            val ids=state.sources(bill).map {it.document}.toSet()
+            val pending=unselectedSources(rows,true,ids)
+            check(pending.documents==setOf(late.document,income.document))
+            check(pending.income.toLong()==12000L && pending.expenses.toLong()==3815L)
+            check(unselectedSources(rows,false,ids).documents==setOf(personal.document))
+            check(unselectedSources(rows,true,ids+pending.documents).documents.isEmpty())
+            check(state.summary(bill).excluded==3700L && state.summary(bill).expenses==0L && state.due(bill)==1000L)
+            check(j.commit(state.cash.getValue(late.document).edit().copy(day="2026-04-02")))
+            check(unselectedSources(db.taxes().sourceRows(start,end),true,ids).documents==setOf(income.document))
+            check(db.taxes().history==listOf(bill))
+        }
+    }
 }
