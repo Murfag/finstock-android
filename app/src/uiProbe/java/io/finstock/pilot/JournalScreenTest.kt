@@ -2423,6 +2423,46 @@ class JournalScreenTest {
         }
     }
 
+    @Test fun taxPaymentScreenCanReuseAnExpenseAndRevokesSeparateConsentOnEdit() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-31"
+        val h=TaxBill("existing",1,true,regimes[1],"Проверка оплаты",day,day,day,"",12000L,source="Справка")
+        val tx=Draft(kind=0,wallet="card",amount="120",day=day,label="Оплата",business=true)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            TaxBook(db).record(h,emptyList())
+            check(db.journal().commit(tx))
+        }
+        click("Настройки")
+        tapBatch("Налоги")
+        tapBatch("31.03.2024 · ИП · Проверка оплаты · Осталось 120,00 ₽")
+        tapBatch("Оплатить или привязать расход")
+        revealBatch("Дата платежа")
+        fun edit(label:String,value:String) {
+            ui.onNode(hasText(label) and hasSetTextAction()).performTextReplacement(value)
+            ui.mainClock.advanceTimeBy(100)
+        }
+        edit("Дата платежа","31.03.2024")
+        val confirm="Подтвердить оплату"
+        val link="Привязать этот расход"
+        revealBatch(link)
+        ui.onNodeWithText(confirm).assertIsNotEnabled()
+        toggleBatch(0)
+        ui.onNodeWithText(confirm).assertIsEnabled()
+        edit("Проверка оплаты · к 31.03.2024","100")
+        edit("Проверка оплаты · к 31.03.2024","120")
+        revealBatch(link)
+        ui.onNodeWithText(confirm).assertIsNotEnabled()
+        tapBatch(link)
+        revealBatch("Будет привязан выбранный расход. Повторного списания не будет.")
+        tapBatch(confirm)
+        revealBatch("Платежи по обязательству")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val s=db.taxes()
+            check(s.payments.single().document==tx.document && s.book.live.size==1)
+            check(s.due(h)==0L)
+        }
+    }
+
     @Test fun taxMonthPreviewSurvivesSavingAndComparisonWhenBillAmountDoesNotChange() {
         val db=(ui.activity.application as PilotApplication).db
         val h=TaxBill("monthly",1,true,regimes[1],"Проверка месяца","2024-03-01","2024-03-31",

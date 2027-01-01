@@ -13,6 +13,93 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TaxDbTest {
+    @Test fun journalExpensePaysTwoTaxesOnceAndSurvivesRestore()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val db=fresh()
+        val copy=fresh()
+        try {
+            val day="2026-03-31"
+            val book=TaxBook(db)
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val bill=TaxBill("a",1,true,regimes.first(),"Первый",day,day,day,"",6000L,source="Основание")
+            book.record(bill,emptyList())
+            book.record(bill.copy(id="b",name="Второй",amount=4000L),emptyList())
+            val input=SettlementInput("",day,10000L,"card")
+            val parts=mapOf("a" to 6000L,"b" to 4000L)
+            suspend fun lookup()=TaxPaymentIndex(db.taxes(),db.taxDao().linkedExpenses())
+            val before=lookup().review(input,parts)
+            check(!before.needsConfirmation)
+            val expense=Draft(kind=0,day=day,wallet="card",amount="100",business=true,label="Оплата")
+            check(j.commit(expense))
+            val snapshot=db.exportAll()
+            check(runCatching {book.payReviewed(before,false)}.exceptionOrNull() is TaxPaymentChanged)
+            check(runCatching {book.pay(input,parts)}.exceptionOrNull() is TaxPaymentChanged)
+            val warning=lookup().review(input,parts)
+            check(warning.needsConfirmation && warning.matches.single().use==ExpenseUse.FREE)
+            check(runCatching {book.payReviewed(warning,false)}.isFailure)
+            check(snapshot==db.exportAll())
+            val bind=lookup().review(input.copy(existing=expense.document),parts)
+            check(!bind.needsConfirmation)
+            book.payReviewed(bind,false)
+            check(runCatching {book.payReviewed(bind,false)}.isFailure)
+            check(lookup().review(input,parts).matches.single().use==ExpenseUse.TAX)
+            check(lookup().available(true).isEmpty())
+            copy.replace(copy.inspect(Exchange.read(Exchange.write(db.exportAll()))))
+            for(d in listOf(db,copy)) {
+                val s=d.taxes()
+                check(s.payments.size==2 && s.payments.all {it.document==expense.document})
+                check(s.latest.all {s.due(it)==0L} && s.book.live.size==1)
+                check(s.book.balances["card"]==990000L)
+                val report=d.analytics().report(day,day,methods.first())
+                check(report.before==0L && report.net== -10000L)
+            }
+        } finally {copy.close();db.close()}
+    }
+
+    @Test fun separateTaxDebitRequiresUnchangedRowsAndAllocation()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val day="2026-02-01"
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0],Wallet("b","Банк","RUB",50000L,day))
+            val tax=TaxBook(db)
+            val h=TaxBill("a",1,true,regimes.first(),"Взнос",day,day,day,"",50000L,source="Пример")
+            tax.record(h,emptyList())
+            val parts=mapOf("a" to 10000L)
+            val p=SettlementInput("",day,10000L,"card")
+            suspend fun lookup()=TaxPaymentIndex(db.taxes(),db.taxDao().linkedExpenses())
+            suspend fun expense(wallet:String="card",date:String=day,business:Boolean=true):String {
+                val row=Draft(kind=0,day=date,wallet=wallet,amount="100",business=business,label="Расход")
+                check(j.commit(row))
+                return row.document
+            }
+            val other=expense(wallet="b")
+            expense(date="2026-02-02")
+            val cancelled=expense()
+            check(j.commit(j.history(cancelled).first().edit(),true))
+            check(lookup().review(p,parts).matches.isEmpty())
+            val existing=expense()
+            val stale=lookup().review(p,parts)
+            val bind=lookup().review(p.copy(existing=existing),parts)
+            j.link(other,existing)
+            check(runCatching {tax.payReviewed(stale,true)}.exceptionOrNull() is TaxPaymentChanged)
+            check(runCatching {tax.payReviewed(bind,false)}.exceptionOrNull() is TaxPaymentChanged)
+            expense(business=false)
+            val seen=lookup().review(p,parts)
+            check(seen.matches.map {it.use}.toSet()==setOf(ExpenseUse.LINKED,ExpenseUse.OTHER_OWNER))
+            tax.pay(p.copy(day="2026-02-03",amount=100L),mapOf("a" to 100L))
+            val before=db.exportAll()
+            check(runCatching {tax.payReviewed(seen,true)}.exceptionOrNull() is TaxPaymentChanged)
+            check(before==db.exportAll())
+            val accepted=lookup().review(p,parts)
+            tax.payReviewed(accepted,true)
+            check(db.taxes().paid("a")==10100L)
+            check(runCatching {tax.payReviewed(accepted,true)}.exceptionOrNull() is TaxPaymentChanged)
+            check(db.taxes().paid("a")==10100L)
+        } finally {db.close()}
+    }
+
     @Test fun movingBillAcrossYearsMatchesMonthlyProfitAndRejectsChangedPayments()=runBlocking {
         fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         val db=fresh()

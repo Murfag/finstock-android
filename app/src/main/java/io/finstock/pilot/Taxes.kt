@@ -68,6 +68,10 @@ abstract class TaxDao {
     @Insert abstract suspend fun assign(t:TaxBinding)
     @Insert abstract suspend fun add(h:TaxBill)
     @Insert abstract suspend fun evidence(rows:List<TaxBasis>)
+    @Query("""SELECT document FROM TradeLink
+              UNION SELECT parent FROM Dependency
+              UNION SELECT child FROM Dependency""")
+    abstract suspend fun linkedExpenses():List<String>
     @Insert abstract suspend fun bind(rows:List<TaxPayment>)
 }
 suspend fun PilotDb.taxes()=withTransaction {taxesFor(journal().ledger())}
@@ -130,12 +134,18 @@ class TaxBook(private val db:PilotDb) {
         db.taxDao().evidence(items)
     }
 
-    suspend fun pay(p:SettlementInput,parts:Map<String,Long>)=db.withTransaction {
+    suspend fun pay(p:SettlementInput,parts:Map<String,Long>)=savePayment(p,parts.toMap(),null,false)
+
+    internal suspend fun payReviewed(review:TaxPaymentReview,separate:Boolean)=
+        savePayment(review.input,review.parts,review,separate)
+
+    private suspend fun savePayment(p:SettlementInput,parts:Map<String,Long>,seen:TaxPaymentReview?,
+                                    separate:Boolean)=db.withTransaction {
         val s=db.taxes()
-        require(parts.isNotEmpty() && parts.values.all {it>0} && parts.values.fold(0L,Math::addExact)==p.amount)
-        val bills=parts.keys.map {k->s.latest.single {it.id==k}}
-        val business=bills.map {it.business}.distinct().single()
-        require(s.book.wallets.any {it.id==p.wallet && it.currency=="RUB" && !it.archived})
+        val fresh=TaxPaymentIndex(s,db.taxDao().linkedExpenses()).review(p,parts)
+        if((seen!=null && seen!=fresh) || (fresh.needsConfirmation && !separate)) throw TaxPaymentChanged()
+        val bills=fresh.bills.values
+        val business=bills.first().business
         val journal=db.journal()
         val doc=if(p.existing==null) {
             val row=Draft(kind=0,wallet=p.wallet,amount=display(p.amount),day=p.day,business=business,label="Налоги и взносы",

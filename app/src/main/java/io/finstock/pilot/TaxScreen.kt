@@ -213,17 +213,38 @@ private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
 }
 
 @Composable
-private fun TaxPay(state:Taxes,h:TaxBill,save:(SettlementInput,Map<String,Long>)->Unit) {
-    val accounts=state.book.wallets.filter {it.currency=="RUB" && !it.archived && !it.isLoanSettlement}
+private fun TaxPay(dao:TaxDao,state:Taxes,h:TaxBill,busy:Boolean,save:(TaxPaymentReview,Boolean)->Unit) {
+    val accounts=remember(state) {state.book.wallets.filter {it.currency=="RUB" && !it.archived && !it.isLoanSettlement}}
     if(accounts.isEmpty()) {Text("Нет активного рублёвого счёта");return}
-    val cash=state.book.live.filter {r->r.revision.kind==0 && r.revision.business==h.business &&
-        accounts.any {it.id==r.wallet} && state.payments.none {it.document==r.revision.document}}
+    var index by remember(state) {mutableStateOf<TaxPaymentIndex?>(null)}
+    var failed by remember(state) {mutableStateOf(false)}
+    LaunchedEffect(state) {
+        try {
+            index=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                TaxPaymentIndex(state,dao.linkedExpenses())
+            }
+        } catch(e:kotlinx.coroutines.CancellationException) {throw e}
+        catch(_:Exception) {failed=true}
+    }
+    val lookup=index
+    if(lookup==null) {
+        if(failed) Text("Не удалось проверить связи расходов. Откройте раздел налогов снова.")
+        else LinearProgressIndicator()
+        return
+    }
+    val cash=remember(lookup,h.business) {lookup.available(h.business)}
+    val names=remember(accounts) {accounts.associate {it.id to it.name}}
+    fun describe(r:Posted)=dateLabel(r.revision.day)+" · "+names.getValue(r.wallet)+" · "+
+        r.revision.title.ifBlank {r.revision.label}+" · "+rubles(-r.amount)+" · № "+r.revision.document.takeLast(8)
     var existing by remember {mutableStateOf<Posted?>(null)}
     var wallet by remember {mutableStateOf(accounts.first())}
     var day by remember {mutableStateOf(todayLabel())}
     var parts by remember {mutableStateOf(mapOf(h.id to state.due(h).takeIf {it>0}?.let(::display).orEmpty()))}
-    var error by remember {mutableStateOf(false)}
-    Choice("Платёж",existing,listOf(null)+cash,{it?.let {r->dateLabel(r.revision.day)+" · "+r.revision.label+" · "+display(-r.amount)} ?: "Новый"}) {existing=it}
+    Choice("Платёж",existing,listOf(null)+cash,{it?.let {r->describe(r)} ?: "Новый"}) {existing=it}
+    if(existing!=null) {
+        Text("Будет привязан выбранный расход. Повторного списания не будет.")
+        TextButton({existing=null}) {Text("Вернуться к новому платежу")}
+    }
     if(existing==null) {
         Choice("Счёт",wallet,accounts,{it.name}) {wallet=it}
         Field(day,"Дата платежа") {day=it}
@@ -247,14 +268,36 @@ private fun TaxPay(state:Taxes,h:TaxBill,save:(SettlementInput,Map<String,Long>)
     val difference=existing?.let { -it.amount-(split?.second ?: 0L) }
     if(difference!=null && difference!=0L)
         Text((if(difference>0L) "Осталось распределить " else "Превышение суммы расхода ")+rubles(kotlin.math.abs(difference)))
-    Button({
-        try {
-            val (p,total)=requireNotNull(split)
+    val review=remember(lookup,split,existing,day,wallet) {
+        if(split==null || (difference!=null && difference!=0L)) null else runCatching {
             val tx=existing
-            save(SettlementInput("Налог",tx?.revision?.day ?: parseDate(day),total,tx?.wallet ?: wallet.id,tx?.revision?.document),p)
-        } catch(_:Exception){error=true}
-    },enabled=split!=null && (difference==null || difference==0L)) {Text("Подтвердить оплату")}
-    if(error) Text("Проверьте дату и распределение сумм")
+            val input=SettlementInput("Налог",tx?.revision?.day ?: parseDate(day),split.second,
+                tx?.wallet ?: wallet.id,tx?.revision?.document)
+            lookup.review(input,split.first)
+        }.getOrNull()
+    }
+    var separate by remember(review,parts,existing,day,wallet) {mutableStateOf(false)}
+    if(review?.needsConfirmation==true) {
+        Text("В журнале есть расходы с той же датой, суммой и счётом · "+review.matches.size,
+            color=MaterialTheme.colorScheme.error)
+        Text("Если это тот же платёж, выберите расход. Для отдельного списания подтвердите его ниже.")
+        key(review) {
+            ReportPage(review.matches) {match->
+                Text(describe(match.row))
+                when(match.use) {
+                    ExpenseUse.FREE -> OutlinedButton({existing=match.row}) {Text("Привязать этот расход")}
+                    ExpenseUse.TAX -> Text("Уже распределён по налогам")
+                    ExpenseUse.LINKED -> Text("Уже связан с другим документом")
+                    ExpenseUse.OTHER_OWNER -> Text("Другое назначение расхода · "+if(match.row.revision.business) "ИП" else "Личное")
+                }
+            }
+        }
+        ToggleLabel("Подтверждаю отдельное списание",separate) {separate=it}
+    }
+    if(split!=null && review==null && (difference==null || difference==0L))
+        Text("Проверьте дату, доступность счёта и сумму.",color=MaterialTheme.colorScheme.error)
+    Button({save(requireNotNull(review),separate)},
+        enabled=!busy && review!=null && (!review.needsConfirmation || separate)) {Text("Подтвердить оплату")}
 }
 
 @Composable
@@ -279,6 +322,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
         busy=true
         scope.launch {
             try {action();data=db.taxes();selected=id;page=if(id.isEmpty()) "list" else "detail";error=""}
+            catch(_:TaxPaymentChanged){error="Расход или распределение изменились. Откройте налоги заново и сверьте платежи."}
             catch(_:AdjustmentChanged){error="Данные сверки изменились. Заново откройте раздел налогов и проверьте корректировку."}
             catch(_:Exception){error="Проверьте период, источник, причины и сумму. Платёж не должен быть уже связан."}
             finally {busy=false}
@@ -303,7 +347,9 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                     write(row.id) {book.recordReviewed(row,basis,x,accepted,s.revisionReview(row,basis))}
                 }
                 "scope"->ScopeEditor(s,editing) {x->write("") {book.saveScope(x)}}
-                "pay"->TaxPay(s,requireNotNull(h)) {input,parts->write(h.id) {book.pay(input,parts)}}
+                "pay"->TaxPay(db.taxDao(),s,requireNotNull(h),busy) {review,separate->
+                    write(h.id) {book.payReviewed(review,separate)}
+                }
                 "detail"->if(h!=null) {
                     Text(h.name,style=MaterialTheme.typography.titleLarge)
                     Text(h.regime+" · "+h.direction)
