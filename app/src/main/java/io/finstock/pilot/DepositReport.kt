@@ -24,7 +24,7 @@ internal fun Ledger.depositTable(day:String):TableData? {
     val entries=snapshot.live.associateBy {it.revision.document}
     val links=settlements.filter {it.period!="CLOSE"}.associateBy {it.wallet to it.period}
     val rows=mutableListOf<List<String?>>()
-    fun value(n:Long?)=n?.toBigDecimal(2)?.toPlainString()
+    fun value(n:Long?)=n?.let {java.math.BigDecimal.valueOf(it,2).toPlainString()}
     for(c in active) {
         val account=accounts.getValue(c.wallet)
         val periods=if(c.terms.isBlank()) null else try {
