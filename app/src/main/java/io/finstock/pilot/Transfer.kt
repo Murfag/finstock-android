@@ -192,7 +192,7 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
                     m.day==first.day && m.place==first.place && m.reference==first.reference,
                     at+" · проверьте перемещение, исходный склад, назначение, дату и остаток")
             }
-            SHIP,USE->{{
+            SHIP,USE->{
                 if(m.standaloneIssue) {
                     val original=issues.getOrPut(m.action) {m}
                     checkImport(m.sameIssueAs(original),at+" · action · разные даты, склады, основания или виды выбытия")
