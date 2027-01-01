@@ -13,6 +13,47 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class ReportDbTest {
+    @Test fun profitControlsKeepUnknownSeparateFromZeroAndRejectBrokenGrouping() {
+        fun result(value:Long?,text:String)=compareProfit("До налогов",value,text)
+        check(result(null,"").outcome==ProfitCheckOutcome.EMPTY)
+        check(result(null,"0").outcome==ProfitCheckOutcome.UNVALUED)
+        check(result(0L,"0").outcome==ProfitCheckOutcome.SAME)
+        check(result(-100123L," −1\u202f001,23 ").outcome==ProfitCheckOutcome.SAME)
+        check(result(450L,"+4.5").outcome==ProfitCheckOutcome.SAME)
+        for(input in listOf("12 34","1,005","1.00,00","2e3","12 ₽","92233720368547758.08"))
+            check(result(0L,input).outcome==ProfitCheckOutcome.INVALID)
+        check(result(0L,"0,01").label()=="В отчёте меньше на 0,01 ₽")
+        val wide=result(Long.MAX_VALUE,"-92233720368547758.08")
+        check(wide.label()=="В отчёте больше на 184467440737095516,15 ₽")
+    }
+
+    @Test fun profitControlsCompareSignedComponentsAndOnlyVisibleTotalsWithoutWriting()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            addProfitEntries(db)
+            val date="2026-04-30"
+            val before=db.exportAll()
+            val model=db.analytics()
+            val input=mapOf("Выручка" to "2 700","Чистая прибыль" to "1749,99",
+                "Доставка покупателю за счёт ИП" to "-399.99","Начисления ИП" to "-150",
+                "Личный доход с прибылью ИП" to "1800")
+            for(method in methods) {
+                fun lines(client:String):List<ProfitCheckLine> {
+                    val report=model.report(date,date,method,client)
+                    return model.profitBridge(date,method,client,report).controls(input)
+                }
+                val all=lines("")
+                check(all.size==14 && all.count {it.outcome==ProfitCheckOutcome.SAME}==3)
+                check(all.single {it.title=="Чистая прибыль"}.label()=="В отчёте больше на 0,01 ₽")
+                check(all.single {it.title=="Доставка покупателю за счёт ИП"}.difference==(-1L).toBigInteger())
+                val buyer=lines("client")
+                check(buyer.size==7)
+                check(buyer.filter {it.reference!=null}.map {it.title}==listOf("Выручка","Доставка покупателю за счёт ИП"))
+                check(buyer.none {it.title=="Личный доход с прибылью ИП"})
+            }
+            check(db.exportAll().sheets==before.sheets)
+        }
+    }
+
     @Test fun keepPrintedAmountAndWrappedDescriptionOnTheSamePage() {
         check(!movePrintedRow(804f,115f,1))
         check(!movePrintedRow(790f,115f,2))

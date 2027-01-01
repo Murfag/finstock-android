@@ -155,6 +155,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
     val stockRows=remember(model,mode,applied,site) {ReportLoad<StockSummary>()}
     val materialRows=remember(model,mode,applied) {ReportLoad<MaterialPeriod>()}
     val workRows=remember(model,mode,applied) {ReportLoad<List<WorkResult>>()}
+    val profitReferences=remember(model,applied) {ProfitReferences()}
     val bridgeRows=remember(model,applied) {ReportLoad<ProfitBridge>()}
     val revenueRows=remember(model,applied) {ReportLoad<RevenueCheck>()}
     val profitRows=remember(comparison) {ReportLoad<List<GroupTotal>>()}
@@ -374,6 +375,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                                 !bridge.complete -> Text("Оценка неполная. Неизвестные затраты не заменяются нулём.")
                                 else -> Text("Суммы по статьям совпали с отчётом.")
                             }
+                            if(bridge.reconciled) ProfitControlPanel(bridge,profitReferences) {selectRows(it)}
                             if(exportReport!=null && bridge.reconciled) OutlinedButton({
                                 exportReport(ProfitExport(range.start,range.endInclusive,method,client,
                                     if(client.isBlank()) "" else s.trade.name(client)))

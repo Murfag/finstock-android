@@ -2701,6 +2701,32 @@ class JournalScreenTest {
         }
     }
 
+    @Test fun referenceAmountsRemainLocalAndResetOnAppliedPeriodChange() {
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Разобрать прибыль по статьям")
+        tapBatch("Сравнить с ведомостью")
+        val field="Сумма по ведомости, ₽"
+        fun enter(value:String)=ui.onNode(hasText(field) and hasSetTextAction()).performTextReplacement(value)
+        revealBatch("Введите сумму для сравнения")
+        enter("0,01")
+        revealBatch("В отчёте меньше на 0,01 ₽")
+        tapBatch("Скрыть сверку с ведомостью")
+        tapBatch("Сравнить с ведомостью")
+        revealBatch("В отчёте меньше на 0,01 ₽")
+        tapBatch("Очистить суммы ведомости")
+        revealBatch("Введите сумму для сравнения")
+        enter("0")
+        revealBatch("Совпало · 1   Расхождений · 0   Не сверено · 0")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("01.02.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("29.02.2024")
+        tapBatch("Рассчитать")
+        tapBatch("Разобрать прибыль по статьям")
+        tapBatch("Сравнить с ведомостью")
+        revealBatch("Введите сумму для сравнения")
+        ui.onNodeWithText("Очистить суммы ведомости").assertDoesNotExist()
+    }
+
     @Test fun profitComponentReportReturnsToSamePeriodWithFreshConsent() {
         click("Настройки")
         tapBatch("Отчёты")
