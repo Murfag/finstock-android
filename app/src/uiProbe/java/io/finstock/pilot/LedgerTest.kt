@@ -1027,4 +1027,39 @@ class LedgerTest {
             check(j.ledger()==paid)
         }
     }
+
+    @Test fun similarCardCreditRequiresCurrentReviewEvenIfOnlyFeeChanged()=runBlocking {
+        open("credit-overlap").use {db->
+            val dao=db.journal()
+            val terms=Contract("card",1,CREDIT,"bank","2024-01-01","2024-01-31",minimumDue=10000,
+                due="2024-02-05",graceAmount=20000,graceDate="2024-02-10")
+            dao.setup(Profile(),Wallet("card","Карта","RUB",-50000,terms.start,type=CREDIT),
+                Wallet("bank","Счёт","RUB",50000,terms.start))
+            dao.saveContract(terms)
+            val reviewed=terms.cardProgress(dao.ledger())
+            val earlier=Draft(kind=2,wallet="bank",target="card",day=terms.due,amount="100",fee="3")
+            check(dao.commit(earlier))
+            suspend fun settle(seen:List<SimilarCardCredit>) {
+                dao.settle(terms.wallet,1,terms.end,terms.due,10000,0,"",reviewed,seen)
+            }
+            val initial=dao.ledger()
+            val matches=initial.similarCardCredits(terms,terms.due,10000)
+            check(matches.single().entry.fee==300L && matches.single().link==null)
+            check(initial.similarCardCredits(terms,terms.graceDate,10000).isEmpty())
+            check(initial.similarCardCredits(terms,terms.due,10300).isEmpty())
+            check(runCatching {settle(emptyList())}.exceptionOrNull() is CardCreditsChanged)
+            check(dao.ledger()==initial)
+            check(dao.commit(matches.single().entry.edit().copy(fee="4")))
+            val revised=dao.ledger()
+            check(runCatching {settle(matches)}.exceptionOrNull() is CardCreditsChanged)
+            check(dao.ledger()==revised)
+            settle(revised.similarCardCredits(terms,terms.due,10000))
+            val both=dao.ledger()
+            check(both.live.size==2 && both.balances.getValue("bank")==29600L)
+            val duplicates=both.similarCardCredits(terms,terms.due,10000)
+            check(duplicates.size==2 && duplicates.single {it.link!=null}.link?.statementEnd==terms.end)
+            check(terms.cardProgress(both).paid()==10000L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
 }

@@ -258,7 +258,7 @@ abstract class Journal {
 
     @Transaction
     open suspend fun settle(wallet:String,version:Int,period:String,day:String,amount:Long,interest:Long,reason:String,
-                            reviewed:CardProgress?=null) {
+                            reviewed:CardProgress?=null,reviewedCredits:List<SimilarCardCredit> = emptyList()) {
         val book=ledger()
         val terms=book.settlementTerms(wallet,period)
         check(terms.version==version && book.payment(wallet,period)==null)
@@ -272,6 +272,7 @@ abstract class Journal {
                 require(period==state.next)
                 // A correction can change a previous credit without changing the next slot.
                 check(reviewed==null || reviewed==state)
+                if(book.similarCardCredits(terms,day,amount)!=reviewedCredits) throw CardCreditsChanged()
                 state.expectedCredit(terms,amount)
             }
             else -> terms.projection(book).first { it.date==period }.expected

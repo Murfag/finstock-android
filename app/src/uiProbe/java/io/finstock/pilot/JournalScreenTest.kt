@@ -2642,4 +2642,46 @@ class JournalScreenTest {
             check(db.taxes().sources(h).isEmpty() && db.taxes().due(h)==1000L)
         }
     }
+
+    @Test fun existingCreditOpensJournalAndLinksWithoutAnotherDebit() {
+        val db=(ui.activity.application as PilotApplication).db
+        val terms=Contract("card",1,CREDIT,"source","2024-01-01","2024-01-31",
+            minimumDue=10000,due="2024-02-05",graceAmount=15000,graceDate="2024-02-10")
+        val original=Draft(kind=2,wallet="source",target="card",amount="100",fee="3",day=terms.due)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("source","Тестовый счёт","RUB",50000,"2024-02-01"))
+            dao.saveContract(terms)
+            check(dao.commit(original))
+        }
+        click("Настройки")
+        tapBatch("Банковские продукты")
+        tapBatch("Внести платёж")
+        revealBatch("По плану 100,00 RUB")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("05.02.2024")
+        revealBatch("Похожие переводы · 1")
+        val submit="Подтвердить по выписке"
+        ui.onNodeWithText(submit).assertIsNotEnabled()
+        tapBatch("Это отдельный платёж")
+        ui.onNodeWithText(submit).assertIsEnabled()
+        ui.onAllNodes(hasSetTextAction())[2].performTextReplacement("3")
+        revealBatch("Спишется с учётом комиссии · 103,00 RUB")
+        ui.onNodeWithText(submit).assertIsNotEnabled()
+        tapBatch("Это отдельный платёж")
+        tapBatch("Проверить переводы из журнала")
+        revealBatch("Выбрать перевод")
+        tapBatch("Назад")
+        revealBatch("Спишется с учётом комиссии · 103,00 RUB")
+        revealBatch("Похожие переводы · 1")
+        ui.onNodeWithText(submit).assertIsNotEnabled()
+        tapBatch("Проверить переводы из журнала")
+        tapBatch("Выбрать перевод")
+        tapBatch("Привязать перевод")
+        revealBatch("Зачислено по выписке · 100,00 RUB")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val ledger=db.journal().ledger()
+            check(ledger.balances.getValue("source")==39700L)
+            check(terms.cardProgress(ledger).rows.single().revision.document==original.document)
+        }
+    }
 }

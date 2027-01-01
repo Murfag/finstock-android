@@ -85,3 +85,19 @@ internal fun Ledger.cardTransfers(c:Contract,originals:List<Posted>):List<CardTr
         CardTransfer(c,first,row,link,progress)
     }
 }
+
+// Two identical transfers can be legitimate. Recheck the reviewed revisions,
+// including fees and links to other statements, before creating a second one.
+data class SimilarCardCredit(val entry:Posted,val link:Settlement?)
+internal class CardCreditsChanged:IllegalStateException()
+
+internal fun Ledger.similarCardCredits(terms:Contract,day:String,amount:Long):List<SimilarCardCredit> {
+    require(terms.type==CREDIT)
+    val matches=live.filter {
+        it.revision.kind==2 && it.wallet==terms.other && it.target==terms.wallet &&
+            it.revision.day==day && it.received==amount
+    }
+    if(matches.isEmpty()) return emptyList()
+    val links=settlements.associateBy {it.document}
+    return matches.sortedBy {it.revision.document}.map {SimilarCardCredit(it,links[it.revision.document])}
+}
