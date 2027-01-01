@@ -45,16 +45,24 @@ internal fun TaxMonthImpact(before:TaxBill,after:TaxBill) {
 // The user may have removed an override or introduced a new one. Regardless
 // of that choice, do not save a correction against a different balance.
 internal data class TaxRevisionReview(
-    val original:TaxBill,val proposal:TaxBill,
+    val original:TaxBill?,val proposal:TaxBill,
     val allocations:Map<String,Long>,val sourceRevisions:Map<String,Int?>,
-    val documents:Map<String,TaxBasis>,val shared:List<SharedEvidence>
+    val documents:Map<String,TaxBasis>,val shared:List<SharedEvidence>,
+    val unselectedVersions:Map<String,Int>
 )
 
-internal fun Taxes.revisionReview(next:TaxBill,items:List<TaxBasis>):TaxRevisionReview? {
-    val prior=latest.firstOrNull {it.id==next.id} ?: return null
+internal fun Taxes.revisionReview(next:TaxBill,items:List<TaxBasis>):TaxRevisionReview {
+    val prior=latest.firstOrNull {it.id==next.id}
     val documents=items.associateBy {it.document}
     require(documents.size==items.size)
-    val keys=documents.keys+sources(prior).map {it.document}
-    return TaxRevisionReview(prior,next,payments.filter {it.bill==prior.id}.associate {it.document to it.amount},
-        keys.associateWith {cash[it]?.revision?.version},documents,sharedEvidence(next,items))
+    val keys=documents.keys+prior?.let {sources(it).map {line->line.document}}.orEmpty()
+    // Freeze the exact set behind the "not selected" totals at confirmation.
+    // An offsetting edit or replacement can leave the displayed totals unchanged.
+    val unselected=if(next.confirmed || next.rule!=MANUAL_RULE)
+        sourceRows(next.start,next.end).asSequence().map {it.revision}
+            .filter {it.business==next.business && it.document !in documents}
+            .associate {it.document to it.version}
+    else emptyMap()
+    return TaxRevisionReview(prior,next,payments.filter {it.bill==next.id}.associate {it.document to it.amount},
+        keys.associateWith {cash[it]?.revision?.version},documents,sharedEvidence(next,items),unselected)
 }

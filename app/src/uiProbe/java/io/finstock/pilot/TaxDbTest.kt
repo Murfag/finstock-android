@@ -69,6 +69,118 @@ class TaxDbTest {
         } finally {copy.close();db.close()}
     }
 
+    @Test fun partialDecisionsSeparateIncomeExpensesExclusionsAndOtherBillsAfterRestore()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val db=fresh()
+        val copy=fresh()
+        try {
+            val j=db.journal()
+            val day="2025-03-19"
+            j.setup(Profile(),Wallet("card","Личная","RUB",500000,day,false))
+            val cost=Draft(kind=0,wallet="card",day=day,business=true,amount="900",label="Тара")
+            val income=Draft(kind=1,wallet="card",day=day,business=true,amount="112,35",label="Выручка")
+            val skipped=Draft(kind=0,wallet="card",day=day,business=true,amount="25",label="Доставка")
+            val whole=Draft(kind=0,wallet="card",day=day,business=true,amount="7",label="Связь")
+            for(row in listOf(cost,income,skipped,whole)) check(j.commit(row))
+            val bill=TaxBill("a",1,true,regimes[0],"Учебное",day,day,day,"Торговля",1500L,source="Документ")
+            val lines=listOf(TaxBasis("a",1,cost.document,1,50000,true,"Отнесено"),
+                TaxBasis("a",1,income.document,1,10010,false,"Отдельная часть"),
+                TaxBasis("a",1,whole.document,1,700,false,"Вся сумма"))
+            val book=TaxBook(db)
+            book.record(bill,lines)
+            book.record(bill.copy(id="b"),listOf(lines.first().copy(bill="b",amount=30000)))
+            val before=db.exportAll()
+            copy.replace(copy.inspect(Exchange.read(Exchange.write(before))))
+            for(target in listOf(db,copy)) {
+                val s=target.taxes()
+                val parts=s.partialEvidence(bill,s.sources(bill))
+                check(parts.ids==setOf(cost.document,income.document))
+                check(parts.income==1225L.toBigInteger() && parts.expenses==40000L.toBigInteger())
+                check(parts.rows.single {it.source.revision.kind==0}.full==90000L)
+                check(s.sharedEvidence(bill,lines).single().difference==(-10000L).toBigInteger())
+                check(s.summary(bill).expenses==50000L && s.summary(bill).excluded==10710L)
+                val rest=unselectedSources(s.sourceRows(day,day),true,lines.map {it.document}.toSet())
+                check(rest.documents==setOf(skipped.document) && s.due(bill)==1500L)
+                check(target.exportAll().sheets==before.sheets)
+            }
+        } finally {copy.close();db.close()}
+    }
+
+    @Test fun partialReviewSkipsObsoleteInvalidAndVoidedDecisionsUntilRechecked()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val day="2025-04-01"
+            val tx=Draft(kind=0,wallet="card",day=day,business=true,amount="75",label="Тара")
+            check(j.commit(tx))
+            val h=TaxBill("a",1,true,regimes[0],"Контроль",day,day,day,"Услуги",1200L,source="Пример")
+            val line=TaxBasis("a",1,tx.document,1,2000,true,"Часть")
+            TaxBook(db).record(h,listOf(line))
+            val first=db.taxes()
+            fun parts(item:TaxBasis)=first.partialEvidence(h,listOf(item))
+            check(parts(line).expenses.toLong()==5500L)
+            check(parts(line.copy(amount=0,included=false)).expenses.toLong()==7500L)
+            for(n in listOf(-1L,0L,7500L,7501L)) check(parts(line.copy(amount=n)).rows.isEmpty())
+            check(first.partialEvidence(h.copy(start="2025-04-02",end="2025-04-02"),listOf(line)).rows.isEmpty())
+            check(j.commit(j.history(tx.document).first().edit().copy(amount="85")))
+            val next=db.taxes()
+            check(next.partialEvidence(h,listOf(line)).rows.isEmpty() && next.stale(h))
+            val revised=line.copy(revision=2,version=2)
+            check(next.partialEvidence(h.copy(version=2),listOf(revised)).expenses.toLong()==6500L)
+            check(j.commit(j.history(tx.document).first().edit(),cancel=true))
+            check(db.taxes().partialEvidence(h.copy(version=2),listOf(revised)).rows.isEmpty())
+        }
+    }
+
+    @Test fun firstConfirmedBillRejectsLateIncomeButIgnoresOtherPeriodsAndPurposes()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val day="2025-04-01"
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val bill=TaxBill("a",1,true,regimes[0],"Контроль",day,day,day,"Торговля",5000L,
+                source="Документ",confirmed=true)
+            val book=TaxBook(db)
+            val initial=db.taxes().revisionReview(bill,emptyList())
+            val late=Draft(kind=1,wallet="card",day=day,amount="200",business=true,label="Поступление")
+            check(j.commit(late))
+            val before=db.exportAll()
+            check(runCatching {book.recordReviewed(bill,emptyList(),null,null,initial)}.exceptionOrNull() is AdjustmentChanged)
+            check(db.exportAll().sheets==before.sheets && db.taxes().history.isEmpty())
+            val fresh=db.taxes().revisionReview(bill,emptyList())
+            check(fresh.unselectedVersions==mapOf(late.document to 1))
+            check(j.commit(Draft(kind=0,wallet="card",day=day,amount="10",business=false,label="Личное")))
+            check(j.commit(Draft(kind=1,wallet="card",day="2025-04-02",amount="10",business=true,label="Позже")))
+            book.recordReviewed(bill,emptyList(),null,null,fresh)
+            check(db.taxes().latest.single()==bill && db.taxes().due(bill)==5000L)
+        }
+    }
+
+    @Test fun closedPeriodRechecksOmittedRevisionsEvenWhenTotalsMatch()=runBlocking {
+        withDatedRecords {db,_,rules,_,second->
+            val j=db.journal()
+            val skipped=Draft(kind=0,wallet="card",day=second.end,amount="35",business=true,label="Склад")
+            check(j.commit(skipped))
+            val book=TaxBook(db,rules) {LocalDate.parse(second.changed)}
+            val next=second.copy(version=3,reason="Проверка периода")
+            val old=db.taxes()
+            val lines=old.sources(second).map {it.copy(version=3)}
+            val checked=old.revisionReview(next,lines)
+            check(checked.unselectedVersions==mapOf(skipped.document to 1))
+            check(j.commit(j.history(skipped.document).first().edit().copy(title="Уточнение")))
+            val changed=db.taxes()
+            val fresh=changed.revisionReview(next,lines)
+            check(fresh.unselectedVersions==mapOf(skipped.document to 2))
+            check(old.summary(second)==changed.summary(second))
+            val before=db.exportAll()
+            check(runCatching {book.recordReviewed(next,lines,old.scope(second),null,checked)}.exceptionOrNull() is AdjustmentChanged)
+            check(db.exportAll().sheets==before.sheets)
+            book.recordReviewed(next,lines,changed.scope(second),null,fresh)
+            val saved=db.taxes()
+            check(saved.latest.single()==next && saved.history.size==3 && saved.payments==old.payments)
+            check(saved.due(next)== -4000L && saved.sources(next).none {it.document==skipped.document})
+        }
+    }
+
     @Test fun datedRuleRevisionReplaysAfterExpiryAndKeepsOnePayment()=runBlocking {
         withDatedRecords {db,copy,rules,first,second->
             val snapshot=db.exportAll()
