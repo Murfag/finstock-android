@@ -108,6 +108,97 @@ class MigrationDbTest {
         }
     }
 
+    @Test fun notebookCutoffReconcilesAcrossSitesAfterRepricingReversalAndReplay()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val dao=db.stockDao()
+            dao.savePlace(Place("home","Дом"))
+            val film="14см45мк 280р/кг 4кг(190м);4кг(190м);2кг"
+            val raw="ПНД\n"+film+"\n"+film
+            val form=MigrationForm().apply {day=dateLabel(opts.day)}
+            form.result=db.migrate(context,raw,false,opts)
+            form.setRollPlace(2,1,"Дом")
+            val trial=db.migrate(context,raw,false,form.options())
+            db.replace(trial.trial)
+            val row=trial.archive.single {it.line==2}
+            val other=trial.archive.single {it.line==3}
+            val initial=dao.notebookLine(row)
+            val ids=initial.map {it.itemId}
+            val later="2026-12-31"
+            val site=initial.first().siteId
+            suspend fun stock()=dao.snapshot(db.catalogDao().catalog())
+            suspend fun review(end:String)=NotebookBalance(dao.notebookLine(row,end))
+            check(runCatching {review("2026-12-29")}.isFailure)
+            dao.issue("first",site,opts.day,USE,mapOf(ids[0] to "1"))
+            dao.issue("second",site,opts.day,USE,mapOf(ids[0] to "1"))
+            dao.reverseIssue("second",1)
+            dao.issue("home-use","home",later,USE,mapOf(ids[1] to "4"))
+            val before=review(opts.day)
+            check(before.left.label()=="9" && before.active==3 && before.later==1)
+            check(before.issuedCost.missing==1 && before.residual.missing==3)
+            val after=review(later)
+            check(after.active==2 && after.residual.missing==2 && after.issuedCost.missing==2)
+            check(after.items[1].value==0L && after.items[1].cost==null)
+            db.completeOpeningGroup(checkNotNull(stock().openingGroup(ids[1])),10001L,"Ведомость")
+            val day=review(opts.day)
+            check(day.items.map {it.value}==listOf(3001L,4000L,2000L))
+            check(day.residual.known==9001L.toBigInteger() && day.issuedCost.known==1000L.toBigInteger())
+            check(day.items.filter {it.later}.single().site=="Дом")
+            val end=review(later)
+            check(end.items.map {it.remaining}==listOf("3","0","2"))
+            check(end.issuedCost.known==5000L.toBigInteger() && end.residual.known==5001L.toBigInteger())
+            check(end.issuedCost.known+end.residual.known==end.initialCost.known)
+            check(dao.notebookLine(other).all {it.cost==null && it.initial==it.remaining})
+            val book=stock()
+            for(d in listOf(opts.day,later)) {
+                val byId=book.on(d).associateBy {it.item.id}
+                for(item in review(d).items) {
+                    val live=byId.getValue(item.itemId)
+                    check(item.left.compareTo(live.quantity)==0 && item.value==live.remainingCost)
+                }
+            }
+            check(db.migrate(context,raw,false,opts).trial.same)
+            val file=Exchange.read(Exchange.write(db.exportAll()))
+            Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {copy->
+                copy.replace(copy.inspect(file))
+                check(copy.stockDao().notebookLine(row,opts.day)==day.items)
+                check(copy.stockDao().notebookLine(row)==end.items)
+            }
+        }
+    }
+
+    @Test fun notebookBagBalanceKeepsUnitsAndDoesNotInferCostFromSalePrice()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="Пакет\nПВД 18см*43см 65мк 70шт 3,74р."
+            val trial=db.migrate(context,raw,false,opts)
+            db.replace(trial.trial)
+            val row=trial.archive.single {it.type==PRESENT}
+            val dao=db.stockDao()
+            val item=dao.notebookLine(row).single()
+            check(item.unit=="шт" && item.cost==null && item.value==null && item.spent==0L)
+            dao.issue("out",item.siteId,opts.day,SHIP,mapOf(item.itemId to "25"))
+            val part=NotebookBalance(dao.notebookLine(row))
+            check(part.left.label()=="45" && part.issuedCost.missing==1 && part.residual.missing==1)
+            db.completeOpeningCost(item.itemId,701L,"Учебная оценка")
+            val known=NotebookBalance(dao.notebookLine(row))
+            check(known.issuedCost.known==250L.toBigInteger() && known.residual.known==451L.toBigInteger())
+            check("В наличии · 45 шт · 4,51 ₽" in known.lines())
+        }
+    }
+
+    @Test fun notebookTotalsKeepUnknownRemaindersSeparateAndExceedLongSafely() {
+        val first=NotebookItem("note","a","Дом","1","",Long.MAX_VALUE,"film","1","home",false)
+        val second=first.copy(itemId="b")
+        val unknown=first.copy(itemId="c",cost=null)
+        val total=NotebookBalance(listOf(first,second,unknown))
+        check(total.residual.known==Long.MAX_VALUE.toBigInteger()*2.toBigInteger())
+        check(total.residual.missing==1 && total.issuedCost.missing==0)
+        check(total.residual.label()=="учтено 184467440737095516,14 ₽ · без оценки 1")
+        check(runCatching {NotebookBalance(listOf(first,unknown.copy(kind="bag")))}.isFailure)
+        check(runCatching {NotebookBalance(listOf(first.copy(remaining="2")))}.isFailure)
+    }
+
     @Test fun oneOpeningDocumentForMixedSitesRepricesConsumedRollAndKeepsArchiveLinks()=runBlocking {
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
             db.journal().setup(Profile(),legacyWallets[0])

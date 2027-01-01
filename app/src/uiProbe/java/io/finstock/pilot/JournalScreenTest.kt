@@ -2082,6 +2082,47 @@ class JournalScreenTest {
         revealBatch("Уточнить начисление")
     }
 
+    @Test fun archiveReceiptShowsCostAndExcludesIssuesAfterSelectedDate() {
+        val app=ui.activity.application as PilotApplication
+        val db=app.db
+        val original=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val raw="ПНД\n14см45мк 280р/кг 4кг;4кг;2кг"
+            val options=Cutover("2026-12-30",2026,"Склад","Europe/Moscow",emptyMap())
+            val trial=db.migrate(app,raw,false,options)
+            db.replace(trial.trial)
+            val dao=db.stockDao()
+            val row=trial.archive.single {it.line==2}
+            val items=dao.notebookLine(row)
+            dao.issue("cut",items.first().siteId,"2026-12-31",USE,mapOf(items.first().itemId to "1"))
+            val stock=dao.snapshot(db.catalogDao().catalog())
+            db.completeOpeningGroup(checkNotNull(stock.openingGroup(items.first().itemId)),10001L,"Ведомость")
+            db.exportAll().sheets
+        }
+        click("Настройки")
+        tapBatch("Excel, PDF и полная копия")
+        tapBatch("Архив и спорные строки")
+        tapBatch("Поступления по строке 2")
+        revealBatch("В наличии · 9 кг · 90,01 ₽")
+        fun setDay(value:String) {
+            ui.onNode(hasText("Остаток на дату · ДД.ММ.ГГГГ") and hasSetTextAction()).performTextReplacement(value)
+            ui.mainClock.advanceTimeBy(100)
+        }
+        setDay("29.12.2026")
+        ui.onNodeWithText("Сверить строку 2").assertIsNotEnabled()
+        ui.onNodeWithText("В наличии · 9 кг · 90,01 ₽").assertDoesNotExist()
+        setDay("30.12.2026")
+        tapBatch("Сверить строку 2")
+        revealBatch("В наличии · 10 кг · 100,01 ₽")
+        revealBatch("Есть более поздние движения у 1 из 3. Они исключены.")
+        tapBatch("Все даты строки 2")
+        revealBatch("Выбыло · 1 кг · 10,00 ₽")
+        tapBatch("Скрыть поступления")
+        tapBatch("Закрыть архив")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.exportAll().sheets==original)
+        }
+    }
+
     @Test fun reviewArchiveOnlySettingsOpensPlansAndPhotoWarnings() {
         val db=(ui.activity.application as PilotApplication).db
         val a=SourceRow("pm-demo",1,"",REVIEW,"""{"id":"31","name":"Связь"}""","plan_operations · Только архив, без движений")

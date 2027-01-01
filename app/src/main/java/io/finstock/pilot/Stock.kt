@@ -22,10 +22,12 @@ data class StockMove(@PrimaryKey val id:String,val action:String,val item:String
 
 // Both the preview and the actual issue subtract rounded residual values.
 // Pricing each cut independently would lose the last kopeck on a divided roll.
+internal fun residualStockCost(start:BigDecimal,price:Long,remaining:BigDecimal):Long =
+    (remaining*price.toBigDecimal()).divide(start,0,RoundingMode.HALF_UP).longValueExact()
+
 internal fun StockItem.costBetween(before:BigDecimal,after:BigDecimal):Long?=cost?.let {price->
     val start=number(initial)
-    fun residual(q:BigDecimal)=(q*price.toBigDecimal()).divide(start,0,RoundingMode.HALF_UP).longValueExact()
-    Math.subtractExact(residual(before),residual(after))
+    Math.subtractExact(residualStockCost(start,price,before),residualStockCost(start,price,after))
 }
 
 data class OnHand(val item:StockItem,val quantity:BigDecimal,val remainingCost:Long?,val events:List<StockMove>) {
@@ -126,17 +128,18 @@ abstract class StockDao {
     @Query("""
         SELECT m.`action` AS receiptAction, i.id AS itemId, p.name AS site,
                i.initial AS initial, i.measured AS metres, i.cost AS cost,
-               v.type AS kind,
-               (SELECT e.`after` FROM StockMove e WHERE e.item=m.item
+               v.type AS kind, p.id AS siteId,
+               EXISTS(SELECT 1 FROM StockMove f WHERE f.item=m.item AND f.day>:through) AS later,
+               (SELECT e.`after` FROM StockMove e WHERE e.item=m.item AND e.day<=:through
                 ORDER BY e.day DESC,e.rowid DESC LIMIT 1) AS remaining
         FROM StockMove m
         JOIN StockItem i ON m.item=i.id
         JOIN Place p ON i.place=p.id
         JOIN Variant v ON i.variant=v.id
-        WHERE m.action=:base OR substr(m.action,1,length(:base)+1)=:base || '@'
+        WHERE m.day<=:through AND (m.action=:base OR substr(m.action,1,length(:base)+1)=:base || '@')
         ORDER BY m.rowid
     """)
-    abstract suspend fun notebookItems(base:String):List<NotebookItem>
+    abstract suspend fun notebookItems(base:String,through:String):List<NotebookItem>
 
     @Query("SELECT * FROM Place ORDER BY `primary` DESC,name") abstract suspend fun places():List<Place>
     @Query("SELECT * FROM StockItem ORDER BY rowid") abstract suspend fun items():List<StockItem>
@@ -230,8 +233,7 @@ abstract class StockDao {
         updateItem(row.copy(cost=cost))
         events(id).forEachIndexed { index,move->
             val value=if(index==0) cost else cost?.let { price->
-                fun residual(q:String)=(number(q)*price.toBigDecimal()).divide(quantity,0,RoundingMode.HALF_UP).longValueExact()
-                residual(move.before)-residual(move.after)
+                residualStockCost(quantity,price,number(move.before))-residualStockCost(quantity,price,number(move.after))
             }
             updateMove(move.copy(amount=value))
         }
