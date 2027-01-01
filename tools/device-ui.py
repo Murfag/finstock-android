@@ -175,30 +175,50 @@ def wait_for_first_profile():
     raise RuntimeError("First launch did not reach welcome screen (submitted=%s, state=%s)" % (submitted, state))
 
 
+def focus_initial_editor(index):
+    """Wait for the first-run editor to settle before entering anything."""
+    deadline = time.monotonic() + 55
+    previous = None
+    attempts = 0
+    retry_at = 0.0
+    while time.monotonic() < deadline:
+        nodes = screen()
+        editors = [n for n in nodes if n.get("class") == "android.widget.EditText"]
+        # Never carry coordinates across an IME resize or a window change.
+        if not setup_focused() or not any(n.get("text") in ("Создайте PIN", "Сохранить PIN")
+                                          for n in nodes) or len(editors) != 2:
+            previous = None
+        else:
+            target = editors[index]
+            bounds = target.get("bounds", "")
+            coords = list(map(int, re.findall(r"-?\d+", bounds)))
+            usable = (target.get("enabled") == "true" and len(coords) == 4
+                      and coords[2] > coords[0] and coords[3] > coords[1])
+            current = (bounds, target.get("focused") == "true") if usable else None
+            if current and current == previous:
+                if current[1]:
+                    return
+                if attempts < 3 and time.monotonic() >= retry_at:
+                    # Only refocus. Never retry text input or the submit action.
+                    tap({"bounds": bounds})
+                    attempts += 1
+                    retry_at = time.monotonic() + 2
+                    current = None
+            previous = current
+        time.sleep(.35)
+    raise RuntimeError("Initial editor never settled")
+
+
 def credentials(first):
     # Synthetic test only. Never save the screen tree, recovery code or login screen.
     text("Создайте PIN" if first else "Введите PIN")
     for index in range(2 if first else 1):
-        field = find("secret field", lambda n: n["class"] == "android.widget.EditText", index)
-        tap(field)
-        # Wait for the selected editor to take focus on a cold emulator.
-        # Do not inspect, persist or print a field value.
-        def focused_editor():
-            return find("focused secret field", lambda n: n["class"] == "android.widget.EditText",
-                        index, ready=lambda n: n.get("focused") == "true").get("bounds")
-
-        # The IME can still move the first setup editor after it gains focus.
-        # Do not infer success from text or submit a second time on timeout.
-        previous = focused_editor()
         if first:
-            for _ in range(6):
-                time.sleep(.35)
-                current = focused_editor()
-                if current and current == previous and setup_focused():
-                    break
-                previous = current
-            else:
-                raise RuntimeError("Initial editor never settled")
+            focus_initial_editor(index)
+        else:
+            tap(find("secret field", lambda n: n["class"] == "android.widget.EditText", index))
+            find("focused secret field", lambda n: n["class"] == "android.widget.EditText",
+                 index, ready=lambda n: n.get("focused") == "true")
         adb("shell", "input", "text", "184203")
         hide_keyboard()
     if first:

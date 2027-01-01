@@ -148,3 +148,32 @@ class LaunchTest(unittest.TestCase):
                 with self.assertRaises(ui.ColdLauncherAnr):
                     ui.check_empty_launcher()
             self.assertFalse(marker.exists())
+
+    def test_editor_loses_focus_during_resize_and_is_selected_again_before_input(self):
+        def form(bounds, focused):
+            return [{"text": "Создайте PIN"},
+                    {"class": "android.widget.EditText", "enabled": "true", "bounds": "[1,2][3,4]"},
+                    {"class": "android.widget.EditText", "enabled": "true", "bounds": bounds,
+                     "focused": "true" if focused else "false"}]
+
+        original, resized = "[3,4][5,6]", "[2,3][4,5]"
+        states = [form(original, False)] * 2 + [form(original, True), form(resized, False),
+                                              form(resized, False)] + [form(resized, True)] * 2
+        with patch.object(ui, "screen", side_effect=states), patch.object(ui, "tap") as taps, \
+                patch.object(ui, "setup_focused", return_value=True), patch.object(ui, "adb") as device, \
+                patch.object(ui.time, "sleep"), patch.object(ui.time, "monotonic", side_effect=range(50)):
+            ui.focus_initial_editor(1)
+            self.assertEqual([c.args[0] for c in taps.call_args_list],
+                             [{"bounds": original}, {"bounds": resized}])
+            device.assert_not_called()
+
+    def test_editor_wait_rejects_unfocused_window_and_never_submits(self):
+        row = {"class": "android.widget.EditText", "enabled": "true", "bounds": "[1,2][3,4]"}
+        with patch.object(ui, "screen", return_value=[{"text": "Создайте PIN"}, row, row]), \
+                patch.object(ui, "setup_focused", return_value=False), patch.object(ui, "tap") as taps, \
+                patch.object(ui, "adb") as device, patch.object(ui.time, "sleep"), \
+                patch.object(ui.time, "monotonic", side_effect=range(100)):
+            with self.assertRaisesRegex(RuntimeError, "Initial editor never settled"):
+                ui.focus_initial_editor(0)
+            taps.assert_not_called()
+            device.assert_not_called()
