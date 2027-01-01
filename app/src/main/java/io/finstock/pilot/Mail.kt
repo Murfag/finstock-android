@@ -80,7 +80,13 @@ internal data class RetryTicket(val week:String,val config:String,val attempt:St
                                val state:String,val account:String,val address:String)
 
 internal fun retryAllowed(state:String?,owner:String?,config:String?,attempt:String?):Boolean =
-    state in listOf("denied","uncertain") && !owner.isNullOrBlank() && owner==config && !attempt.isNullOrBlank()
+    state in listOf("denied","uncertain","paused") && !owner.isNullOrBlank() && owner==config && !attempt.isNullOrBlank()
+
+// Only pause files still pending for this schedule, never a previously
+// accepted or ambiguous attempt. The rejected file gets its own status.
+internal fun weeksToPause(remaining:Collection<String>,attempted:String,config:String,
+                          state:(String)->String?):List<String> =
+    remaining.filter {it!=attempted && state(it)=="queue:"+config}
 
 private fun fingerprint(bytes:ByteArray):String =
     Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -89,6 +95,7 @@ internal fun mailLabel(slot:String?,config:String?):String=when {
     slot=="damaged" -> "Файл не прошёл проверку. Отправка остановлена. Создайте отдельную полную копию."
     slot=="local" -> "Только на устройстве"
     slot=="uncertain" -> "Отправка не подтверждена. Проверьте ящик, автоматического повтора не будет."
+    slot=="paused" -> "Отправка приостановлена из-за отказа в доступе Gmail. Подтвердите эту неделю отдельно."
     slot=="denied" -> "Gmail отклонил доступ. Копия осталась на устройстве."
     slot=="tooLarge" -> "Размер превышает лимит Gmail. Выгрузите файл вручную."
     slot!=null && slot.startsWith("sent:") && slot.substringAfter(':').isNotBlank() -> "Принято сервером Gmail, доставка не проверена"
@@ -158,7 +165,14 @@ class MailPlan(val app:PilotApplication) {
     fun forget(listener:SharedPreferences.OnSharedPreferenceChangeListener) {
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
     }
-    fun label(file:File)=mailLabel(prefs.getString(name(file.nameWithoutExtension),null),prefs.getString("config",null))
+    fun label(file:File):String {
+        val week=file.nameWithoutExtension
+        val slot=prefs.getString(name(week),null)
+        val config=prefs.getString("config",null)
+        if(slot=="paused" && (!active || config==null || prefs.getString("owner_$week",null)!=config))
+            return "Прежняя очередь отключена. Файл не будет отправлен."
+        return mailLabel(slot,config)
+    }
     internal fun retryTicket(file:File):RetryTicket? {
         val week=file.nameWithoutExtension
         if(!active || recipient.isBlank() || file!=File(dir,"$week.fsb") ||
@@ -412,6 +426,17 @@ class MailPlan(val app:PilotApplication) {
                     val result=mailOutcome(status,id,config)
                     val edit=prefs.edit().putString(slot,result)
                     if(current()) {
+                        if(result=="denied") {
+                            // Save the rejection and remaining holds together.
+                            // Retrying one week must never release another week.
+                            val pause=weeksToPause(pending.map {it.nameWithoutExtension},week,config) {
+                                prefs.getString(name(it),null)
+                            }
+                            for(other in pause) {
+                                edit.putString(name(other),"paused").putString("owner_$other",config)
+                                    .putString("attempt_$other",uid())
+                            }
+                        }
                         if(result.startsWith("sent:")) edit.putString("accepted","Gmail принял "+LocalDateTime.now().withNano(0))
                         edit.putString(STATUS,if(status==429) "Ограничение Gmail, повтор позднее" else mailLabel(result,config))
                     }

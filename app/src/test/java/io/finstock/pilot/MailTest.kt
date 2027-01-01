@@ -38,7 +38,7 @@ class MailTest {
     }
 
     @Test fun explicitRetryBelongsToOneScheduleAndOneAttempt() {
-        for(state in listOf("denied","uncertain")) {
+        for(state in listOf("denied","uncertain","paused")) {
             check(retryAllowed(state,"first","first","a"))
             check(!retryAllowed(state,"first","second","a"))
             check(!retryAllowed(state,"first",null,"a"))
@@ -49,5 +49,17 @@ class MailTest {
         for(state in listOf("sent:x","sent:","queue:first","local","damaged","tooLarge",null))
             check(!retryAllowed(state,"first","first","a"))
         check(mailLabel("damaged","first").contains("Отправка остановлена"))
+    }
+
+    @Test fun accessRejectionPausesOnlyUnsentWeeksOfTheSameSchedule() {
+        val states=mapOf("accepted" to "sent:receipt","unknown" to "uncertain",
+            "tried" to "queue:c","first" to "queue:c","prior" to "queue:old",
+            "local" to "local","broken" to "damaged","second" to "queue:c","held" to "paused")
+        for(status in listOf(401,403)) {
+            check(mailOutcome(status,null,"c")=="denied")
+            check(weeksToPause(states.keys,"tried","c",states::get)==listOf("first","second"))
+        }
+        check("отдельно" in mailLabel("paused","c"))
+        check(weeksToPause(listOf("gone","tried"),"tried","c",states::get).isEmpty())
     }
 }

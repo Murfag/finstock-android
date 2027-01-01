@@ -437,18 +437,46 @@ private suspend fun offlineQueue(app:PilotApplication) {
         check(!MailPlan(app).deliverUsing {error("Access has not been restored")})
         plan.retry(denied)
         check(runCatching {plan.retry(denied)}.isFailure)
+        // Three weeks waiting when access is revoked. No real sender is
+        // connected and the emulator stays offline throughout this check.
+        val holdPrefs=app.getSharedPreferences("schedule",android.content.Context.MODE_PRIVATE)
+        val earlier=(1L..2L).map {offset->
+            val date=java.time.LocalDate.parse(file.nameWithoutExtension).minusWeeks(offset).toString()
+            File(file.parentFile,"$date.fsb").also {other->
+                check(!other.exists())
+                other.writeBytes(prior)
+                check(holdPrefs.edit().putString("copy_$date","queue:"+denied.config)
+                    .putString("owner_$date",denied.config)
+                    .putString("digest_$date",holdPrefs.getString("digest_"+denied.week,null)).commit())
+            }
+        }
         var invalidated=0
+        var rejectionStatus=401
+        var rejectedAttempts=0
         val rejection=object:MailSession {
             override fun invalidate() {invalidated++}
             override suspend fun post(body:ByteArray,beforeWrite:()->Unit):Pair<Int,String?> {
                 beforeWrite()
-                return 401 to null
+                rejectedAttempts++
+                return rejectionStatus to null
             }
         }
         check(!plan.deliverUsing {rejection} && invalidated==1)
         val rejected=requireNotNull(plan.retryTicket(file))
         check(rejected.state=="denied" && rejected!=denied)
         check(runCatching {plan.retry(denied)}.isFailure)
+        val firstHold=requireNotNull(MailPlan(app).retryTicket(earlier.first()))
+        val secondHold=requireNotNull(plan.retryTicket(earlier.last()))
+        check(firstHold.state=="paused" && secondHold.state=="paused" && firstHold.attempt!=secondHold.attempt)
+        check(rejectedAttempts==1 && !MailPlan(app).deliverUsing {error("Held weeks must not start the connection")})
+        plan.retry(firstHold)
+        check(runCatching {plan.retry(firstHold)}.isFailure)
+        rejectionStatus=403
+        check(!plan.deliverUsing {rejection} && invalidated==1 && rejectedAttempts==2)
+        val refused=requireNotNull(plan.retryTicket(earlier.first()))
+        check(refused.state=="denied" && plan.retryTicket(file)==rejected)
+        check(plan.retryTicket(earlier.last())==secondHold)
+        check(!plan.deliverUsing {error("403 must not release other weeks")})
         plan.retry(rejected)
         var uncertainWrites=0
         val interrupted=object:MailSession {
@@ -543,6 +571,8 @@ private suspend fun offlineQueue(app:PilotApplication) {
         check(!restart.deliverUsing {error("Already accepted")})
         check(requests==2 && restart.label(file).startsWith("Принято сервером"))
         check(rejectedWrites==2)
+        check(restart.retryTicket(earlier.first())==refused && restart.retryTicket(earlier.last())==secondHold)
+        check(earlier.all {it.readBytes().contentEquals(prior)})
         check(restart.retryTicket(file)==null)
         check(runCatching {restart.retry(uncertain)}.isFailure)
         check(file.delete())
@@ -554,5 +584,8 @@ private suspend fun offlineQueue(app:PilotApplication) {
         check(db.exportAll().sheets==after.sheets)
         check(stock.snapshot(catalog.catalog()).active().single().quantity.label()=="5,73")
         check(journal.commit(journal.history(expense.document).first().edit(),cancel=true))
-    } finally {plan.disable()}
+        plan.disable()
+        check(plan.retryTicket(earlier.last())==null && "отключена" in plan.label(earlier.last()))
+        check(runCatching {plan.retry(secondHold)}.isFailure)
+    } finally {if(plan.active) plan.disable()}
 }

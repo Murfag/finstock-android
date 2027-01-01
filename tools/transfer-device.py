@@ -661,6 +661,7 @@ def main():
         adb("shell", "am", "force-stop", package)
         print("PASS API 36: restored network triggered Android JobScheduler, fake Gmail accepted once, money and stock unchanged")
         print("PASS API 36: denied token, 401, interrupted upload, no duplicate, stale consent, replaced and missing archives, broken queue slot")
+        print("PASS API 36: 401 pauses two other weeks, isolated retry and 403, held copies persist after recovery")
         ui.start()
         ui.credentials(False)
         ui.text("9544,50 ₽")

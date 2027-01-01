@@ -102,17 +102,18 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
     confirmation?.let {ticket->
         AlertDialog(
             onDismissRequest={confirmation=null},
-            title={Text("Повторить отправку?")},
+            title={Text(if(ticket.state=="paused") "Отправить эту копию?" else "Повторить отправку?")},
             text={
                 Text("Копия за неделю "+ticket.week+"\nОт "+ticket.account+"\nКому "+ticket.address+
-                    "\n\nПроверьте входящие и отправленные письма. Если первый запрос уже принят, повтор создаст второе письмо. Ключ в письмо не входит.")
+                    (if(ticket.state=="paused") "\n\nДругие приостановленные копии останутся на устройстве. Ключ в письмо не входит."
+                    else "\n\nПроверьте входящие и отправленные письма. Если первый запрос уже принят, повтор создаст второе письмо. Ключ в письмо не входит."))
             },
             confirmButton={
                 TextButton({
                     confirmation=null
                     sender=""
                     task {plan.retry(ticket)}
-                },enabled=!busy) {Text("Проверил почту, повторить")}
+                },enabled=!busy) {Text(if(ticket.state=="paused") "Отправить эту неделю" else "Проверил почту, повторить")}
             },
             dismissButton={TextButton({confirmation=null}) {Text("Отмена")}}
         )
@@ -187,10 +188,10 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
         }
         val ticket=plan.retryTicket(f)
         if(ticket!=null) {
-            if(ticket.state=="denied" && sender!=ticket.account) {
+            if(ticket.state in listOf("denied","paused") && sender!=ticket.account) {
                 OutlinedButton({authorize(ticket.account)},enabled=!busy) {Text("Подключить прежний аккаунт Gmail")}
             } else {
-                OutlinedButton({confirmation=ticket},enabled=!busy) {Text("Проверить и повторить отправку")}
+                OutlinedButton({confirmation=ticket},enabled=!busy) {Text(if(ticket.state=="paused") "Проверить и отправить эту копию" else "Проверить и повторить отправку")}
             }
         }
     }
