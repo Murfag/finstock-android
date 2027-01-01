@@ -94,6 +94,6 @@ M14.05	23	app/src/main/java/io/finstock/pilot/MigrationCheck.kt,app/src/main/jav
 M15.00	26	tools/check_runtime.py	-	Проверка зависимостей и разрешений сборки. Результаты публикуются в GitHub Actions.
 M15.01	26	docs/M15/verification.py	annualChartOpensRecognizedMonthAndServiceTime	Матрица 58 требований дополнена разбором 98 задач и 17 сценариев.
 M15.02	26	app/src/scenarios/java/io/finstock/pilot/Acceptance.kt	k01ThroughK08	Сквозная сверка по контрольным данным. Приёмка владельцем отдельно.
-M15.03	26	tools/device-ui.py	offlineMonthBoundarySurvivesReopensAndRetroactiveCorrection	Android 14 и 16 на эмуляторах. Клавиатуру и ограничения XOS нужно проверить на Infinix.
+M15.03	26	tools/device-ui.py,tools/test_device_launch.py	offlineMonthBoundarySurvivesReopensAndRetroactiveCorrection	Отдельно проверяются смена фокуса и перемещение поля при вызове клавиатуры на эмуляторе. Клавиатуру и ограничения XOS нужно проверить на Infinix.
 M15.04	25	tools/check_release.py	-	APK, контрольная сумма и проверка обновления с временным ключом. Постоянная подпись не создана.
 M15.05	27	docs/M15/Owner-checks.md	transferAllAndRollback	Проверена техническая процедура возврата. Рабочий профиль и личные данные не изменялись.
