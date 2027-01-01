@@ -548,6 +548,10 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                             }
                             if(flow.hasLengths) Text("После частичного расхода длина рулона расчётная. В расшифровке указана стоимость всей позиции, включая рулоны без метража.")
                         }
+                        if(flow.routes.isNotEmpty()) {
+                            TextButton({openRows {flow.routes}}) {Text("Перемещения между складами · "+flow.routes.size)}
+                            Text("Каждая строка показывает путь одного экземпляра. Перемещение не меняет общую стоимость запасов.")
+                        }
                         if(flow.incoming.isNotEmpty() || flow.outgoing.isNotEmpty()) {
                             Text("Движения за период",style=MaterialTheme.typography.titleMedium)
                             Text("Поступления включают введённые начальные остатки. Выбытия уменьшают запас.")

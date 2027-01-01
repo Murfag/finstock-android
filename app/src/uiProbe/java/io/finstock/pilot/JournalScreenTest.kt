@@ -2230,6 +2230,43 @@ class JournalScreenTest {
         ui.onNodeWithText("Метраж по замеру · 80 м").assertDoesNotExist()
     }
 
+    @Test fun warehouseRouteOpensTheDispatchValuationInTheReport() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val id=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val cat=db.catalogDao()
+            cat.seed()
+            cat.createVariant(Variant("one","film",1,"Рулон","200","кг"),
+                mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("a","Стеллаж"))
+            dao.savePlace(Place("b","Цех"))
+            val chosen=dao.receive("open","one","a",day,"",START_STOCK,listOf(Intake("5",5000L),Intake("5",15000L))).last()
+            val s=dao.snapshot(cat.catalog())
+            dao.relocate(Relocation("to-shop",s.places.single {it.id=="a"},s.places.single {it.id=="b"},day,
+                s.active().filter {it.item.id==chosen}))
+            chosen
+        }
+        fun show(label:String) {
+            ui.waitUntil(15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().size==1}
+        }
+        fun tap(label:String) {
+            show(label)
+            ui.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        click("Настройки")
+        tap("Отчёты")
+        tap("Раздел · Бизнес")
+        tap("Склад")
+        tap("Оценка · По экземпляру")
+        tap("FIFO")
+        tap("Рассчитать")
+        tap("Перемещения между складами · 1")
+        tap(dateLabel(day)+" · Стеллаж → Цех · Рулон · 5 кг · "+id+" · по экземпляру 150,00 ₽ · 50,00 ₽")
+        show("Перенос стоимости · Стеллаж → Цех")
+        show("Из каких поступлений списана стоимость")
+    }
+
     @Test fun openingWarehouseExportKeepsScopeAndRequiresNewConsentOnReturn() {
         val db=(ui.activity.application as PilotApplication).db
         val day=java.time.LocalDate.now().toString()

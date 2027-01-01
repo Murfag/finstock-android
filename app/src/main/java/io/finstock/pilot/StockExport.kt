@@ -9,7 +9,7 @@ internal data class StockExport(
     override val section="Склад"
     override val filePrefix="Stock"
     override val sorting get()="Сортировка остатков · "+order
-    override val contents="В файле будут остатки по экземплярам, метраж, текущие цены карточек, движения и стоимость. Для изменения отбора вернитесь в отчёт."
+    override val contents="В файле будут остатки по экземплярам, метраж, текущие цены карточек, движения, маршруты и стоимость. Для изменения отбора вернитесь в отчёт."
     override fun snapshot(a:Analytics)=stockStatement(a,this)
     init {require(site.isEmpty()==siteName.isEmpty())}
     override val scope get()=if(site.isEmpty()) "Все склады" else "Место хранения · "+siteName
@@ -48,6 +48,7 @@ internal fun stockStatement(a:Analytics,request:StockExport):Snapshot {
     }
     movements("Поступления запасов",summary.incoming)
     movements("Выбытия запасов",summary.outgoing)
+    movements(STOCK_ROUTES,summary.routes)
     if(ordered.isNotEmpty()) {
         val columns=listOf("Дата","Показатель","Количество","Единица")
         tables+=TableData("Сводка по единицам",columns,summary.groups.map {

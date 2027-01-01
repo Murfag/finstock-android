@@ -1001,6 +1001,73 @@ class ReportDbTest {
         }
     }
 
+    @Test fun routeBookMatchesEitherEndpointOnceAndExcludesUnrelatedSites()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            cat.createVariant(Variant("v","film",1,"Лента","","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            for(site in listOf("Дом","Цех","Резерв")) dao.savePlace(Place(site,site))
+            val day="2026-03-01"
+            val end="2026-03-02"
+            val ids=dao.receive("stock","v","Дом",day,"Т-2",START_STOCK,listOf(Intake("4",4000L),Intake("4",8000L)))
+            val s=dao.snapshot(cat.catalog())
+            val sites=s.places.associateBy {it.id}
+            dao.relocate(Relocation("pair",sites.getValue("Дом"),sites.getValue("Цех"),end,
+                s.active().filter {it.item.id==ids.last()}))
+            val a=db.analytics()
+            for((i,method) in methods.withIndex()) {
+                val expected=listOf(8000L,6000L,4000L)[i]
+                val row=a.stockTurnover(end,end,method).routes.single().row
+                check(row.title.contains("Дом → Цех · Лента · 4 кг · Т-2 · "+ids.last()))
+                check(row.title.contains(rubles(8000L)) && row.value==expected)
+                val proof=a.stockProof(row,method)
+                check(proof.event?.reason==SITE_IN && proof.physical?.item==ids.last())
+                if(method=="FIFO") check(proof.fifo.single().source.item==ids.first() && proof.fifo.single().amount==4000L)
+                if(method==methods[1]) check(proof.pooledAmount==12000L && proof.pooledQuantity?.label()=="8")
+                val all=statementRows(a,end,end,method).table(STOCK_ROUTES).rows.single()
+                check(all[0]==end && all[2]==display(expected).replace(',','.') && all[3]=="move/pair")
+                for(site in listOf("","Дом","Цех","Резерв")) {
+                    val file=stockStatement(a,StockExport(end,end,method,site,site,"По сумме"))
+                    if(site=="Резерв") check(file.sheets.none {it.name==STOCK_ROUTES})
+                    else check(file.table(STOCK_ROUTES).rows.single()==all)
+                }
+                check(a.stockTurnover(day,day,method).routes.isEmpty())
+            }
+        }
+    }
+
+    @Test fun repeatedRoutesKeepSeparateUnitsAndPreserveMissingCostInExcel()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            cat.createVariant(Variant("v","pack",1,"Пакет","","шт"),emptyMap())
+            val dao=db.stockDao()
+            dao.savePlace(Place("a","Склад"))
+            dao.savePlace(Place("b","Магазин"))
+            val day="2026-03-02"
+            val ids=dao.receive("stock","v","a",day,"",START_STOCK,listOf(Intake("6",6001L),Intake("6")))
+            suspend fun move(token:String,from:String,to:String) {
+                val s=dao.snapshot(cat.catalog())
+                dao.relocate(Relocation(token,s.places.single {it.id==from},s.places.single {it.id==to},day,s.active()))
+            }
+            move("go","a","b")
+            dao.issue("use","b",day,USE,mapOf(ids.first() to "2"))
+            move("back","b","a")
+            val a=db.analytics()
+            val request=StockExport(day,day,methods.first(),"","","По сумме")
+            val report=request.snapshot(a)
+            val rows=report.table(STOCK_ROUTES).rows
+            check(rows.size==4 && rows.count {it[2]=="Нет полной оценки"}==2)
+            val back=rows.single {it[3]=="move/back" && it[2]=="40.01"}
+            check(back[1]!!.contains("Магазин → Склад · Пакет · 4 шт"))
+            val flow=a.stockTurnover(day,day,methods.first())
+            check(flow.routes.map {it.row.stockMove}.distinct().size==4)
+            check(flow.incoming.size==2 && flow.outgoing.single().value== -2000L)
+            check(Exchange.checkReport(Exchange.write(report,true),report).contains(request.heading))
+        }
+    }
+
     @Test fun transferCarriesTheChosenValuationAcrossSitesWithoutCreatingGlobalTurnover()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
             val cat=db.catalogDao()

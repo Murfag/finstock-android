@@ -124,6 +124,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         }
         inventoryRows("Поступления запасов",flow.incoming)
         inventoryRows("Выбытия запасов",flow.outgoing)
+        inventoryRows(STOCK_ROUTES,flow.routes.map {it.row})
         val cash=a.book.cashLines(first..last)
         val accounts=a.book.walletPeriods(first..last,cash)
         table("Движения",cash.filterNot {it.wallet.isLoanSettlement}.map {it.signed()})
@@ -191,7 +192,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
             val v=a.sales.trade.item(a.sales.items.getValue(m.item).variant)
             val title=v.name+" · "+m.after+" "+a.sales.stock.catalog.typeOf(v).unit
             val note=made[m.item]?.let {" · "+it.detail+" · "+it.item}.orEmpty()
-            Figure(m.day,title+note,values[m.id],m.reference)
+            Figure(m.day,title+note+" · "+a.places.getValue(m.place).name,values[m.id],m.reference)
         })
         table("Долги покупателей сейчас",a.sales.data.deals.map {d->Figure(d.day,a.sales.trade.name(d.customer),a.results.getValue(d.id).due,d.id)})
         val suppliers=a.supplierClosing(last)

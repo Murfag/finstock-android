@@ -58,6 +58,9 @@ internal class StockSummary(positions:List<StockPosition>,turnover:StockTurnover
         if(site.isEmpty()) external else (external+internalRows).filter(::selected).sortedBy {it.day}
     val incoming=movementRows(turnover.incoming,turnover.arrivals)
     val outgoing=movementRows(turnover.outgoing,turnover.departures)
+    val routes=turnover.routes.mapNotNull {route->
+        route.row.takeIf {selected(it) || route.source==site}
+    }
     val groups=buildList<StockBucket> {
         fun bucket(label:String,amount:BigDecimal,unit:String,rows:List<StockPosition>) {
             if(rows.isNotEmpty()) add(StockBucket(label,amount,unit,rows.map {it.line()}))
