@@ -237,7 +237,7 @@ class PurchaseDbTest {
             val a=stock.receive("1","v","h",day,"",START_STOCK,listOf(Intake("10",180000))).single()
             val b=stock.receive("2","v","h",day,"",START_STOCK,listOf(Intake("12",252000))).single()
             stock.issue("3","h",day,SHIP,mapOf(b to "12"))
-            val results=stock.snapshot(products).compare("v","h",day,354000)
+            val results=db.analytics().compareCosts("v","h",day,354000)
             check(results.map {it.used}==listOf(252000L,235636L,222000L))
             check(results.map {it.profit}==listOf(102000L,118364L,132000L))
             check(results.all {it.used!! + it.left!! == 432000L})

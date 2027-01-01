@@ -2230,6 +2230,35 @@ class JournalScreenTest {
         ui.onNodeWithText("Метраж по замеру · 80 м").assertDoesNotExist()
     }
 
+    @Test fun purchaseComparisonKeepsReportAmountsWhileEditingTrialRevenue() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val cat=db.catalogDao()
+            cat.seed()
+            cat.createVariant(Variant("one","film",1,"Рулон","200","кг"),
+                mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("a","Склад"))
+            val chosen=dao.receive("open","one","a",day,"",START_STOCK,listOf(Intake("5",5000L),Intake("5",15000L))).last()
+            dao.issue("sold","a",day,SHIP,mapOf(chosen to "5"))
+        }
+        click("Настройки")
+        tapBatch("Закупки")
+        tapBatch("Сравнить методы оценки")
+        revealBatch("Списано 150,00 ₽ · остаток 50,00 ₽")
+        revealBatch("Списано 100,00 ₽ · остаток 100,00 ₽")
+        revealBatch("Списано 50,00 ₽ · остаток 150,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("200")
+        revealBatch("Прибыль 50,00 ₽ · разница 0,00 ₽")
+        revealBatch("Прибыль 150,00 ₽ · разница 100,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("250")
+        revealBatch("Прибыль 150,00 ₽ · разница 50,00 ₽")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("01.01.2020")
+        ui.waitUntil(15000) {ui.onAllNodesWithText("Списано 0,00 ₽ · остаток 0,00 ₽").fetchSemanticsNodes().size==3}
+        ui.onNodeWithText("Списано 50,00 ₽ · остаток 150,00 ₽").assertDoesNotExist()
+    }
+
     @Test fun warehouseRouteOpensTheDispatchValuationInTheReport() {
         val db=(ui.activity.application as PilotApplication).db
         val day=java.time.LocalDate.now().toString()

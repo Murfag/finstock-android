@@ -7,6 +7,8 @@ import androidx.compose.runtime.*
 import androidx.room.withTransaction
 import java.time.LocalDate
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 suspend fun PilotDb.tradingState()=withTransaction {
     TradeState(tradeDao().trading(),stockDao().snapshot(catalogDao().catalog()),journal().ledger(),taxDao().payments().map {it.document}.toSet())
@@ -185,7 +187,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                     for(version in data.purchases.filter { it.id==bill }) Text("№"+version.version+" · "+dateLabel(version.day)+" · товар "+
                         display(data.invoice(version).amount("Товар"))+" · доставка "+display(version.freight)+" · "+version.reason)
                 }
-                "compare" -> Comparison(s)
+                "compare" -> Comparison(db)
                 else -> {
                     Text("Закупки",style=MaterialTheme.typography.headlineSmall)
                     Button({mode="payments"}) {Text("Авансы и общие платежи")}
@@ -206,8 +208,22 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
 }
 
 @Composable
-private fun Comparison(s:TradeState) {
-    val items=s.catalog.variants.filter { v->s.stock.items.any {it.variant==v.id} }
+private fun Comparison(db:PilotDb) {
+    val source by rememberLoad<Result<Analytics>>(db) {
+        withContext(Dispatchers.IO) {runCatching {db.analytics()}}
+    }
+    val ready=source
+    if(ready==null) {LinearProgressIndicator();return}
+    val model=ready.getOrNull()
+    if(model==null) {
+        Text("Не удалось загрузить движения. Откройте сравнение заново.",color=MaterialTheme.colorScheme.error)
+        return
+    }
+    val s=model.sales.trade
+    val items=remember(model) {
+        val ids=s.stock.items.mapTo(hashSetOf()) {it.variant}
+        s.catalog.variants.filter {it.id in ids}
+    }
     if(items.isEmpty() || s.places.isEmpty()) {Text("Добавьте остатки.");return}
     var v by remember {mutableStateOf(items.first())}
     var place by remember {mutableStateOf(s.places.first())}
@@ -219,15 +235,33 @@ private fun Comparison(s:TradeState) {
     Choice("Позиция",v,items,{it.name+" "+s.stock.label(it)}) {v=it}
     Field(date,"По дату") {date=it}
     Field(revenue,"Выручка за выбранные выбытия, ₽") {revenue=it}
-    val results=runCatching {s.stock.compare(v.id,place.id,parseDate(date),if(revenue.isBlank()) null else moneyOrZero(revenue))}.getOrNull()
-    if(results==null) Text("Проверьте сумму и дату.")
-    else for(r in results) {
+    Text("Выпуск пересчитывается по стоимости сырья. Сверяйте остаток с отчётом по складу на ту же дату.")
+    val until=runCatching {parseDate(date)}.getOrNull()
+    if(until==null) {Text("Проверьте дату.");return}
+    val itemId=v.id
+    val site=place.id
+    val selection by rememberLoad<Result<List<CostResult>>>(model,itemId,site,until) {
+        withContext(Dispatchers.Default) {runCatching {model.compareCosts(itemId,site,until)}}
+    }
+    val current=selection
+    if(current==null) {LinearProgressIndicator();return}
+    val amounts=current.getOrNull()
+    if(amounts==null) {
+        Text("Не удалось рассчитать стоимость. Проверьте движения товара.",color=MaterialTheme.colorScheme.error)
+        return
+    }
+    // Entering revenue must not trigger another warehouse replay.
+    val results=runCatching {
+        val input=if(revenue.isBlank()) null else moneyOrZero(revenue)
+        amounts.map {it.copy(revenue=input)}
+    }.getOrNull()
+    if(results==null) {Text("Проверьте сумму выручки.");return}
+    for(r in results) {
         HorizontalDivider()
         Text(r.method,style=MaterialTheme.typography.titleMedium)
-        if(r.used==null || r.left==null) Text("Стоимость неполная")
-        else {
-            Text("Списано "+display(r.used)+" ₽ · остаток "+display(r.left)+" ₽")
-            r.profit?.let { value->Text("Прибыль "+display(value)+" ₽"+results.first().profit?.let {" · разница "+display(value-it)+" ₽"}.orEmpty()) }
+        Text("Списано "+rubles(r.used)+" · остаток "+rubles(r.left))
+        r.profit?.let { value->
+            Text("Прибыль "+rubles(value)+results.first().profit?.let {" · разница "+rubles(Math.subtractExact(value,it))}.orEmpty())
         }
     }
 }

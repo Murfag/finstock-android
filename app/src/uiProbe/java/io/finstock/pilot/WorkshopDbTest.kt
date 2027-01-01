@@ -486,40 +486,72 @@ class WorkshopDbTest {
         }
     }
 
-    @Test fun productionPricesTransferredFilmAndKeepsOriginalOutputSiteInReports()=runBlocking {
+    private suspend fun transferredOutput(db:PilotDb,day:String,end:String):String {
+        val cat=db.catalogDao()
+        cat.seed()
+        val stock=db.stockDao()
+        stock.savePlace(Place("a","Склад"))
+        stock.savePlace(Place("b","Цех"))
+        stock.savePlace(Place("c","Упаковка"))
+        cat.createVariant(Variant("film","film",1,"Плёнка","","кг"),
+            mapOf("width" to "15","gauge" to "50","material" to "ПВД"))
+        cat.createVariant(Variant("bag","pack",1,"Пакет","","шт"),emptyMap())
+        val roll=stock.receive("first","film","a",day,"",START_STOCK,listOf(Intake("4",4000L),Intake("4",8000L))).last()
+        suspend fun transfer(id:String,from:String,to:String,date:String,unit:String) {
+            val s=stock.snapshot(cat.catalog())
+            stock.relocate(Relocation(id,s.places.single {it.id==from},s.places.single {it.id==to},date,
+                s.active().filter {it.item.id==unit}))
+        }
+        transfer("raw","a","b",day,roll)
+        val rules=listOf(Rule(role=STAGE,name="Нарезка"),
+            Rule(role=INPUT,name="Плёнка",variant="film",unit="кг",formula="2"),
+            Rule(role=OUTPUT,name="Пакеты",variant="bag",unit="шт",formula="20"))
+        db.recipeDao().save(ProcessPlan(Recipe("cut",0,"Раскрой"),rules),stock.snapshot(cat.catalog()),"b","1",false)
+        val batch=Production("p","cut",1,"1","b","c")
+        val work=Workshop(db)
+        work.start(batch)
+        val stage=Completion("done","p",1,day,100,span="10")
+        val review=reviewProduction(batch,stage,listOf(Usage("done",roll,"2")),
+            listOf(OutputPart("bag","20","0.48","0.02")),db.workshopDao().plan("p"),stock.snapshot(cat.catalog()))
+        check(review.raw.single().site=="Цех" && review.total==4100L)
+        work.confirm(review)
+        val product=db.workshopDao().output("done").single().item
+        transfer("finished","c","a",end,product)
+        return product
+    }
+
+    @Test fun comparisonValuesProductionBeforeAndAfterDispatchAndPartialSale()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
-            val cat=db.catalogDao()
-            cat.seed()
-            val stock=db.stockDao()
             val day="2026-03-05"
             val end="2026-03-06"
-            stock.savePlace(Place("a","Склад"))
-            stock.savePlace(Place("b","Цех"))
-            stock.savePlace(Place("c","Упаковка"))
-            cat.createVariant(Variant("film","film",1,"Плёнка","","кг"),
-                mapOf("width" to "15","gauge" to "50","material" to "ПВД"))
-            cat.createVariant(Variant("bag","pack",1,"Пакет","","шт"),emptyMap())
-            val roll=stock.receive("first","film","a",day,"",START_STOCK,listOf(Intake("4",4000L),Intake("4",8000L))).last()
-            suspend fun transfer(id:String,from:String,to:String,date:String,unit:String) {
-                val s=stock.snapshot(cat.catalog())
-                stock.relocate(Relocation(id,s.places.single {it.id==from},s.places.single {it.id==to},date,
-                    s.active().filter {it.item.id==unit}))
+            val product=transferredOutput(db,day,end)
+            val dao=db.stockDao()
+            dao.issue("sold","a",end,SHIP,mapOf(product to "10"))
+            val before=db.exportAll()
+            val a=db.analytics()
+            val costs=listOf(4100L,3100L,2100L)
+            val dispatch=a.compareCosts("bag","c",day)
+            check(dispatch.map {it.left}==costs && dispatch.all {it.used==0L})
+            check(a.compareCosts("bag","c",end).all {it.left==0L && it.used==0L})
+            check(a.compareCosts("bag","a",day).all {it.left==0L && it.used==0L})
+            val sales=a.compareCosts("bag","a",end,5000L)
+            check(sales.map {it.method}==methods)
+            for((i,r) in sales.withIndex()) {
+                val report=a.report(day,end,r.method)
+                val sold=a.stockTurnover(end,end,r.method).outgoing.single()
+                check(r.used==costs[i]/2 && r.used== -requireNotNull(sold.value))
+                check(r.left==costs[i]/2 && r.left==report.inventory.single {it.lot==("bag" to "a")}.value)
+                check(r.profit==5000L-costs[i]/2)
             }
-            transfer("raw","a","b",day,roll)
-            val rules=listOf(Rule(role=STAGE,name="Нарезка"),
-                Rule(role=INPUT,name="Плёнка",variant="film",unit="кг",formula="2"),
-                Rule(role=OUTPUT,name="Пакеты",variant="bag",unit="шт",formula="20"))
-            db.recipeDao().save(ProcessPlan(Recipe("cut",0,"Раскрой"),rules),stock.snapshot(cat.catalog()),"b","1",false)
-            val batch=Production("p","cut",1,"1","b","c")
-            val work=Workshop(db)
-            work.start(batch)
-            val stage=Completion("done","p",1,day,100,span="10")
-            val review=reviewProduction(batch,stage,listOf(Usage("done",roll,"2")),
-                listOf(OutputPart("bag","20","0.48","0.02")),db.workshopDao().plan("p"),stock.snapshot(cat.catalog()))
-            check(review.raw.single().site=="Цех" && review.total==4100L)
-            work.confirm(review)
-            val product=db.workshopDao().output("done").single().item
-            transfer("finished","c","a",end,product)
+            check(db.exportAll()==before)
+        }
+    }
+
+    @Test fun productionPricesTransferredFilmAndKeepsOriginalOutputSiteInReports()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val day="2026-03-05"
+            val end="2026-03-06"
+            transferredOutput(db,day,end)
             val a=db.analytics()
             for((i,method) in methods.withIndex()) {
                 val material=listOf(4000L,3000L,2000L)[i]

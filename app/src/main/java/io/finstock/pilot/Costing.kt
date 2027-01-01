@@ -1,89 +1,33 @@
 package io.finstock.pilot
 
 import java.math.BigDecimal
-import java.math.RoundingMode
 
 data class CostResult(val method:String,val used:Long?,val left:Long?,val revenue:Long?) {
     val profit=if(revenue!=null && used!=null) Math.subtractExact(revenue,used) else null
 }
 
-// One variant and one warehouse. Recompute from the event stream without writing to stock.
-fun Stock.compare(variant:String,place:String,day:String,revenue:Long?):List<CostResult> {
-    if(moves.any {it.day<=day && it.reason==RELOCATE}) return compareAcrossSites(variant,place,day,revenue)
-    val selected=items.filter { it.variant==variant && it.place==place }.map { it.id }.toSet()
-    val past=moves.filter { it.item in selected && it.day<=day }
-    val reversed=past.filter { it.reason=="Отмена выбытия" }.map { it.reference }.toSet()
-    val events=past.filterNot { it.action in reversed || it.reason=="Отмена выбытия" }
-    val names=listOf("Фактический","Средний","FIFO")
-    if(events.any { it.amount==null }) return names.map { CostResult(it,null,null,revenue) }
-    class Layer(var units:BigDecimal=BigDecimal.ZERO,var cost:Long=0) {
-        fun take(q:BigDecimal):Long {
-            require(q.signum()>0 && q<=units)
-            val amount=(q*cost.toBigDecimal()).divide(units,0,RoundingMode.HALF_UP).longValueExact()
-            units-=q
-            cost=Math.subtractExact(cost,amount)
-            return amount
-        }
+// The report replay includes earlier production stages, dispatch valuations,
+// reversals and corrections. Physical amounts on a receipt alone cannot price
+// the same output under FIFO or averaging.
+internal fun Analytics.compareCosts(variant:String,place:String,day:String,revenue:Long?=null):List<CostResult> {
+    val key=variant to place
+    require(place in places && sales.stock.catalog.variants.any {it.id==variant})
+    val debits=sales.stock.moves.filter {
+        it.place==place && it.day<=day && (it.reason==SHIP || it.reason==USE) &&
+            sales.items.getValue(it.item).variant==variant
     }
-    val queue=ArrayDeque<Layer>()
-    val pooled=Layer()
-    var total=0L
-    var actual=0L
-    var fifo=0L
-    for(move in events) {
-        val delta=number(move.after)-number(move.before)
-        val amount=requireNotNull(move.amount)
-        if(delta.signum()>0) {
-            queue.addLast(Layer(delta,amount))
-            pooled.units+=delta
-            pooled.cost=Math.addExact(pooled.cost,amount)
-            total=Math.addExact(total,amount)
-        } else {
-            var need=-delta
-            actual=Math.addExact(actual,amount)
-            pooled.take(need)
-            while(need.signum()>0) {
-                val layer=queue.first()
-                val consumed=minOf(need,layer.units)
-                fifo=Math.addExact(fifo,layer.take(consumed))
-                need-=consumed
-                if(layer.units.signum()==0) queue.removeFirst()
-            }
-        }
-    }
-    return listOf(actual,total-pooled.cost,fifo).mapIndexed { i,cost->CostResult(names[i],cost,total-cost,revenue) }
-}
-
-// A transfer is never an expense. Under FIFO and average cost its destination
-// inherits the exact value taken from the source, including rounding.
-private fun Stock.compareAcrossSites(variant:String,place:String,day:String,revenue:Long?):List<CostResult> {
-    val ids=items.filter {it.variant==variant}.mapTo(hashSetOf()) {it.id}
-    val reversed=moves.filter {it.reason=="Отмена выбытия" && it.day<=day}.mapTo(hashSetOf()) {it.reference}
-    val events=bySite.filter {it.day<=day && it.item in ids && it.action !in reversed && it.reason!="Отмена выбытия"}
-    val names=listOf("Фактический","Средний","FIFO")
-    if(events.any {it.place==place && it.amount==null}) return names.map {CostResult(it,null,null,revenue)}
-    fun sum(a:Long?,b:Long?)=if(a!=null && b!=null) Math.addExact(a,b) else null
-    return methods.mapIndexed {i,method->
-        val queues=mutableMapOf<String,ArrayDeque<CostLayer>>()
+    return methods.map {method->
+        val values=closing(method,day)
         var used:Long?=0L
-        var physical:Long?=0L
-        var carried:Long?=null
-        for(m in events) {
-            val queue=queues.getOrPut(m.place) {ArrayDeque()}
-            val delta=number(m.after)-number(m.before)
-            if(delta.signum()>0) {
-                val price=if(m.reason==SITE_IN) carried else m.amount
-                if(i!=0) queue.addReceipt(method,m,delta,price)
-                if(m.place==place && i==0) physical=sum(physical,m.amount)
-            } else {
-                val amount=if(i==0) m.amount else queue.issueCost(-delta)
-                if(m.reason==SITE_OUT) carried=amount
-                else if(m.place==place) used=sum(used,amount)
-                if(m.place==place && i==0) physical=sum(physical,amount?.let {Math.negateExact(it)})
-            }
+        for(m in debits) {
+            // A missing movement is reversed. A present null is unpriced.
+            if(m.id !in values.movements) continue
+            val amount=values.movements[m.id]
+            if(amount==null) {used=null;break}
+            used=Math.addExact(requireNotNull(used),amount)
         }
-        val left=if(i==0) physical else queues[place].orEmpty().fold<CostLayer,Long?>(0L) {a,l->sum(a,l.cost)}
-        CostResult(names[i],used,left,revenue)
+        val balance=values.stockValues
+        CostResult(method,used,if(key in balance) balance[key] else 0L,revenue)
     }
 }
 

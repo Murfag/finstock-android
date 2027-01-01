@@ -1001,6 +1001,31 @@ class ReportDbTest {
         }
     }
 
+    @Test fun comparisonSeparatesUnpricedBalanceFromKnownDebitAndReversal()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            cat.createVariant(Variant("v","film",1,"Лента","","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("a","Склад"))
+            val day="2026-03-02"
+            val ids=dao.receive("pair","v","a",day,"",START_STOCK,listOf(Intake("4",4000L),Intake("4")))
+            dao.issue("use","a",day,USE,mapOf(ids.first() to "2"))
+            val unpriced=db.analytics().compareCosts("v","a",day,6000L)
+            check(unpriced.all {it.left==null})
+            check(unpriced.map {it.used}==listOf(2000L,null,2000L))
+            check(unpriced.map {it.profit}==listOf(4000L,null,4000L))
+            dao.reverseIssue("use",1)
+            check(db.analytics().compareCosts("v","a",day).all {it.left==null && it.used==0L})
+            db.completeOpeningCost(ids.last(),8000L,"Ведомость")
+            dao.issue("sale","a",day,SHIP,mapOf(ids.last() to "4"))
+            val priced=db.analytics().compareCosts("v","a",day,9000L)
+            check(priced.map {it.used}==listOf(8000L,6000L,4000L))
+            check(priced.map {it.left}==listOf(4000L,6000L,8000L))
+            check(priced.map {it.profit}==listOf(1000L,3000L,5000L))
+        }
+    }
+
     @Test fun routeBookMatchesEitherEndpointOnceAndExcludesUnrelatedSites()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
             val cat=db.catalogDao()
@@ -1085,8 +1110,8 @@ class ReportDbTest {
             val a=db.analytics()
             val stock=a.sales.stock
             val expected=listOf(8000L,6000L,4000L)
-            check(stock.compare("v","b",end,null).map {it.left}==expected)
-            check(stock.compare("v","a",end,null).all {it.used==0L})
+            check(a.compareCosts("v","b",end,null).map {it.left}==expected)
+            check(a.compareCosts("v","a",end,null).all {it.used==0L})
             for((i,method) in methods.withIndex()) {
                 val r=a.report(end,end,method)
                 val values=r.inventory.associate {it.lot!!.second to it.value}
@@ -1105,7 +1130,7 @@ class ReportDbTest {
             }
             dao.issue("use","b",end,USE,mapOf(ids.last() to "1"))
             val now=db.analytics()
-            check(now.sales.stock.compare("v","b",end,null).map {it.used}==listOf(2000L,1500L,1000L))
+            check(now.compareCosts("v","b",end,null).map {it.used}==listOf(2000L,1500L,1000L))
             for((i,method) in methods.withIndex()) {
                 val costs=now.closing(method,end).stockValues
                 check(costs["v" to "b"]==expected[i]*3/4)
