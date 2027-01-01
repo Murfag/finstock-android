@@ -2588,4 +2588,27 @@ class JournalScreenTest {
         revealBatch("Добавить · из прежних оплат · 0,00 ₽")
         revealBatch("Выручка по оплатам совпала · 900,00 ₽")
     }
+
+    @Test fun revenueExportReturnsWithPeriodAndRequiresNewConsent() {
+        click("Настройки")
+        tapBatch("Отчёты")
+        revealBatch("Сверить с оплатами покупателей")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("01.02.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("29.02.2024")
+        tapBatch("Рассчитать")
+        tapBatch("Сверить с оплатами покупателей")
+        tapBatch("Сверка выручки в Excel и PDF")
+        revealBatch("Сверка выручки")
+        revealBatch(dateLabel("2024-02-01")+" — "+dateLabel("2024-02-29"))
+        ui.onNodeWithText("Отчёт Excel").assertIsNotEnabled()
+        ui.onNodeWithText("Отчёт PDF").assertIsNotEnabled()
+        ui.onNodeWithText("Сверить отчёт Excel с журналом").assertIsEnabled()
+        toggleBatch(0)
+        ui.onNodeWithText("Отчёт PDF").assertIsEnabled()
+        tapBatch("Назад")
+        revealBatch("Скрыть сверку выручки")
+        tapBatch("Сверка выручки в Excel и PDF")
+        revealBatch(dateLabel("2024-02-01")+" — "+dateLabel("2024-02-29"))
+        ui.onNodeWithText("Отчёт Excel").assertIsNotEnabled()
+    }
 }

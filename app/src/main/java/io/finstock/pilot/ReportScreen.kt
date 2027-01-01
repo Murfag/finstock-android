@@ -320,7 +320,10 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
             when(mode) {
                 "Бизнес"-> {
                     metric("Выручка",r.revenue)
-                    var showReceipts by rememberSaveable(range.start,range.endInclusive,client) {mutableStateOf(false)}
+                    var showReceipts by rememberSaveable(range.start,range.endInclusive,client) {
+                        mutableStateOf(resume is RevenueExport && resume.first==range.start &&
+                            resume.last==range.endInclusive && resume.returnClient==client)
+                    }
                     TextButton({showReceipts=!showReceipts}) {
                         Text(if(showReceipts) "Скрыть сверку выручки" else "Сверить с оплатами покупателей")
                     }
@@ -337,6 +340,12 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                             if(receipts.result!=null && receipts.reconciled && receipts.result==r.revenue.sumKnown())
                                 Text("Выручка по оплатам совпала · "+rubles(receipts.result))
                             else Text("Не удалось сверить выручку. Проверьте платежи и их распределение.",color=MaterialTheme.colorScheme.error)
+                            if(exportReport!=null && receipts.reconciled && receipts.result!=null) {
+                                OutlinedButton({
+                                    exportReport(RevenueExport(range.start,range.endInclusive,method,client,
+                                        if(client.isBlank()) "" else s.trade.name(client)))
+                                },enabled=!busy) {Text("Сверка выручки в Excel и PDF")}
+                            }
                             Text("Вычитаются авансы и доли оплат по ещё не исполненным или не полностью оплаченным сделкам. Из прежних оплат добавляются только доли признанных сейчас сделок.")
                         }
                     }

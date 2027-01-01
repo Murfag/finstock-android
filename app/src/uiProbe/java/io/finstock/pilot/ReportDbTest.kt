@@ -1235,4 +1235,48 @@ class ReportDbTest {
             check(invalid.result==bad.sumKnown() && !invalid.reconciled)
         }
     }
+
+    @Test fun revenueWorkbookKeepsSharesTiedToDealsAndHidesUnrelatedAmounts()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            for(id in listOf("own","elsewhere")) db.tradeDao().saveParty(Party(id,"Клиент "+id,customer=true))
+            val jan="2024-01-31"
+            val feb="2024-02-29"
+            val march="2024-03-01"
+            val sales=Sales(db)
+            val advance=sales.receipt("own",SettlementInput("",jan,45678L,"card"),emptyMap())
+            val other=sales.receipt("elsewhere",SettlementInput("",feb,50000L,"card"),emptyMap())
+            val later=sales.receipt("own",SettlementInput("",march,77000L,"card"),emptyMap())
+            for(id in listOf("first","second")) {
+                val d=Deal(id,"own",feb,service="Личное описание")
+                sales.create(d,listOf(Sold(id,"service","1","200","услуга")))
+                sales.deliver(Handover("ship"+id,id,feb),emptyMap())
+            }
+            sales.assign(advance,mapOf("first" to 20000L,"second" to 5000L))
+            val finish=sales.receipt("own",SettlementInput("",feb,16500L,"card"),mapOf("second" to 15000L))
+            val a=db.analytics()
+            val request=RevenueExport(feb,feb,methods.first(),"own","Клиент own")
+            val report=request.snapshot(a)
+            val summary=report.table("Итоги").rows
+            check(summary.drop(1).map {it[2]}==listOf("165.00","15.00","250.00","400.00","400.00"))
+            check(report.table("Платежи периода").rows.single()[3]==finish)
+            check(report.table("Вне выручки").rows.single()[2]=="15.00")
+            check(report.table("Из прежних оплат").rows.single().takeLast(2)==listOf("250.00",advance))
+            val parts=report.table("Доли по сделкам").rows
+            check(parts.size==3 && parts.count {it[3]==advance}==2)
+            check(parts.filter {it[3]==advance}.map {it[2]}.toSet()==setOf("200.00","50.00"))
+            check(parts.last()[3]==finish && parts.last()[2]=="150.00")
+            val text=report.sheets.flatMap {it.rows}.toString()
+            check(listOf(other,later,"elsewhere","456,78","456.78","Личное описание").none {it in text})
+            val bytes=Exchange.write(report,true)
+            check(Exchange.checkReport(bytes,report).contains("Клиент own"))
+            val combined=request.copy(returnClient="",clientName="").snapshot(a)
+            check(combined.table("Платежи периода").rows.size==2)
+            check(runCatching {Exchange.checkReport(bytes,combined)}.exceptionOrNull() is ImportIssue)
+            check(runCatching {request.copy(clientName="Другое имя").snapshot(a)}.exceptionOrNull() is ImportIssue)
+            val empty=request.copy(first="2024-04-01",last="2024-04-30").snapshot(a)
+            check(empty.sheets.size==1 && empty.table("Итоги").rows.drop(1).all {it[2]=="0.00"})
+            check(request.snapshot(db.analytics()).sheets==report.sheets)
+        }
+    }
 }

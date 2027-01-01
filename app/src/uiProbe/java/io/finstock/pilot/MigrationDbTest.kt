@@ -1836,7 +1836,7 @@ class MigrationDbTest {
         check(Exchange.reportNumber(months,0,"2025-12")==null)
         check(Exchange.reportNumber(runs,2,"2.75")=="2.75")
         check(Exchange.reportNumber(months,3,"9999999999999999")==null)
-        Exchange.checkReport(Exchange.write(book,true),book)
+        check(Exchange.checkReport(Exchange.write(book,true),book).contains("Отчёт совпадает"))
     }
 
     @Test fun correctedNotebookRunsUseOnlyApprovedAmountsAndNoFreeText() {
