@@ -9,6 +9,7 @@ data class CostResult(val method:String,val used:Long?,val left:Long?,val revenu
 
 // One variant and one warehouse. Recompute from the event stream without writing to stock.
 fun Stock.compare(variant:String,place:String,day:String,revenue:Long?):List<CostResult> {
+    if(moves.any {it.day<=day && it.reason==RELOCATE}) return compareAcrossSites(variant,place,day,revenue)
     val selected=items.filter { it.variant==variant && it.place==place }.map { it.id }.toSet()
     val past=moves.filter { it.item in selected && it.day<=day }
     val reversed=past.filter { it.reason=="Отмена выбытия" }.map { it.reference }.toSet()
@@ -51,6 +52,39 @@ fun Stock.compare(variant:String,place:String,day:String,revenue:Long?):List<Cos
         }
     }
     return listOf(actual,total-pooled.cost,fifo).mapIndexed { i,cost->CostResult(names[i],cost,total-cost,revenue) }
+}
+
+// A transfer is never an expense. Under FIFO and average cost its destination
+// inherits the exact value taken from the source, including rounding.
+private fun Stock.compareAcrossSites(variant:String,place:String,day:String,revenue:Long?):List<CostResult> {
+    val ids=items.filter {it.variant==variant}.mapTo(hashSetOf()) {it.id}
+    val reversed=moves.filter {it.reason=="Отмена выбытия" && it.day<=day}.mapTo(hashSetOf()) {it.reference}
+    val events=bySite.filter {it.day<=day && it.item in ids && it.action !in reversed && it.reason!="Отмена выбытия"}
+    val names=listOf("Фактический","Средний","FIFO")
+    if(events.any {it.place==place && it.amount==null}) return names.map {CostResult(it,null,null,revenue)}
+    fun sum(a:Long?,b:Long?)=if(a!=null && b!=null) Math.addExact(a,b) else null
+    return methods.mapIndexed {i,method->
+        val queues=mutableMapOf<String,ArrayDeque<CostLayer>>()
+        var used:Long?=0L
+        var physical:Long?=0L
+        var carried:Long?=null
+        for(m in events) {
+            val queue=queues.getOrPut(m.place) {ArrayDeque()}
+            val delta=number(m.after)-number(m.before)
+            if(delta.signum()>0) {
+                val price=if(m.reason==SITE_IN) carried else m.amount
+                if(i!=0) queue.addReceipt(method,m,delta,price)
+                if(m.place==place && i==0) physical=sum(physical,m.amount)
+            } else {
+                val amount=if(i==0) m.amount else queue.issueCost(-delta)
+                if(m.reason==SITE_OUT) carried=amount
+                else if(m.place==place) used=sum(used,amount)
+                if(m.place==place && i==0) physical=sum(physical,amount?.let {Math.negateExact(it)})
+            }
+        }
+        val left=if(i==0) physical else queues[place].orEmpty().fold<CostLayer,Long?>(0L) {a,l->sum(a,l.cost)}
+        CostResult(names[i],used,left,revenue)
+    }
 }
 
 data class PurchasePart(val variant:String,val quantities:List<String>,val total:Long,val weightKg:String="",val batch:String="")

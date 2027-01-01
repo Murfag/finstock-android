@@ -214,7 +214,7 @@ private fun Comparison(s:TradeState) {
     var date by remember {mutableStateOf(dateLabel(LocalDate.now().toString()))}
     var revenue by remember {mutableStateOf("")}
     Text("Сравнение методов",style=MaterialTheme.typography.titleLarge)
-    Text("Все выбытия выбранной позиции в пределах склада по указанную дату. Пробная выручка не сохраняется.")
+    Text("Выбытия выбранной позиции по указанную дату. Перемещения меняют остаток склада и не входят в списание. Пробная выручка не сохраняется.")
     Choice("Склад",place,s.places,{it.name}) {place=it}
     Choice("Позиция",v,items,{it.name+" "+s.stock.label(it)}) {v=it}
     Field(date,"По дату") {date=it}
@@ -227,7 +227,7 @@ private fun Comparison(s:TradeState) {
         if(r.used==null || r.left==null) Text("Стоимость неполная")
         else {
             Text("Списано "+display(r.used)+" ₽ · остаток "+display(r.left)+" ₽")
-            r.profit?.let { Text("Прибыль "+display(it)+" ₽ · разница "+display(it-results.first().profit!!)+" ₽") }
+            r.profit?.let { value->Text("Прибыль "+display(value)+" ₽"+results.first().profit?.let {" · разница "+display(value-it)+" ₽"}.orEmpty()) }
         }
     }
 }

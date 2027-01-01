@@ -796,6 +796,37 @@ class JournalScreenTest {
         ui.onNodeWithText("Партия · Тест").assertExists()
     }
 
+    @Test fun moveSelectedRollOnScreenAndReadItsRoute() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val id=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("f","film",1,"Лента","295","кг"),
+                mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("s","Ангар"))
+            dao.savePlace(Place("h","Дом"))
+            dao.receive("receipt","f","s",day,"",START_STOCK,listOf(Intake("5",10000))).single()
+        }
+        click("Настройки")
+        tapBatch("Склад")
+        tapBatch("Лента")
+        tapBatch("Выбрать все")
+        tapBatch("Переместить на другой склад")
+        revealBatch("Экземпляров · 1 · всего 5 кг")
+        ui.onNodeWithText("Записать перемещение").assertIsNotEnabled()
+        toggleBatch(0)
+        tapBatch("Записать перемещение")
+        revealBatch("Место · Дом")
+        tapBatch("Лента")
+        tapBatch("История · "+id.take(8))
+        revealBatch("Ангар → Дом · 5 кг")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.stockDao().moves().count {it.reason==RELOCATE}==1)
+            check(db.stockDao().items().single().id==id)
+        }
+    }
+
     @Test fun stockRangeSurvivesNavigationAndCustomerPriceResets() {
         val db=(ui.activity.application as PilotApplication).db
         val day=java.time.LocalDate.now().toString()

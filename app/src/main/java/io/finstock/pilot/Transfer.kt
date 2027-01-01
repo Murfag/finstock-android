@@ -156,6 +156,7 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
     val positions=s.trade.data.lines.asSequence().filter {purchases[it.bill]?.version==it.version}
         .associateBy {it.bill+"/"+it.position}
     val issues=mutableMapOf<String,StockMove>()
+    val relocations=mutableMapOf<String,StockMove>()
     val actionSizes=s.stock.moves.groupingBy {it.action}.eachCount()
     val undoSizes=s.stock.moves.asSequence().filter {it.reason=="Отмена выбытия"}.groupingBy {it.action}.eachCount()
     for(m in s.stock.moves) {
@@ -164,7 +165,8 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
         val type=s.stock.catalog.typeOf(products.getValue(item.variant))
         val unit=units.getValue(type.unit)
         val prior=previous.put(m.item,m)
-        checkImport(m.place==item.place && m.action.isNotBlank(),at+" · склад или документ")
+        checkImport(m.action.isNotBlank() && (m.reason==RELOCATE || m.place==(prior?.place ?: item.place)),
+            at+" · склад или документ")
         checkImport(m.before==(prior?.after ?: "0"),at+" · исходный остаток")
         val after=runCatching {unit.read(m.after)}.getOrElse {throw ImportIssue(at+" · количество или точность")}
         if(prior==null) {
@@ -182,7 +184,15 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
         }
         val before=unit.read(m.before)
         when(m.reason) {
-            SHIP,USE->{
+            RELOCATE->{
+                val first=relocations.getOrPut(m.action) {m}
+                checkImport(m.action.startsWith("move/") && m.action.substringAfter('/').isNotBlank() &&
+                    '/' !in m.action.substringAfter('/') && m.reference=="from/"+prior.place &&
+                    m.place!=prior.place && m.before==m.after && before.signum()>0 &&
+                    m.day==first.day && m.place==first.place && m.reference==first.reference,
+                    at+" · проверьте перемещение, исходный склад, назначение, дату и остаток")
+            }
+            SHIP,USE->{{
                 if(m.standaloneIssue) {
                     val original=issues.getOrPut(m.action) {m}
                     checkImport(m.sameIssueAs(original),at+" · action · разные даты, склады, основания или виды выбытия")
@@ -212,6 +222,8 @@ private fun verifyImportedStock(s:SalesState,sql:SupportSQLiteDatabase) {
         checkImport(m.amount==expected,at+" · стоимость движения не соответствует остатку")
     }
     checkImport(previous.keys==s.items.keys,"StockItem · отсутствует поступление")
+    for(m in s.stock.moves) if(m.action in relocations && m.reason!=RELOCATE)
+        throw ImportIssue("StockMove · перемещение объединено с другой операцией")
     for(m in s.stock.moves) if(m.action in issues && !m.standaloneIssue)
         throw ImportIssue("StockMove · строка "+index.getValue(m.id)+" · action · одно основание для прихода и выбытия")
 }

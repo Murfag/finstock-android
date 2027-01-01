@@ -123,7 +123,7 @@ internal fun NotebookArchiveItems(db:PilotDb,row:SourceRow) {
                 for(line in total.lines()) Text(line)
                 if(total.later>0) Text("Есть более поздние движения у "+total.later+" из "+total.items.size+". Они исключены.")
                 if(total.initialCost.missing>0) Text("Без оценки указано число позиций с неизвестной стоимостью. Цена продажи не используется.")
-                Text("Склад и стоимость приведены с последними уточнениями. Метраж указан при поступлении. Номер ищите в «Истории» склада.")
+                Text("Место хранения указано на конец выбранного дня. Названия и стоимость приведены с последними уточнениями. Метраж указан при поступлении. Номер ищите в «Истории» склада.")
                 if(data.sites.size>1) for(site in data.sites) {
                     Text(site.items.first().site,style=MaterialTheme.typography.titleSmall)
                     for(line in site.lines()) Text(line)

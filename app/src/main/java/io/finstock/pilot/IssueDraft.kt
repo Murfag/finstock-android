@@ -30,9 +30,9 @@ data class IssueDraft(val action:String,val place:String,val variant:String,val 
     }
     fun latest(book:Stock):Map<String,StockMove> {
         val wanted=lines.map {it.item}.toSet()
-        val matching=book.items.filter {it.id in wanted && it.place==place && it.variant==variant}
+        val matching=book.items.filter {it.id in wanted && it.variant==variant}
             .mapTo(hashSetOf()) {it.id}
-        return book.moves.filter {it.item in matching && it.place==place}.associateBy {it.item}
+        return book.moves.filter {it.item in matching}.associateBy {it.item}.filterValues {it.place==place}
     }
 }
 

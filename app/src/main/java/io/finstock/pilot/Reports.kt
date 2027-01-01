@@ -43,7 +43,7 @@ internal fun ArrayDeque<CostLayer>.issueCost(qty:BigDecimal,details:MutableList<
 
 data class Evaluation(val movements:Map<String,Long?>,val stockValues:Map<Pair<String,String>,Long?>)
 fun SalesState.replay(method:String,end:String,usage:Map<String,List<Usage>>):Evaluation {
-    val moves=stock.moves.filter {it.day<=end}
+    val moves=stock.bySite.filter {it.day<=end}
     val costs=mutableMapOf<String,Long?>()
     val values=mutableMapOf<Pair<String,String>,Long?>()
     val reversed=moves.filter {it.reason=="Отмена выбытия"}.map {it.reference}.toSet()
@@ -55,7 +55,7 @@ fun SalesState.replay(method:String,end:String,usage:Map<String,List<Usage>>):Ev
     for(m in moves) {
         if(m.action in reversed || m.reason=="Отмена выбытия") continue
         val row=items.getValue(m.item)
-        val key=row.variant to row.place
+        val key=row.variant to m.place
         val queue=layers.getOrPut(key) {ArrayDeque()}
         val delta=number(m.after)-number(m.before)
         val charge=when {
@@ -68,7 +68,13 @@ fun SalesState.replay(method:String,end:String,usage:Map<String,List<Usage>>):Ev
                         products.map {number(it.weight,12)},products.map {it.direct})
                     products.forEachIndexed {i,r->newCosts[r.item]=result[i]}
                 }
-                val price=if(row.id in newCosts) newCosts[row.id] else m.amount
+                // Transfer in the exact layer amount removed from the source.
+                // This includes products whose original recipe was repriced.
+                val price=when {
+                    m.reason==SITE_IN -> costs.getValue(m.id)
+                    row.id in newCosts -> newCosts[row.id]
+                    else -> m.amount
+                }
                 queue.addReceipt(method,m,delta,price)
                 price
             }

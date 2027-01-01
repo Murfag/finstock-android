@@ -53,8 +53,11 @@ internal class StockSummary(positions:List<StockPosition>,turnover:StockTurnover
     private val items=positions.filter {selected(it.figure)}
     val hasLengths=items.any {it.measured!=null || it.estimated!=null || it.missingLength>0}
     val balances=items.map {it.figure}
-    val incoming=turnover.incoming.filter(::selected)
-    val outgoing=turnover.outgoing.filter(::selected)
+    // Internal moves affect a single place, not turnover across all places.
+    private fun movementRows(external:List<Figure>,internalRows:List<Figure>)=
+        if(site.isEmpty()) external else (external+internalRows).filter(::selected).sortedBy {it.day}
+    val incoming=movementRows(turnover.incoming,turnover.arrivals)
+    val outgoing=movementRows(turnover.outgoing,turnover.departures)
     val groups=buildList<StockBucket> {
         fun bucket(label:String,amount:BigDecimal,unit:String,rows:List<StockPosition>) {
             if(rows.isNotEmpty()) add(StockBucket(label,amount,unit,rows.map {it.line()}))

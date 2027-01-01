@@ -30,7 +30,7 @@ internal fun Analytics.stageAudit(c:Completion,method:String,end:String):StageAu
     fun line(id:String,qty:String,move:StockMove?,note:String):StageLine {
         val x=sales.items.getValue(id)
         val v=sales.trade.item(x.variant)
-        val title=v.name+" · "+places.getValue(x.place).name
+        val title=v.name+" · "+places.getValue(move?.place ?: x.place).name
         val amount=qty+" "+sales.stock.catalog.typeOf(v).unit
         return StageLine(id,title,amount,move?.let {values[it.id]},note,move?.id.orEmpty())
     }

@@ -44,7 +44,7 @@ internal fun reviewStage(s:Stock,d:ShopData,c:Completion,used:List<Usage>,change
         guard(rows.last().reference==c.id && (if(input) rows.last().stageDebit else rows.last().reason=="Выпуск"),
             prefix+". Есть последующее движение. Исправление заблокировано.")
         guard(rows.dropLast(1).all {it.day<=consumed},prefix+". Дата раньше поступления или списания.")
-        guard(s.places.any {it.id==x.place && !it.archived},prefix+". Склад в архиве.")
+        guard(s.places.any {it.id==rows.last().place && !it.archived},prefix+". Склад в архиве.")
         if(input) {
             val available=number(rows.last().before)
             guard(qty<=available && (type.partialUse || qty.compareTo(available)==0),prefix+". Проверьте остаток и делимость.")

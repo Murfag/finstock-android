@@ -6,7 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 
-internal data class StockTurnover(val incoming:List<Figure>,val outgoing:List<Figure>)
+internal data class StockTurnover(val incoming:List<Figure>,val outgoing:List<Figure>,
+    val arrivals:List<Figure> = emptyList(),val departures:List<Figure> = emptyList())
 
 // Use the same immutable snapshot and the same cancellation rules as the totals.
 // An absent movement was reversed. A present null means the cost is unknown.
@@ -15,8 +16,10 @@ internal fun Analytics.stockTurnover(first:String,last:String,method:String):Sto
     val amounts=closing(method,last).movements
     val incoming=mutableListOf<Figure>()
     val outgoing=mutableListOf<Figure>()
+    val arrivals=mutableListOf<Figure>()
+    val departures=mutableListOf<Figure>()
     val labels=mutableMapOf<String,Pair<String,String>>()
-    for(m in sales.stock.moves) {
+    for(m in sales.stock.bySite) {
         if(m.day !in first..last || m.id !in amounts) continue
         val item=sales.items.getValue(m.item)
         val (name,unit)=labels.getOrPut(item.variant) {
@@ -29,11 +32,15 @@ internal fun Analytics.stockTurnover(first:String,last:String,method:String):Sto
             (if(item.batch.isBlank()) "" else " · "+item.batch)+" · "+item.id+
             (if(m.standaloneIssue && m.reference.isNotBlank()) " · Основание · "+m.reference else "")
         val amount=amounts[m.id]?.let {if(adding) it else Math.negateExact(it)}
-        val source=if(m.standaloneIssue) m.action else m.reference.ifBlank {m.action}
+        val source=if(m.standaloneIssue || m.internalLeg) m.action else m.reference.ifBlank {m.action}
         val line=Figure(m.day,title,amount,source,item.variant to m.place,stockMove=m.id)
-        if(adding) incoming.add(line) else outgoing.add(line)
+        when(m.reason) {
+            SITE_IN -> arrivals.add(line)
+            SITE_OUT -> departures.add(line)
+            else -> if(adding) incoming.add(line) else outgoing.add(line)
+        }
     }
-    return StockTurnover(incoming,outgoing)
+    return StockTurnover(incoming,outgoing,arrivals,departures)
 }
 
 internal data class StockBasis(val source:StockMove,val quantity:BigDecimal,val amount:Long?,
@@ -54,17 +61,16 @@ internal fun Analytics.stockProof(row:Figure,method:String):StockProof {
     fun basis(layer:CostLayer)=StockBasis(layer.source,layer.quantity,layer.cost,
         purchaseOrigin(layer.source,sales.items.getValue(layer.source.item)))
     val selected=if(row.stockMove.isNotBlank())
-        sales.stock.moves.first {it.id==row.stockMove && it.day==row.day && it.id in amounts} else null
-    var receipt:StockMove?=null
+        sales.stock.bySite.first {it.id==row.stockMove && it.place==key.second && it.day==row.day && it.id in amounts} else null
+    val receipt=selected?.let {target->sales.stock.moves.first {it.item==target.item}}
     var pooledQuantity:BigDecimal?=null
     var pooledAmount:Long?=null
-    for(m in sales.stock.moves) {
+    for(m in sales.stock.bySite) {
         if(m.day>row.day || m.place!=key.second || m.id !in amounts) continue
         val item=sales.items.getValue(m.item)
         if(item.variant!=key.first) continue
         val delta=number(m.after)-number(m.before)
         val focus=m.id==selected?.id
-        if(delta.signum()>0 && selected?.item==m.item) receipt=m
         if(method!=methods.first()) {
             if(delta.signum()>0) queue.addReceipt(method,m,delta,amounts[m.id])
             else {
@@ -123,7 +129,7 @@ internal fun StockProofDetails(a:Analytics,row:Figure,method:String) {
             HorizontalDivider()
             Text(dateLabel(part.source.day)+" · "+part.quantity.label()+" "+unit+" · "+rubles(part.amount))
             Text("Экземпляр "+part.source.item,style=MaterialTheme.typography.bodySmall)
-            Text("Основание · "+part.source.reference.ifBlank {part.source.action})
+            Text("Основание · "+if(part.source.internalLeg) part.source.action else part.source.reference.ifBlank {part.source.action})
             part.bill?.let {PurchaseSourceText(it,unit)}
         }
     }

@@ -39,7 +39,25 @@ data class Stock(val catalog:Catalog,val places:List<Place>,val items:List<Stock
         return items.mapNotNull { item->
             val events=history[item.id] ?: return@mapNotNull null
             val cost=item.cost?.let { opening->events.drop(1).fold(opening) { current,m->Math.subtractExact(current,requireNotNull(m.amount)) } }
-            OnHand(item,number(events.last().after),cost,events)
+            // Keep the original place in StockItem for receipts and revaluation.
+            // The selected day's last event owns the unit in this projection.
+            val site=events.last().place
+            OnHand(if(site==item.place) item else item.copy(place=site),number(events.last().after),cost,events)
+        }
+    }
+    // One physical transfer, two warehouse projections. The projections share
+    // an ID and carry exactly the same value. Neither is written to Room.
+    internal val bySite:List<StockMove> by lazy {
+        if(moves.none {it.reason==RELOCATE}) moves else {
+            val original=items.associateBy {it.id}
+            buildList {
+                for(m in moves) if(m.reason!=RELOCATE) add(m) else {
+                    val item=original.getValue(m.item)
+                    val value=item.costBetween(number(m.before),BigDecimal.ZERO)
+                    add(m.copy(place=m.fromPlace,reason=SITE_OUT,after="0",amount=value))
+                    add(m.copy(reason=SITE_IN,before="0",amount=value))
+                }
+            }
         }
     }
     fun active()=on("9999-12-31").filter { it.quantity.signum()>0 }
@@ -82,6 +100,14 @@ const val START_STOCK="Начальный остаток"
 const val RECEIPT="Приход"
 const val SHIP="Отгрузка"
 const val USE="На производство"
+internal const val RELOCATE="Перемещение"
+internal const val SITE_OUT="Отправлено на другой склад"
+internal const val SITE_IN="Принято с другого склада"
+internal val StockMove.fromPlace get()=reference.removePrefix("from/")
+internal val StockMove.internalLeg get()=reason==SITE_OUT || reason==SITE_IN
+
+data class Relocation(val token:String,val source:Place,val destination:Place,val day:String,val units:List<OnHand>)
+class RelocationChanged:IllegalStateException("Склад или выбранные остатки изменились. Выберите экземпляры заново.")
 
 // Completion and Handover IDs are local to their own tables. Both can debit
 // material using USE, so a reference alone cannot identify the source.
@@ -134,7 +160,8 @@ abstract class StockDao {
                 ORDER BY e.day DESC,e.rowid DESC LIMIT 1) AS remaining
         FROM StockMove m
         JOIN StockItem i ON m.item=i.id
-        JOIN Place p ON i.place=p.id
+        JOIN Place p ON p.id=(SELECT e.place FROM StockMove e WHERE e.item=m.item AND e.day<=:through
+                ORDER BY e.day DESC,e.rowid DESC LIMIT 1)
         JOIN Variant v ON i.variant=v.id
         WHERE m.day<=:through AND (m.action=:base OR substr(m.action,1,length(:base)+1)=:base || '@')
         ORDER BY m.rowid
@@ -165,7 +192,11 @@ abstract class StockDao {
         val places=places()
         require(row.name.isNotBlank() && places.none { it.id!=row.id && it.name.equals(row.name.trim(),true) })
         if(row.archived) {
-            require(items().filter { it.place==row.id }.none { number(requireNotNull(last(it.id)).after).signum()>0 })
+            val today=LocalDate.now().toString()
+            val history=moves()
+            require(history.filter {it.day<=today}.associateBy {it.item}.values.none {
+                it.place==row.id && number(it.after).signum()>0
+            } && history.none {it.day>today && it.place==row.id && number(it.after).signum()>0})
             require(places.any { it.id!=row.id && !it.archived })
         }
         val primary=!row.archived && (row.primary || places.none { it.id!=row.id && it.primary })
@@ -216,6 +247,29 @@ abstract class StockDao {
     @Update protected abstract suspend fun updateMove(row:StockMove)
     @Query("SELECT * FROM StockMove WHERE item=:item ORDER BY day,rowid")
     protected abstract suspend fun events(item:String):List<StockMove>
+
+    @Transaction
+    open suspend fun relocate(request:Relocation) {
+        val (token,from,to,day,units)=request
+        require(day.length==10 && LocalDate.parse(day).toString()==day)
+        require(from.id!=to.id && !from.archived && !to.archived && units.isNotEmpty())
+        require(units.distinctBy {it.item.id}.size==units.size)
+        require(token.isNotBlank() && '/' !in token)
+        val action="move/"+token
+        val sites=places()
+        if(from !in sites || to !in sites || actionRows(action).isNotEmpty()) throw RelocationChanged()
+        for(unit in units) {
+            val original=item(unit.item.id)
+            val last=last(original.id) ?: throw RelocationChanged()
+            val amount=number(last.after)
+            if(last!=unit.events.lastOrNull() || last.place!=from.id || last.day>day ||
+                amount.signum()<=0 || amount.compareTo(unit.quantity)!=0 ||
+                original.copy(place=from.id)!=unit.item ||
+                original.costBetween(amount,BigDecimal.ZERO)!=unit.remainingCost) throw RelocationChanged()
+            addMove(StockMove(uid(),action,original.id,to.id,day,RELOCATE,last.after,last.after,
+                original.cost?.let {0L},"from/"+from.id))
+        }
+    }
 
     @Transaction
     open suspend fun correctReceiptDate(move:StockMove,day:String) {
@@ -294,7 +348,7 @@ abstract class StockDao {
         for((id,input) in quantities) {
             val row=item(id)
             val last=requireNotNull(last(id))
-            require(last.day<=day && row.place==place && last.place==place)
+            require(last.day<=day && last.place==place)
             val v=variant(row.variant)
             val t=type(v.type,v.version)
             val amount=measure(t.unit).read(input)
@@ -344,9 +398,10 @@ internal fun Stock.openingGroup(id:String):OpeningGroup? {
     }
     if(events.size<2 || events.any {it.reason!=START_STOCK || it.day!=first.day || number==null && it.place!=first.place}) return null
     val byId=on("9999-12-31").associateBy {it.item.id}
+    val originals=items.associateBy {it.id}
     val group=events.map {event->
         val row=byId[event.item] ?: return null
-        val part=row.item
+        val part=originals.getValue(event.item)
         if(part.variant!=item.variant || part.source!=START_STOCK || part.place!=event.place ||
             part.batch!=item.batch || part.cost!=null || row.events.first()!=event) return null
         row

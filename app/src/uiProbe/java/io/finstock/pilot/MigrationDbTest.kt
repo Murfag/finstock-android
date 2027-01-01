@@ -108,6 +108,50 @@ class MigrationDbTest {
         }
     }
 
+    @Test fun relocatedNotebookRollKeepsOpeningGroupAndRejectsBrokenRouteInExcel()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val dao=db.stockDao()
+            dao.savePlace(Place("home","Дом"))
+            val raw="ПНД\n14см45мк 280р/кг 4кг(190м);4кг(190м);2кг"
+            val trial=db.migrate(context,raw,false,opts)
+            db.replace(trial.trial)
+            val row=trial.archive.single {it.type==PRESENT}
+            val later="2026-12-31"
+            suspend fun stock()=dao.snapshot(db.catalogDao().catalog())
+            val book=stock()
+            val id=dao.notebookLine(row).first().itemId
+            val sites=book.places
+            val origin=sites.single {it.name=="Склад"}
+            dao.relocate(Relocation("archived",origin,sites.single {it.id=="home"},later,book.active().filter {it.item.id==id}))
+            check(dao.notebookLine(row,opts.day).all {it.site=="Склад"})
+            check(dao.notebookLine(row).single {it.site=="Дом"}.itemId==id)
+            dao.issue("cut","home",later,USE,mapOf(id to "1"))
+            db.completeOpeningGroup(checkNotNull(stock().openingGroup(id)),10001L,"Ведомость")
+            val moved=dao.notebookLine(row).single {it.site=="Дом"}
+            check(moved.value==3001L && moved.remaining=="3" && moved.metres=="190")
+            check(db.migrate(context,raw,false,opts).trial.same)
+            val file=Exchange.read(Exchange.write(db.exportAll()))
+            Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {copy->
+                val empty=copy.exportAll()
+                for((column,value) in listOf("reference" to "from/home","amount" to "1","after" to "3",
+                        "place" to origin.id,"action" to "fake","day" to "2027-01-01")) {
+                    val bad=file.copy(sheets=file.sheets.map {t->
+                        if(t.name!="StockMove") t else t.copy(rows=t.rows.map {r->
+                            if(r[t.columns.indexOf("reason")]!=RELOCATE) r else
+                                r.toMutableList().apply {set(t.columns.indexOf(column),value)}
+                        })
+                    })
+                    check(bad!=file && runCatching {copy.inspect(bad)}.exceptionOrNull() is ImportIssue)
+                    check(copy.exportAll().sheets==empty.sheets)
+                }
+                copy.replace(copy.inspect(file))
+                check(copy.stockDao().notebookLine(row)==dao.notebookLine(row))
+                check(copy.stockDao().notebookLine(row,opts.day).all {it.site=="Склад"})
+            }
+        }
+    }
+
     @Test fun notebookCutoffReconcilesAcrossSitesAfterRepricingReversalAndReplay()=runBlocking {
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
             db.journal().setup(Profile(),legacyWallets[0])

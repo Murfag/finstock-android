@@ -1001,6 +1001,52 @@ class ReportDbTest {
         }
     }
 
+    @Test fun transferCarriesTheChosenValuationAcrossSitesWithoutCreatingGlobalTurnover()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val cat=db.catalogDao()
+            cat.seed()
+            cat.createVariant(Variant("v","film",1,"Лента","250","кг"),mapOf("material" to "ПВД","width" to "20","gauge" to "80"))
+            val dao=db.stockDao()
+            dao.savePlace(Place("a","Цех"))
+            dao.savePlace(Place("b","Дом"))
+            val day="2026-03-01"
+            val end="2026-03-02"
+            val ids=dao.receive("open","v","a",day,"",START_STOCK,listOf(Intake("4",4000L),Intake("4",8000L)))
+            val original=dao.snapshot(cat.catalog())
+            val chosen=original.active().filter {it.item.id==ids.last()}
+            dao.relocate(Relocation("pair",original.places.single {it.id=="a"},original.places.single {it.id=="b"},end,chosen))
+            val a=db.analytics()
+            val stock=a.sales.stock
+            val expected=listOf(8000L,6000L,4000L)
+            check(stock.compare("v","b",end,null).map {it.left}==expected)
+            check(stock.compare("v","a",end,null).all {it.used==0L})
+            for((i,method) in methods.withIndex()) {
+                val r=a.report(end,end,method)
+                val values=r.inventory.associate {it.lot!!.second to it.value}
+                check(values==mapOf("a" to 12000L-expected[i],"b" to expected[i]))
+                val positions=stock.positions(end,r.inventory)
+                val flow=a.stockTurnover(end,end,method)
+                check(flow.incoming.isEmpty() && flow.outgoing.isEmpty())
+                val incoming=StockSummary(positions,flow,"b").incoming.single()
+                val outgoing=StockSummary(positions,flow,"a").outgoing.single()
+                check(incoming.value==expected[i] && outgoing.value== -expected[i])
+                check(a.stockProof(outgoing,method).event?.reason==SITE_OUT)
+                check(a.stockProof(incoming,method).event?.reason==SITE_IN)
+                val sheet=stockStatement(a,StockExport(end,end,method,"b","Дом","По сумме"))
+                check(sheet.table(STOCK_PIECES).rows.single()[4]==ids.last())
+                check(sheet.table("Поступления запасов").rows.size==1)
+            }
+            dao.issue("use","b",end,USE,mapOf(ids.last() to "1"))
+            val now=db.analytics()
+            check(now.sales.stock.compare("v","b",end,null).map {it.used}==listOf(2000L,1500L,1000L))
+            for((i,method) in methods.withIndex()) {
+                val costs=now.closing(method,end).stockValues
+                check(costs["v" to "b"]==expected[i]*3/4)
+                check(now.stockTurnover(day,end,method).outgoing.single().value== -(expected[i]/4))
+            }
+        }
+    }
+
     @Test fun stockSummarySeparatesUnitsSitesAndObservedLengthsThroughClosing()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
             val cat=db.catalogDao()

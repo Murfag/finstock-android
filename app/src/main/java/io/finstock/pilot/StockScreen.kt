@@ -60,6 +60,10 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                 action()
                 reload()
                 mode="list";selection=emptySet();problem=""
+            } catch (e:RelocationChanged) {
+                mode="list";focus="";selection=emptySet()
+                problem=e.message.orEmpty()
+                runCatching {reload()}.onFailure {state=null;problem="Не удалось загрузить остатки."}
             } catch (e:ReversalConflict) {
                 mode="list";focus="";selection=emptySet()
                 problem=e.message.orEmpty()
@@ -257,8 +261,16 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                 for(m in events) {
                     HorizontalDivider()
                     Text(dateLabel(m.day)+" · "+m.reasonLabel)
-                    Text(m.before+" → "+m.after+" · "+(m.amount?.let { display(it)+" ₽" } ?: "Стоимость неизвестна"))
-                    Text(m.reference.ifBlank { m.action },style=MaterialTheme.typography.bodySmall)
+                    if(m.reason==RELOCATE) {
+                        val from=book.places.first {it.id==m.fromPlace}
+                        val to=book.places.first {it.id==m.place}
+                        Text(from.name+" → "+to.name+" · "+m.after+" "+catalog.typeOf(catalog.variants.first {it.id==row.variant}).unit)
+                        Text("Стоимость при перемещении · "+rubles(row.costBetween(number(m.after),java.math.BigDecimal.ZERO)))
+                        Text(m.action,style=MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text(m.before+" → "+m.after+" · "+(m.amount?.let { display(it)+" ₽" } ?: "Стоимость неизвестна"))
+                        Text(m.reference.ifBlank { m.action },style=MaterialTheme.typography.bodySmall)
+                    }
                     links[m.id]?.let {link->
                         TextButton({opened=link},enabled=!busy) {Text(link.caption)}
                     }
@@ -310,11 +322,30 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
             if(criteria!=StockSelection()) Text("Показаны только остатки по отбору · "+rows.size)
             val chosen=rows.filter { it.item.id in selection && it.quantity.signum()>0 }
             Text(book.label(product),style=MaterialTheme.typography.titleMedium)
+            if(mode=="move") {
+                val destinations=sites.filter {it.id!=site.id}
+                if(chosen.isEmpty() || destinations.isEmpty() || all) Text("Выберите экземпляры и другой действующий склад.")
+                else if(chosen.any {unit->book.moves.lastOrNull {it.item==unit.item.id}!=unit.events.last()})
+                    Text("После даты отбора есть другие движения. Вернитесь к списку и выберите дату последнего движения или позже.")
+                else RelocationForm(site,destinations,chosen,type.unit,date,busy) {request->
+                    write {
+                        dao.relocate(request)
+                        placeId=request.destination.id
+                        focus=""
+                        all=false
+                        day=dateLabel(request.day)
+                    }
+                }
+                return@Sheet
+            }
             ToggleLabel("Сначала большие",descending) {descending=it}
             if(chosen.isNotEmpty()) {
                 StockOffer(db,book,product,chosen,date)
                 if(!all) Button({issue=IssueDraft.start(site.id,product.id,day,chosen);problem=""},enabled=!busy) {Text("Оформить выбытие")}
-                else Text("Для выбытия выберите один склад.")
+                else Text("Для выбытия или перемещения выберите один склад.")
+                if(!all && sites.size>1) OutlinedButton({mode="move";problem=""},enabled=!busy) {
+                    Text("Переместить на другой склад")
+                }
             }
             Row {
                 TextButton({ selection=rows.filter { it.quantity.signum()>0 }.map { it.item.id }.toSet() }) {Text("Выбрать все")}
@@ -337,11 +368,36 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
 }
 
 @Composable
+private fun RelocationForm(from:Place,destinations:List<Place>,chosen:List<OnHand>,unit:String,
+                           date:String,busy:Boolean,submit:(Relocation)->Unit) {
+    var destination by remember {mutableStateOf(destinations.first())}
+    var raw by remember {mutableStateOf(dateLabel(date))}
+    var confirm by remember(destination,raw,chosen) {mutableStateOf(false)}
+    val token=remember {uid()}
+    Text("Перемещение со склада «"+from.name+"»",style=MaterialTheme.typography.titleLarge)
+    Choice("Куда",destination,destinations,{it.name}) {destination=it}
+    Field(raw,"Дата перемещения") {raw=it}
+    val day=runCatching {parseDate(raw)}.getOrNull()
+    val first=chosen.maxOf {it.events.last().day}
+    if(day==null || day<first) Text("Укажите дату с "+dateLabel(first)+".",color=MaterialTheme.colorScheme.error)
+    Text("Переходит весь остаток каждого выбранного экземпляра. Номер, количество и себестоимость сохраняются. Счета не меняются.")
+    Text("Экземпляров · "+chosen.size+" · всего "+chosen.sumOf {it.quantity}.label()+" "+unit)
+    ReportPage(chosen) {row->
+        Text(row.item.id.take(8)+" · "+row.quantity.label()+" "+unit+" · "+rubles(row.remainingCost))
+    }
+    ToggleLabel("Подтверждаю перемещение в «"+destination.name+"»",confirm) {confirm=it}
+    Button({submit(Relocation(token,from,destination,requireNotNull(day),chosen))},
+        enabled=!busy && confirm && day!=null && day>=first) {Text("Записать перемещение")}
+}
+
+@Composable
 private fun OpeningGroupForm(group:OpeningGroup,unit:String,busy:Boolean,save:(Long,String)->Unit) {
     var value by remember(group) {mutableStateOf("")}
     var reason by remember(group) {mutableStateOf("")}
     var approved by remember(group,value,reason) {mutableStateOf(false)}
     Text("Исходное количество · "+group.initial.label()+" "+unit)
+    if(group.rows.any {row->row.events.any {it.reason==RELOCATE}})
+        Text("Склады указаны на дату поступления. Перемещение сохраняет долю экземпляра в общей стоимости.")
     if(group.rollSites.isEmpty())
         Text("Включены все экземпляры одного поступления, даже выбывшие и скрытые отбором. Остатки показаны после всех движений.")
     else Text("Сумма относится ко всей строке блокнота на всех складах. Включены и выбывшие рулоны. Проверьте, что документ охватывает всю строку.")
