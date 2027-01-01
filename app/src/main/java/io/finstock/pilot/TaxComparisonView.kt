@@ -26,6 +26,7 @@ internal fun TaxComparisonView(db:PilotDb,state:Taxes,bill:TaxBill) {
         Text("Изменение начисления · "+requireNotNull(check.amountDelta).calendarMoney())
         Text("Изменение разницы доходов и расходов · "+requireNotNull(check.differenceDelta).calendarMoney())
         Text("Изменённых строк с учётом добавленных и убранных · "+check.changes)
+        TaxMonthImpact(previous.bill,bill)
         val paid=state.paid(bill.id)
         if(paid>0L) {
             Text("Сравнение с учётом всех внесённых платежей · "+rubles(paid))

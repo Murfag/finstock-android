@@ -2423,6 +2423,31 @@ class JournalScreenTest {
         }
     }
 
+    @Test fun taxMonthPreviewSurvivesSavingAndComparisonWhenBillAmountDoesNotChange() {
+        val db=(ui.activity.application as PilotApplication).db
+        val h=TaxBill("monthly",1,true,regimes[1],"Проверка месяца","2024-03-01","2024-03-31",
+            "2024-05-01","Услуги",12000L,source="Уведомление")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            TaxBook(db).record(h,emptyList())
+        }
+        click("Настройки")
+        tapBatch("Налоги")
+        tapBatch("01.05.2024 · ИП · Проверка месяца · Осталось 120,00 ₽")
+        tapBatch("Уточнить начисление")
+        fun edit(label:String,value:String)=ui.onNode(hasText(label) and hasSetTextAction()).performTextReplacement(value)
+        edit("Конец периода","30.04.2024")
+        edit("Причина изменения","Уточнена дата")
+        fun impact() {
+            revealBatch("03.2024 · изменение чистой прибыли +120,00 ₽")
+            revealBatch("04.2024 · изменение чистой прибыли -120,00 ₽")
+        }
+        impact()
+        tapBatch("Записать начисление")
+        tapBatch("Сравнить версии 1 и 2")
+        revealBatch("Изменение начисления · 0,00 ₽")
+        impact()
+    }
+
     @Test fun taxCorrectionShowsOriginalSelectionAndRequiresRenewedOverrideChoice() {
         val db=(ui.activity.application as PilotApplication).db
         val day="2024-03-01"

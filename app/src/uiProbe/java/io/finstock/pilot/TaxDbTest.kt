@@ -13,6 +13,58 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TaxDbTest {
+    @Test fun movingBillAcrossYearsMatchesMonthlyProfitAndRejectsChangedPayments()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val db=fresh()
+        val restored=fresh()
+        try {
+            val first=TaxBill("bill",1,true,regimes[0],"Пример","2025-12-01","2025-12-31",
+                "2026-02-08","Продажи",18000L,adjustment=15000L,reason="Уточнение",source="Справка")
+            val second=first.copy(version=2,start="2026-01-01",end="2026-01-31",amount=10000L,
+                adjustment=null,reason="Перенос и снятие корректировки")
+            val tax=TaxBook(db)
+            db.journal().setup(Profile(),Wallet("card","Карта","RUB",100000,first.start))
+            tax.record(first,emptyList())
+            val expected=first.monthChanges(second)
+            check(expected==listOf(TaxMonthChange("2025-12",15000,0),TaxMonthChange("2026-01",0,10000)))
+            val examined=requireNotNull(db.taxes().revisionReview(second,emptyList()))
+            tax.pay(SettlementInput("",second.start,4000L,"card"),mapOf(first.id to 4000L))
+            val stale=db.exportAll()
+            check(runCatching {tax.recordReviewed(second,emptyList(),null,null,examined)}.exceptionOrNull() is AdjustmentChanged)
+            check(stale==db.exportAll())
+            val before=db.analytics()
+            val accepted=requireNotNull(db.taxes().revisionReview(second,emptyList()))
+            tax.recordReviewed(second,emptyList(),null,null,accepted)
+            restored.replace(restored.inspect(Exchange.read(Exchange.write(db.exportAll()))))
+            val after=restored.analytics()
+            for(method in methods) {
+                for((i,bill) in listOf(first,second).withIndex()) {
+                    val old=before.report(bill.start,bill.end,method)
+                    val next=after.report(bill.start,bill.end,method)
+                    check(old.before==next.before && old.before==0L)
+                    check(requireNotNull(next.net)-requireNotNull(old.net)==expected[i].profitDelta)
+                    check(requireNotNull(next.personal)-requireNotNull(old.personal)==expected[i].profitDelta)
+                }
+                check(after.report(first.start,second.end,method).net== -10000L)
+            }
+            val state=restored.taxes()
+            check(state.latest.single()==second && state.history.last()==first)
+            check(state.paid(first.id)==4000L && state.due(second)==6000L)
+            check(state.book.balances["card"]==96000L && state.book.live.size==1)
+        } finally {restored.close();db.close()}
+    }
+
+    @Test fun sameMonthRevisionsUseTheNetChangeAndExcludePersonalTaxes() {
+        val h=TaxBill("b",1,true,regimes[1],"Тест","2024-02-01","2024-02-28",
+            "2024-03-01","",10000L,source="Основание")
+        val later=h.copy(version=2,end="2024-02-29",amount=8000L,adjustment=7000L)
+        check(h.monthChanges(later).single()==TaxMonthChange("2024-02",10000,7000))
+        check(h.monthChanges(h.copy(version=2,due="2024-04-01")).single().profitDelta==0L)
+        check(h.monthChanges(h.copy(version=2,end="2024-03-01")).map {it.profitDelta}==listOf(10000L,-10000L))
+        val personal=h.copy(regime=regimes[3],business=false)
+        check(personal.monthChanges(personal.copy(version=2,amount=12000)).isEmpty())
+    }
+
     @Test fun closedPeriodRevisionReplaysBothSelectionsWithoutChangingPaymentAfterRestore()=runBlocking {
         fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         val db=fresh()

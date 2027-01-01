@@ -188,6 +188,7 @@ private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
             direction,calculation?.second?.total ?: amount.also {require(it.isNotBlank())}.let(::moneyOrZero),
             adjustment.takeIf {it.isNotBlank()}?.let(::moneyOrZero),reason,source,rule=calculation?.first?.version ?: MANUAL_RULE)
     }.getOrNull()
+    if(old!=null && proposed!=null) TaxMonthImpact(old,proposed)
     val review=remember(state,proposed,lines,selected,resolved) {
         if(!resolved || proposed==null) null else state.retainedAdjustment(proposed,lines,selected)
     }
@@ -299,7 +300,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
             when(page) {
                 "compare"->TaxComparisonView(db,s,requireNotNull(comparing))
                 "edit"->TaxEditor(db.taxDao(),s,h,busy) {row,basis,x,accepted->
-                    write(row.id) {book.recordReviewed(row,basis,x,accepted)}
+                    write(row.id) {book.recordReviewed(row,basis,x,accepted,s.revisionReview(row,basis))}
                 }
                 "scope"->ScopeEditor(s,editing) {x->write("") {book.saveScope(x)}}
                 "pay"->TaxPay(s,requireNotNull(h)) {input,parts->write(h.id) {book.pay(input,parts)}}

@@ -105,9 +105,11 @@ class TaxBook(private val db:PilotDb) {
         recordReviewed(row,items,scope,null)
 
     internal suspend fun recordReviewed(row:TaxBill,items:List<TaxBasis>,scope:TaxScope?,
-                                        accepted:AdjustmentReview?)=db.withTransaction {
+                                        accepted:AdjustmentReview?,
+                                        revision:TaxRevisionReview?=null)=db.withTransaction {
         val state=db.taxes()
         val previous=state.latest.find {it.id==row.id}
+        if(revision!=null && state.revisionReview(row,items)!=revision) throw AdjustmentChanged()
         validateTaxBill(row,previous)
         if(state.retainedAdjustment(row,items,scope)!=accepted) throw AdjustmentChanged()
         for(item in items) {
