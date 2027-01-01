@@ -274,7 +274,7 @@ internal fun filterSources(rows:List<SourceRow>,section:String,query:String):Lis
 }
 
 @Composable
-fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
+fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit,db:PilotDb?=null) {
     val migration=form.result
     val rows=migration?.archive ?: form.archive
     val groups=remember(rows) {rows.groupingBy {it.archiveSection()}.eachCount()}
@@ -422,6 +422,8 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         focus?.items?.get(row)?.let {Text(it,style=MaterialTheme.typography.titleSmall)}
         SelectionContainer {Text(row.raw)}
         Text(row.note)
+        if(migration==null && db!=null && row.type==PRESENT && row.source.startsWith("note-"))
+            NotebookArchiveItems(db,row)
         if(form.pm && migration!=null && !migration.trial.same && (row.type==LOAN_REVIEW || row.line in form.loans)) {
             Text("При выборе появится отдельный расчётный кошелёк. Выдача и возврат пройдут переводами без доходов и расходов. Сверьте исходную сумму и остаток. Закрытый кошелёк попадёт в архив.")
             OutlinedButton({

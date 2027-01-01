@@ -198,7 +198,7 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
             if(mode=="history") {
                 val row=book.items.first { it.id==history }
                 Text("№ "+row.id)
-                Text("Партия · "+row.batch.ifBlank {"не указана"})
+                Text(book.moves.firstOrNull {it.item==row.id}?.rollLabel() ?: ("Партия · "+row.batch.ifBlank {"не указана"}))
                 Text("Начальное количество · "+row.original)
                 Text("Стоимость · "+(row.cost?.let {display(it)+" ₽"} ?: "неизвестна"))
                 if(row.source==START_STOCK && row.cost==null) {
@@ -210,7 +210,8 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                         }
                         if(together) {
                             val variant=catalog.variants.single {it.id==row.variant}
-                            Text(variant.name+" · "+book.places.single {it.id==row.place}.name)
+                            Text(if(group.rollSites.isEmpty()) variant.name+" · "+book.places.single {it.id==row.place}.name
+                                else variant.name+" · складов "+group.rollSites.distinct().size)
                             OpeningGroupForm(group,catalog.typeOf(variant).unit,busy) {total,proof->
                                 write {db.completeOpeningGroup(group,total,proof)}
                             }
@@ -326,6 +327,7 @@ fun StockScreen(db:PilotDb,close:()->Unit) {
                 if(row.quantity.signum()>0) ToggleLabel(row.quantity.label()+" "+type.unit+" · "+name,item.id in selection) {
                     selection=if(it) selection+item.id else selection-item.id
                 } else Text("Выбыл · "+name)
+                row.events.first().rollLabel()?.let {Text(it)}
                 Text(dateLabel(row.events.first().day)+" · "+(row.remainingCost?.let {display(it)+" ₽"} ?: "Стоимость неизвестна"))
                 if(item.measured.isNotBlank() || item.estimated.isNotBlank()) Text("При поступлении "+item.measured.ifBlank { "≈ "+item.estimated }+" м")
                 TextButton({history=item.id;mode="history"}) {Text("История · "+item.id.take(8))}
@@ -340,7 +342,9 @@ private fun OpeningGroupForm(group:OpeningGroup,unit:String,busy:Boolean,save:(L
     var reason by remember(group) {mutableStateOf("")}
     var approved by remember(group,value,reason) {mutableStateOf(false)}
     Text("Исходное количество · "+group.initial.label()+" "+unit)
-    Text("Включены все экземпляры одного поступления, даже выбывшие и скрытые отбором. Остатки показаны после всех движений.")
+    if(group.rollSites.isEmpty())
+        Text("Включены все экземпляры одного поступления, даже выбывшие и скрытые отбором. Остатки показаны после всех движений.")
+    else Text("Сумма относится ко всей строке блокнота на всех складах. Включены и выбывшие рулоны. Проверьте, что документ охватывает всю строку.")
     Text("Распределение пропорционально исходному количеству. Используйте его только при общей цене за единицу. Если цены различаются, введите сумму каждого экземпляра отдельно.")
     Field(value,"Стоимость всей партии, ₽") {value=it}
     Field(reason,"Документ или основание") {reason=it}
@@ -351,6 +355,8 @@ private fun OpeningGroupForm(group:OpeningGroup,unit:String,busy:Boolean,save:(L
         color=MaterialTheme.colorScheme.error)
     for((i,row) in group.rows.withIndex()) {
         HorizontalDivider()
+        if(group.rollSites.isNotEmpty()) Text(group.rollSites[i]+
+            if(row.item.measured.isBlank()) "" else " · "+row.item.measured+" м")
         Text("№ "+(i+1)+" · "+row.item.id.take(8)+" · "+row.item.initial+" "+unit+" · осталось "+row.quantity.label()+" "+unit)
         if(preview!=null) {
             val cost=preview.second[i]

@@ -13,6 +13,77 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class MigrationDbTest {
+    @Test fun oneOpeningDocumentForMixedSitesRepricesConsumedRollAndKeepsArchiveLinks()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val dao=db.stockDao()
+            dao.savePlace(Place("home","Дом"))
+            val film="14см45мк 280р/кг 4кг(190м);4кг(180м);2кг"
+            val raw="ПНД\n"+film+"\n"+film
+            val form=MigrationForm().apply {day=dateLabel(opts.day)}
+            form.result=db.migrate(context,raw,false,opts)
+            form.setRollPlace(2,1,"Дом")
+            val trial=db.migrate(context,raw,false,form.options())
+            db.replace(trial.trial)
+            val row=trial.archive.single {it.line==2}
+            val plain=trial.archive.single {it.line==3}
+            suspend fun stock()=dao.snapshot(db.catalogDao().catalog())
+            val opened=dao.notebookLine(row)
+            check(opened.map {it.site}==listOf("Склад","Дом","Склад"))
+            check(opened.map {it.position}==listOf(1,2,3))
+            check(dao.notebookLine(plain).all {it.position==null && it.cost==null})
+            val ids=opened.map {it.itemId}
+            val initial=checkNotNull(stock().openingGroup(ids[1]))
+            check(initial.rollSites==opened.map {it.site})
+            check(initial.rows.map {it.item.id}==ids)
+            check(initial.rows[1].events.first().rollLabel()=="Блокнот · строка 2 · рулон № 2")
+            dao.issue("cut","home",opts.day,USE,mapOf(ids[1] to "4"))
+            check(runCatching {db.completeOpeningGroup(initial,10001L,"Документ")}.isFailure)
+            val review=checkNotNull(stock().openingGroup(ids.last()))
+            val cash=db.journal().ledger().balances
+            db.completeOpeningGroup(review,10001L,"Учебное поступление")
+            check(db.journal().ledger().balances==cash)
+            val result=dao.notebookLine(row)
+            check(result.map {it.cost}==listOf(4001L,4000L,2000L))
+            check(result.map {it.remaining}==listOf("4","0","2"))
+            check(result[1].description().contains("180 м") && result[1].description().contains("осталось 0 кг"))
+            check(dao.notebookLine(plain).all {it.cost==null})
+            val after=stock()
+            check(after.moves.single {it.action=="cut"}.amount==4000L)
+            check(after.active().sumOf {it.remainingCost ?: 0L}==6001L)
+            check(after.openingGroup(ids[1])==null)
+            val done=db.exportAll()
+            check(db.inspect(Exchange.read(Exchange.write(done))).same)
+            check(runCatching {db.completeOpeningGroup(review,10001L,"Повтор")}.isFailure)
+            check(db.exportAll()==done)
+        }
+    }
+
+    @Test fun archiveOrdersRollTenAfterNineAndNeverMixesLinesTwoAndTwenty()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val film="14см45мк 280р/кг "+List(10) {"4кг"}.joinToString(";")
+            val raw=(listOf("ПНД",film)+List(17) {""}+film).joinToString("\n")
+            val form=MigrationForm().apply {day=dateLabel(opts.day)}
+            form.result=db.migrate(context,raw,false,opts)
+            form.setRollPlace(2,9,"Дом")
+            form.setRollPlace(20,1,"Дом")
+            val trial=db.migrate(context,raw,false,form.options())
+            db.replace(trial.trial)
+            val dao=db.stockDao()
+            suspend fun line(i:Int)=dao.notebookLine(trial.archive.single {it.line==i})
+            val a=line(2)
+            val b=line(20)
+            check(a.map {it.position}==(1..10).toList() && a.last().site=="Дом")
+            check(b.size==10 && b[1].site=="Дом")
+            check(a.none {x->b.any {it.itemId==x.itemId}})
+            db.completeOpeningCost(a.last().itemId,500L,"Один рулон")
+            val stock=dao.snapshot(db.catalogDao().catalog())
+            check(stock.openingGroup(a.first().itemId)==null)
+            check(stock.openingGroup(b.first().itemId)?.rows?.size==10)
+        }
+    }
+
     @Test fun mixedRollWarehousesKeepSourceOrderCountsAndBackup()=runBlocking {
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
             db.journal().setup(Profile(),legacyWallets[0])

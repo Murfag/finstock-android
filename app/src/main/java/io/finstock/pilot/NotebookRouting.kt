@@ -29,3 +29,17 @@ internal fun orderedReceipts(base:String,moves:List<StockMove>,line:Int):List<St
         throw ImportIssue("Строка "+line+" · проверьте номера рулонов и склады начальных поступлений")
     return ordered
 }
+
+private val numberedRoll=Regex("""note-note-[0-9a-f]{64}-([1-9][0-9]*)@([1-9][0-9]*)@.+""")
+
+internal fun StockMove.notebookPosition():Pair<Int,Int>? {
+    if(reason!=START_STOCK || !action.startsWith("note-note-")) return null
+    val match=numberedRoll.matchEntire(action) ?: return null
+    val line=match.groupValues[1].toIntOrNull() ?: return null
+    val roll=match.groupValues[2].toIntOrNull() ?: return null
+    return line to roll
+}
+
+internal fun StockMove.rollLabel():String?=notebookPosition()?.let {(line,roll)->
+    "Блокнот · строка "+line+" · рулон № "+roll
+}

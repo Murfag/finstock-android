@@ -389,7 +389,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
             Text("Ниже — предыдущая ведомость. Её можно исправить, но нельзя применить.")
         }
         if(form.result!=null || form.archive.isNotEmpty())
-            ReviewSources(form,{task {rehearse()}},{form.reset()})
+            ReviewSources(form,{task {rehearse()}},{form.reset()},db)
         if(form.retry && trial==null) return@Sheet
         if(trial!=null) {
             Text("Дата книги · "+dateLabel(trial.next.day)+" · записей "+trial.next.size())

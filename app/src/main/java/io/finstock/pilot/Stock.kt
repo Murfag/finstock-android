@@ -121,6 +121,23 @@ abstract class StockDao {
         WHERE m.item=:item AND (p.id IS NOT NULL OR c.id IS NOT NULL OR h.id IS NOT NULL)
         ORDER BY m.day,m.rowid""")
     abstract suspend fun documents(item:String):List<StockDocument>
+    // A single consistent read includes depleted items. The latest event
+    // uses the same ordering as last(item), including same-day issues.
+    @Query("""
+        SELECT m.action AS action, i.id AS itemId, p.name AS site,
+               i.initial AS initial, i.measured AS metres, i.cost AS cost,
+               v.type AS kind,
+               (SELECT e.after FROM StockMove e WHERE e.item=m.item
+                ORDER BY e.day DESC,e.rowid DESC LIMIT 1) AS remaining
+        FROM StockMove m
+        JOIN StockItem i ON m.item=i.id
+        JOIN Place p ON i.place=p.id
+        JOIN Variant v ON i.variant=v.id
+        WHERE m.action=:base OR substr(m.action,1,length(:base)+1)=:base || '@'
+        ORDER BY m.rowid
+    """)
+    abstract suspend fun notebookItems(base:String):List<NotebookItem>
+
     @Query("SELECT * FROM Place ORDER BY `primary` DESC,name") abstract suspend fun places():List<Place>
     @Query("SELECT * FROM StockItem ORDER BY rowid") abstract suspend fun items():List<StockItem>
     @Query("SELECT * FROM StockMove ORDER BY day,rowid") abstract suspend fun moves():List<StockMove>
@@ -298,9 +315,10 @@ suspend fun PilotDb.completeOpeningCost(id:String,total:Long,reason:String)=with
     Workshop(this@completeOpeningCost).reprice()
 }
 
-// One original intake, never a group inferred from equal names, dates or weights.
+// One original intake or one explicitly numbered multi-site notebook line.
+// Never infer a group from equal names, dates or weights.
 // Keep the reviewed movements so a concurrent issue or correction invalidates it.
-internal data class OpeningGroup(val rows:List<OnHand>) {
+internal data class OpeningGroup(val rows:List<OnHand>,val rollSites:List<String> = emptyList()) {
     val initial=rows.fold(BigDecimal.ZERO) {a,row->a+number(row.item.initial)}
     fun portions(total:Long):List<Long> {
         require(total>0)
@@ -316,17 +334,26 @@ internal fun Stock.openingGroup(id:String):OpeningGroup? {
     if(item.source!=START_STOCK || item.cost!=null) return null
     val first=moves.firstOrNull {it.item==id} ?: return null
     if(first.reason!=START_STOCK) return null
-    val events=moves.filter {it.action==first.action}
-    if(events.size<2 || events.any {it.reason!=START_STOCK || it.day!=first.day || it.place!=first.place}) return null
+    val number=first.notebookPosition()
+    val events=if(number==null) moves.filter {it.action==first.action} else {
+        val base=first.action.substringBefore("@")
+        val receipts=moves.filter {it.action==base || it.action.startsWith(base+"@")}
+        orderedReceipts(base,receipts,number.first)
+    }
+    if(events.size<2 || events.any {it.reason!=START_STOCK || it.day!=first.day || number==null && it.place!=first.place}) return null
     val byId=on("9999-12-31").associateBy {it.item.id}
     val group=events.map {event->
         val row=byId[event.item] ?: return null
         val part=row.item
-        if(part.variant!=item.variant || part.source!=START_STOCK || part.place!=item.place ||
+        if(part.variant!=item.variant || part.source!=START_STOCK || part.place!=event.place ||
             part.batch!=item.batch || part.cost!=null || row.events.first()!=event) return null
         row
     }
-    return OpeningGroup(group)
+    val sites=if(number==null) emptyList() else {
+        val names=places.associate {it.id to it.name}
+        events.map {names.getValue(it.place)}
+    }
+    return OpeningGroup(group,sites)
 }
 
 internal suspend fun PilotDb.completeOpeningGroup(review:OpeningGroup,total:Long,reason:String)=withTransaction {
