@@ -23,7 +23,8 @@ class TaxDbTest {
             val scope=TaxScope("profile",1,true,regimes.first(),"Пример","2025-01-01","2025-12-31","Учебный профиль")
             val rule=AnnualRule("control",2025,scope.direction,scope.source,
                 "https://www.nalog.gov.ru/rn77/taxation/taxes/usn/","Только тест","Без авансов",
-                asOf,1500,100,"test-only",listOf(RuleControl(200000,0,30000),RuleControl(200000,200000,2000)))
+                asOf,1500,100,"test-only",listOf(RuleControl(200000,0,30000,RuleTrace(200000,30000,2000)),
+                    RuleControl(200000,200000,2000,RuleTrace(0,0,2000))))
             val rules=RuleBook(listOf(rule))
             val j=db.journal()
             j.setup(Profile(),Wallet("card","Учебная карта","RUB",1000000,day,false))

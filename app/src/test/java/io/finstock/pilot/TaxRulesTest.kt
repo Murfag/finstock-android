@@ -28,7 +28,8 @@ class TaxRulesTest {
     private val bill=TaxBill("a",1,true,regimes[0],"Учебная проверка",scope.start,scope.end,
         "2026-04-01",scope.direction,25000000L,rule="demo",source="Пример")
     private val totals=BasisSummary(2500000000L,2400000000L,0,emptySet(),emptySet())
-    private val controls=listOf(RuleControl(totals.income,totals.expenses,25000000),RuleControl(100000,0,15000))
+    private val controls=listOf(RuleControl(totals.income,totals.expenses,25000000,
+        RuleTrace(100000000,15000000,25000000)),RuleControl(100000,0,15000,RuleTrace(100000,15000,1000)))
     private fun sample(id:String="demo",checks:List<RuleControl> = controls)=AnnualRule(
         id,2025,scope.direction,scope.source,"https://www.nalog.gov.ru/rn77/taxation/taxes/usn/",
         "Только контрольный набор","Без авансов и вычетов",whenChecked,1500,100,"test-only",checks)
@@ -46,7 +47,7 @@ class TaxRulesTest {
         check(rules.available(scope,bill,totals.copy(overlaps=setOf("x")),whenChecked)==null)
         check(rules.available(scope,bill,totals.copy(unresolved=setOf("x")),whenChecked)==null)
         check(runCatching {sample(checks=controls.take(1))}.isFailure)
-        check(runCatching {sample(checks=controls+RuleControl(10,0,1200))}.isFailure)
+        check(runCatching {sample(checks=controls+RuleControl(10,0,1200,RuleTrace(10,0,0)))}.isFailure)
         check(runCatching {RuleBook(listOf(sample(),sample()))}.isFailure)
         check(RuleBook(listOf(sample(),sample("other"))).available(scope,bill,totals,whenChecked)==null)
     }
@@ -73,6 +74,7 @@ class TaxRulesTest {
             "Товар","",0,true,"card",-totals.expenses)
         check(rule.replay(scope,bill,listOf(income,expense)).total==bill.amount)
         for(bad in listOf(expense.copy(day="2026-01-01"),expense.copy(posting=expense.posting+1),
+            expense.copy(posting=-expense.posting),
             expense.copy(line=expense.line.copy(reason=" ")),expense.copy(line=expense.line.copy(version=2)))) {
             check(runCatching {rule.replay(scope,bill,listOf(income,bad))}.isFailure)
         }
@@ -93,5 +95,37 @@ class TaxRulesTest {
         val rounded=rule.quote(scope,bill,totals.copy(income=1000,expenses=0),whenChecked)!!
         check(rounded.standard==200L)
         check(rule.quote(scope,bill,totals.copy(income=10000,expenses=11000),whenChecked)==RuleTrace(0,0,100))
+    }
+
+    @Test fun controlsRejectWrongBaseAndHiddenBranchEvenWithIdenticalTotal() {
+        val primary=controls.last()
+        val minimum=controls.first()
+        for(wrong in listOf(minimum.copy(steps=minimum.steps.copy(standard=0)),
+            minimum.copy(steps=minimum.steps.copy(base=0)),
+            primary.copy(steps=primary.steps.copy(minimum=0)))) {
+            check(wrong.steps.total==wrong.expected)
+            check(runCatching {sample(checks=controls+wrong)}.isFailure)
+        }
+        check(runCatching {sample(checks=controls+primary.copy(expected=14900))}.isFailure)
+        check(approvedRules.byId("demo")==null)
+    }
+
+    @Test fun annualBreakdownKeepsFractionsUntilWholeRubleRounding() {
+        val rule=sample()
+        fun trace(income:Long,expenses:Long)=requireNotNull(rule.quote(scope,bill,
+            totals.copy(income=income,expenses=expenses),whenChecked))
+        val below=trace(999,0)
+        val half=trace(1000,0)
+        check(below.standard==100L && half.standard==200L)
+        check("1,4985 ₽" in rule.explanation(below,999)[1])
+        check("1,5 ₽" in rule.explanation(half,1000)[1])
+        check(rule.explanation(half,1000).last().startsWith("Основная сумма больше"))
+        val equal=trace(4999,5000)
+        check(equal==RuleTrace(0,0,0))
+        check("0,4999 ₽" in rule.explanation(equal,4999)[2])
+        check(rule.explanation(equal,4999).last().startsWith("Суммы совпадают"))
+        val minimum=trace(5000,5001)
+        check(minimum==RuleTrace(0,0,100))
+        check(rule.explanation(minimum,5000).last().startsWith("Применён минимум"))
     }
 }

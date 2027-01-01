@@ -81,8 +81,7 @@ private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
         Text(rule.conditions+" · "+rule.exclusions)
         Text(rule.officialSource)
         Text("Сверка "+rule.reviewId+" · проверено по "+dateLabel(rule.reviewedThrough.toString()))
-        Text("База "+rubles(trace.base)+" · ставка "+display(rule.rateBasisPoints.toLong())+"% · округление до рубля")
-        Text("Основная сумма "+rubles(trace.standard)+" · минимум "+display(rule.minimumBasisPoints.toLong())+"% от доходов · "+rubles(trace.minimum))
+        for(line in rule.explanation(trace,requireNotNull(current).income)) Text(line)
         ToggleLabel("Условия проверены. Применить расчёт "+rubles(trace.total),automatic) {automatic=it}
     }
     if(calculation==null) Field(amount,"Исходное начисление, ₽") {amount=it}

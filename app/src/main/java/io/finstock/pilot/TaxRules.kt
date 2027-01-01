@@ -5,7 +5,7 @@ import java.time.LocalDate
 
 // Approved rates are bundled with the executable, never read from a workbook.
 // The demonstration calculation belongs to the test source set only.
-internal data class RuleControl(val income:Long,val expenses:Long,val expected:Long)
+internal data class RuleControl(val income:Long,val expenses:Long,val expected:Long,val steps:RuleTrace)
 
 internal data class RuleTrace(val base:Long,val standard:Long,val minimum:Long) {
     val total get()=maxOf(standard,minimum)
@@ -22,21 +22,45 @@ internal class AnnualRule(
         require(officialSource.startsWith("https://www.nalog.gov.ru/"))
         require(conditions.isNotBlank() && exclusions.isNotBlank() && reviewId.isNotBlank())
         require(rateBasisPoints in 1..10000 && minimumBasisPoints in 1..10000)
+        require(reviewedThrough>=LocalDate.of(year,12,31))
         require(examples.isNotEmpty())
         val controls=examples.map {
-            calculate(it.income,it.expenses).also {value->require(value.total==it.expected)}
+            // A correct total alone could hide an incorrect lower branch.
+            calculate(it.income,it.expenses).also {value->
+                require(value==it.steps && value.total==it.expected)
+            }
         }
         require(controls.any {it.standard>it.minimum} && controls.any {it.standard<it.minimum})
     }
     fun covers(scope:TaxScope,h:TaxBill)=scope.covers(h) && h.business && h.regime==regimes[0] &&
         scope.source==scopeSource && scope.direction==direction && h.start=="$year-01-01" && h.end=="$year-12-31"
 
+    // The exact amount in rubles before rounding. Keep sub-kopeck digits
+    // for the explanation and never round to kopecks on the way to rubles.
+    private fun exact(value:Long,points:Int)=value.toBigDecimal().multiply(points.toBigDecimal()).movePointLeft(6)
+
+    fun explanation(trace:RuleTrace,income:Long):List<String> {
+        fun step(name:String,value:Long,points:Int,rounded:Long):String {
+            val raw=exact(value,points).stripTrailingZeros().toPlainString().replace('.',',')
+            return name+" · "+rubles(value)+" × "+display(points.toLong())+"% = "+raw+" ₽ → "+rubles(rounded)
+        }
+        val result=when {
+            trace.standard>trace.minimum->"Основная сумма больше"
+            trace.standard<trace.minimum->"Применён минимум"
+            else->"Суммы совпадают после округления"
+        }
+        return listOf("Округление до рубля · от 50 копеек вверх",
+            step("Основная сумма",trace.base,rateBasisPoints,trace.standard),
+            step("Минимум",income,minimumBasisPoints,trace.minimum),
+            result+" · до ручной корректировки "+rubles(trace.total))
+    }
+
     private fun calculate(income:Long,expenses:Long):RuleTrace {
         require(income>=0 && expenses>=0)
         val base=(income-expenses).coerceAtLeast(0)
         // Kopecks * basis points / (100 kopecks per ruble * 10000 bp).
-        fun wholeRubles(value:Long,points:Int)=value.toBigDecimal().multiply(points.toBigDecimal())
-            .movePointLeft(6).setScale(0,RoundingMode.HALF_UP).movePointRight(2).longValueExact()
+        fun wholeRubles(value:Long,points:Int)=exact(value,points)
+            .setScale(0,RoundingMode.HALF_UP).movePointRight(2).longValueExact()
         return RuleTrace(base,wholeRubles(base,rateBasisPoints),wholeRubles(income,minimumBasisPoints))
     }
 
@@ -67,6 +91,7 @@ internal class AnnualRule(
             val item=row.line
             require(item.bill==h.id && item.version==h.version && item.reason.isNotBlank())
             require(row.day in h.start..h.end && row.kind in 0..1)
+            require(if(row.kind==1) row.posting>0 else row.posting<0)
             require(item.amount>=0 && item.amount.toBigInteger()<=row.posting.toBigInteger().abs())
             if(!item.included) continue
             require(item.amount>0)

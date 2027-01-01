@@ -46,7 +46,8 @@ internal fun TaxComparisonView(db:PilotDb,state:Taxes,bill:TaxBill) {
         Text("Исходная сумма · "+rubles(h.amount))
         item.calculation?.let {trace->
             Text("Повторная сверка по сохранённым операциям · база "+rubles(trace.base))
-            Text("Основная сумма "+rubles(trace.standard)+" · минимум "+rubles(trace.minimum))
+            val rule=requireNotNull(approvedRules.byId(h.rule))
+            for(line in rule.explanation(trace,item.income.longValueExact())) Text(line)
         }
         if(h.adjustment!=null) Text("Уточнённая сумма · "+rubles(h.adjustment))
         if(h.reason.isNotBlank()) Text("Причина · "+h.reason)
