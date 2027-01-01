@@ -399,9 +399,10 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
             }
             val value=form.edits[row.line] ?: row.raw
             val weights=remember(row,value) {rollWeightChoices(row,value)}
-            val variants=weights.ifEmpty {remainderChoices(row,value)}
+            val review=remember(row,value) {rollReview(row,value)}
+            val variants=review?.choices ?: weights.ifEmpty {remainderChoices(row,value)}
             if(variants.isNotEmpty()) {
-                Text(if(weights.isNotEmpty()) "Как прочитать вес с пробелом? Выбор пересчитает предварительные остатки. Если оба варианта неверны, исправьте строку вручную."
+                Text(review?.prompt ?: if(weights.isNotEmpty()) "Как прочитать вес с пробелом? Выбор пересчитает предварительные остатки. Если оба варианта неверны, исправьте строку вручную."
                     else "Что означает первый вес? В архив попадёт только расход. Остаток не добавится на склад.")
                 for(option in variants) OutlinedButton({
                     form.approved=false

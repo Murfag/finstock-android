@@ -1614,6 +1614,73 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+    @Test fun referencePairNeverBecomesARollAndOnlyExplicitMeasurementsSurviveRestore()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПНД Белая\n[X] 14см45мк 280р/кг 1м-12,50г 1кг-80м 4кг(315м);4кг(320м);3кг"
+            val before=db.exportAll()
+            val preview=db.migrate(context,raw,false,opts)
+            val row=preview.archive.single {it.line==2}
+            check(preview.counts.isEmpty() && row.type==REVIEW)
+            val review=requireNotNull(rollReview(row,row.raw))
+            check("12,50 г/м" in review.prompt && "80 м/кг" in review.prompt && "2 из 3" in review.prompt)
+            check(rollReview(row.copy(day=opts.day),row.raw)==null)
+            val option=review.choices.single()
+            check("3 рул. · 11 кг" in option.caption)
+            val edited=opts.copy(edits=mapOf(2 to option.corrected))
+            val proposed=db.migrate(context,raw,false,edited)
+            val count=proposed.counts.getValue(2)
+            check(count.summary()=="3 рул. · 11 кг" && count.difference("3;4(320);4(315)")==null)
+            val saved=proposed.archive.single {it.line==2}
+            check(saved.raw==row.raw && saved.type==PRESENT && option.corrected in saved.note)
+            check(db.migrate(context,raw,false,opts).counts.isEmpty())
+            check(db.exportAll()==before)
+            db.replace(proposed.trial)
+            val items=db.stockDao().items()
+            check(items.size==3 && items.none {it.initial=="1" || it.cost!=null})
+            check(items.filter {it.initial=="4"}.map {it.measured}.toSet()==setOf("315","320"))
+            check(db.journal().ledger().live.isEmpty())
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+            check(db.migrate(context,raw,false,opts).trial.same)
+        } finally {db.close()}
+    }
+
+    @Test fun rollLabelNeedsMaterialChoiceAndKeepsItsOwnAttributes()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПНД прозрачная\nРукав вторичка белый 19,5см 65мк - 230р/кг - 8кг;8кг"
+            val before=db.exportAll()
+            val trial=db.migrate(context,raw,false,opts)
+            check(trial.counts.isEmpty())
+            val source=trial.archive.single {it.line==2}
+            val variants=requireNotNull(rollReview(source,source.raw)).choices
+            check(variants.map {it.corrected.substringBefore(" ")}==listOf("ПНД","ПВД"))
+            val proposed=db.migrate(context,raw,false,opts.copy(edits=mapOf(2 to variants.last().corrected)))
+            check(proposed.counts.getValue(2).summary()=="2 рул. · 16 кг" && db.exportAll()==before)
+            db.replace(proposed.trial)
+            val catalog=db.catalogDao().catalog()
+            val fields=catalog.values.getValue(catalog.variants.single().id)
+            check(fields["material"]=="ПВД" && fields["grade"]=="Вторичное")
+            check(fields["shape"]=="Рукав" && fields["colour"]=="Белая" && fields["clarity"].isNullOrBlank())
+            check(db.stockDao().items().size==2)
+        }
+    }
+
+    @Test fun partialReferenceAndConflictingRollLabelsStayManual() {
+        val prefix="ПВД 14см45мк 280р/кг "
+        fun review(line:String):RollReview? {
+            val result=notebook(line,null).single()
+            check(result.type==REVIEW && result.rolls.isEmpty())
+            return rollReview(SourceRow("test",1,"",REVIEW,line,result.issue),line)
+        }
+        for(tail in listOf("1м-12г 4кг","1м-0г 1кг-80м 4кг","1м-12г 1кг-80м","1м-12г 1кг-80м 4 5кг",
+            "1м-12г 1кг-80м 4кг ещё есть")) check(review(prefix+tail)==null)
+        check(review(prefix+"1 м = 12.5 г; 1 кг = 80 м; 4кг")!=null)
+        for(label in listOf("рукав ПВХ","полотно белое зелёное","рукав ПВД ПНД"))
+            check(review(label+" 14см45мк 280р/кг 4кг")==null)
+    }
+
     @Test fun spacedWeightIsAnExplicitReversibleChoiceWithIndependentRolls()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {

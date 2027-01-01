@@ -261,6 +261,48 @@ internal fun rollWeightChoices(row:SourceRow,value:String):List<UsageChoice> {
     return weightOptions(line,price)
 }
 
+// A rate pair in front of a roll list is a note, not two inventory units.
+// Never discard it during automatic parsing. Only an explicit review creates an edit.
+private const val RATE_PAIR="Проверьте справочные значения перед рулонами"
+private const val CHOOSE_FILM="Выберите материал для подписанной строки"
+private val ratePair=Regex("""(?iu)^1\s*м\s*[-=–—]\s*($NUM)\s*г(?:\s*;\s*|\s+)1\s*кг\s*[-=–—]\s*($NUM)\s*м(?:\s*;\s*|\s+)(.+)$""")
+private fun labelledRoll(prefix:String):Boolean {
+    val parsed=filmLabel(prefix)
+    return parsed.issue.isEmpty() && "shape" in parsed.fields &&
+        labelWords.findAll(compoundLabel.replace(prefix.lowercase()) {it.groupValues[1]}).all {
+            filmLabel(it.value).fields.isNotEmpty()
+        }
+}
+
+internal data class RollReview(val prompt:String,val choices:List<UsageChoice>)
+
+private fun referenceReview(line:String,price:MatchResult):RollReview? {
+    val pair=ratePair.matchEntire(afterPrice(line,price)) ?: return null
+    val (grams,metres,tail)=pair.destructured
+    if(!runCatching {number(grams).signum()>0 && number(metres).signum()>0}.getOrDefault(false)) return null
+    val values=readRolls(tail).values
+    if(values.isEmpty()) return null
+    val corrected=line.take(price.range.last+1)+" "+tail
+    if(corrected.length>4096) return null
+    val total=values.sumOf {number(it.kg)}.label()
+    val lengths=values.count {it.metres.isNotEmpty()}
+    val prompt="Справочные значения · "+grams+" г/м и "+metres+" м/кг. "+
+        "В остаток войдут только рулоны после этих значений. Метраж указан у "+lengths+" из "+values.size+
+        ". Сверьте его отдельно. Справочные значения не заменяют измерения."
+    return RollReview(prompt,listOf(UsageChoice("Взять только рулоны · "+values.size+" рул. · "+total+" кг",corrected)))
+}
+
+internal fun rollReview(row:SourceRow,value:String):RollReview? {
+    if(row.type!=REVIEW || row.day.isNotBlank()) return null
+    val line=cleanNote(value)
+    val size=dimensions.find(line) ?: return null
+    val price=asking.find(line,size.range.last+1) ?: return null
+    if(row.note.startsWith(RATE_PAIR)) return referenceReview(line,price)
+    if(!row.note.startsWith(CHOOSE_FILM) || !labelledRoll(line.take(size.range.first)) || line.length>4092) return null
+    val options=listOf("ПНД","ПВД").map {material->UsageChoice("Материал · "+material,material+" "+line)}
+    return RollReview("Материал не указан в подписи. Выберите его по документу или исправьте строку вручную.",options)
+}
+
 fun notebook(raw:String,year:Int?):List<NoteRow> {
     require(raw.length<=500000 && year?.let {it in 1900..2200}!=false)
     val result=mutableListOf<NoteRow>()
@@ -368,14 +410,21 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         }
         val price=asking.find(t,spec.range.last+1)
         if(price==null || t.substring(spec.range.last+1,price.range.first).trim(' ','-').isNotEmpty()) {result.add(NoteRow(pos,source,REVIEW,issue="Нет цены или состава"));continue}
-        val valid=runCatching {
-            number(price.groupValues[1],2).signum()>0 && materialSize(spec.value)!=null &&
-                filmMaterial.containsMatchIn(name)
+        val validSpec=runCatching {
+            number(price.groupValues[1],2).signum()>0 && materialSize(spec.value)!=null
         }.getOrDefault(false)
+        val valid=validSpec && filmMaterial.containsMatchIn(name)
         val rest=afterPrice(t,price)
         val rolls=if(valid) readRolls(rest) else ReadRolls()
-        val issue=if(valid && rolls.values.isEmpty() && splitDigits.containsMatchIn(rest) &&
-            weightOptions(t,price).isNotEmpty()) SPLIT_WEIGHT+" · проверьте исходную запись" else rolls.issue
+        val issue=when {
+            valid && rolls.values.isEmpty() && splitDigits.containsMatchIn(rest) &&
+                weightOptions(t,price).isNotEmpty() -> SPLIT_WEIGHT+" · проверьте исходную запись"
+            valid && rolls.values.isEmpty() && referenceReview(t,price)!=null -> RATE_PAIR
+            validSpec && !valid && labelledRoll(prefix) &&
+                !name.contains("ПНД",true) && !name.contains("ПВД",true) && t.length<=4092 &&
+                readRolls(rest).values.isNotEmpty() -> CHOOSE_FILM
+            else -> rolls.issue
+        }
         result.add(NoteRow(pos,source,if(rolls.values.isNotEmpty()) PRESENT else REVIEW,
             product=name,width=spec.groupValues[1],gauge=spec.groupValues[2],price=price.groupValues[1],
             rolls=rolls.values,issue=issue))
