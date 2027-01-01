@@ -11,6 +11,7 @@ internal fun MigrationForm.trialReport():Snapshot {
     val split=stage.totals.indexOf("После переноса")
     require(split>=1 && stage.totals.first()=="До переноса")
     val checks=coverage()
+    val lengths=lengthCoverage()
     val summary=listOf(
         listOf("Назначение","Проба без записи в профиль. Не подходит для восстановления."),
         listOf("Источник",if(pm) "FinancePM" else "Блокнот"),
@@ -22,6 +23,10 @@ internal fun MigrationForm.trialReport():Snapshot {
         listOf("Без сверки",checks.missing.toString()),
         listOf("Расхождения и устаревшие значения",checks.errors.toString()),
         listOf("Обязательный ввод",if(strict) "Да" else "Нет")
+    ) + if(lengths.total==0) emptyList() else listOf(
+        listOf("Рулонов с известным метражом",lengths.total.toString()),
+        listOf("Сверено по метражу",lengths.verified.toString()),
+        listOf("Обязательная сверка метража",if(requireMetres) "Да" else "Нет")
     )
     val tables=mutableListOf(TableData("Итоги",listOf("Показатель","Значение"),summary))
     fun lines(name:String,items:List<String>) {
@@ -109,8 +114,10 @@ internal suspend fun PilotDb.compareTrialReport(form:MigrationForm,selected:Migr
         throw ImportIssue("Журнал изменился. Повторите пробу перед сверкой файла.")
     validate()
     val checks=form.coverage()
+    val lengths=form.lengthCoverage()
+    val lengthStatus=if(lengths.total==0) "" else ".\nСверено по метражу · "+lengths.verified+" из "+lengths.total
     return "Ведомость совпадает с пробой на "+dateLabel(selected.cutoff)+" · листов данных "+expected.sheets.size+
         ".\nКонтроль остатков · совпало "+checks.matched+" из "+checks.total+
-        " · без ввода "+checks.missing+" · расхождений "+checks.errors+
+        " · без ввода "+checks.missing+" · расхождений "+checks.errors+lengthStatus+
         ".\nСравнены только поля ведомости. Сверьте исходные остатки и пропуски отдельно. Журнал не изменён."
 }

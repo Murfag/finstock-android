@@ -309,6 +309,9 @@ def verify_trial(path, allow_legacy=False):
                     "Trial control totals")
         else:
             require(summary["Источник"] == "Блокнот", "Notebook source")
+            if not allow_legacy or "Рулонов с известным метражом" in summary:
+                require(summary["Рулонов с известным метражом"] == "2" and summary["Сверено по метражу"] == "0"
+                        and summary["Обязательная сверка метража"] == "Нет", "Weight-only length coverage")
             require(len(result["Наличие"]) == 2 and result["Наличие"][1][-1] == "Совпало только по весу",
                     "Length was not independently checked")
             rolls = result["Рулоны"][1:]

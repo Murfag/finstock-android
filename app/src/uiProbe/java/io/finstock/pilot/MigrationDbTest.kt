@@ -1910,4 +1910,53 @@ class MigrationDbTest {
             check(db.exportAll().sheets==changed.sheets && db.stockDao().items().isEmpty())
         }
     }
+
+    @Test fun knownLengthsCanBeRequiredIndependentlyOfAllWeights()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПНД Белая\n13см45мк 300р/кг 4кг(190м);4кг(185м);3,25кг\n15см45мк 300р/кг 6кг"
+            val stage=db.migrate(context,raw,false,opts)
+            val form=MigrationForm().apply {result=stage}
+            val item=stage.counts.getValue(2)
+            form.countLine(2,item,"4;4;3,25")
+            form.countLine(3,stage.counts.getValue(3),"6")
+            form.requireAll(true)
+            form.approved=true
+            check(form.readyToApply() && form.lengthCoverage()==MigrationForm.LengthCoverage(2,0,setOf(2)))
+            form.requireLengths(true)
+            check(!form.approved && !form.canApprove())
+            form.countLine(2,item,"4(190);4;3,25")
+            check(form.hasDifferences() && form.lengthCoverage().verified==0)
+            form.countLine(2,item,"4(185);3.25;4(190)")
+            check(form.lengthCoverage()==MigrationForm.LengthCoverage(2,2,emptySet()) && form.canApprove())
+            form.clearCount(3)
+            check(!form.canApprove())
+            form.requireAll(false)
+            check(form.canApprove())
+            form.result=stage.copy(cutoff="2026-12-31")
+            check(!form.canApprove() && form.lengthCoverage().verified==0)
+            form.reset()
+            check(!form.requireMetres && form.lengthCoverage().total==0)
+        }
+    }
+
+    @Test fun workbookRecordsIndependentLengthChecksAndDetectsRuleChanges()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПНД Белая\n13см45мк 300р/кг 4кг(190м)\n15см45мк 300р/кг 6кг(230м)"
+            val stage=db.migrate(context,raw,false,opts)
+            val form=MigrationForm().apply {result=stage}
+            form.countLine(2,stage.counts.getValue(2),"4(190)")
+            form.countLine(3,stage.counts.getValue(3),"6")
+            check(form.lengthCoverage()==MigrationForm.LengthCoverage(2,1,setOf(3)))
+            val bytes=Exchange.write(form.trialReport(),true)
+            check("Сверено по метражу · 1 из 2" in db.compareTrialReport(form,stage,bytes))
+            form.requireLengths(true)
+            check(runCatching {db.compareTrialReport(form,stage,bytes)}.exceptionOrNull() is ImportIssue)
+            form.countLine(3,stage.counts.getValue(3),"6(230)")
+            val summary=form.trialReport().table("Итоги").rows.associate {it.first() to it.last()}
+            check(summary["Сверено по метражу"]=="2" && summary["Обязательная сверка метража"]=="Да")
+            check(form.canApprove() && !form.approved && db.stockDao().items().isEmpty())
+        }
+    }
 }

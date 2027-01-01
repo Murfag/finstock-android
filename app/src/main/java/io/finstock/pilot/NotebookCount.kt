@@ -140,6 +140,8 @@ internal fun NotebookCounting(form:MigrationForm,migration:MigrationTrial,back:(
     var index by remember(migration) {mutableIntStateOf(0)}
     val entered=form.counts
     val issues=remember(migration,entered) {form.countProblems()}
+    val lengths=remember(migration,entered) {form.lengthCoverage()}
+    val metreLine=nextCountLine(lines,index) {it in lengths.outstanding}
     val line=lines[index]
     val pending=nextCountLine(lines,index) {it !in entered}
     val problem=nextCountLine(lines,index) {it in issues}
@@ -154,6 +156,8 @@ internal fun NotebookCounting(form:MigrationForm,migration:MigrationTrial,back:(
             if(index>0) OutlinedButton({index--}) {Text("Предыдущая позиция")}
             if(pending!=null && pending!=index) TextButton({index=pending}) {Text("К непроверенной позиции")}
             if(problem!=null && problem!=index) TextButton({index=problem}) {Text("К расхождению")}
+            if(line in lengths.outstanding) Text("Метраж этой строки ещё не сверен")
+            if(metreLine!=null && metreLine!=index) TextButton({index=metreLine}) {Text("К несверенному метражу")}
             if(issues.keys.any {it !in counts})
                 Text("Есть сверки исключённых строк. Проверьте их в ведомости.",color=MaterialTheme.colorScheme.error)
             HorizontalDivider()

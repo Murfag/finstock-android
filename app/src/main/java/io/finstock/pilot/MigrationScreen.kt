@@ -111,6 +111,31 @@ class MigrationForm {
         approved=false
     }
     internal fun countProblems()=counts.filter {(line,value)->value.difference(result?.counts?.get(line),result?.cutoff.orEmpty())!=null}
+    var requireMetres by mutableStateOf(false)
+        private set
+    fun requireLengths(value:Boolean) {
+        requireMetres=value
+        approved=false
+    }
+    internal data class LengthCoverage(val total:Int,val verified:Int,val outstanding:Set<Int>)
+    internal fun lengthCoverage():LengthCoverage {
+        val stage=result ?: return LengthCoverage(0,0,emptySet())
+        val pending=linkedSetOf<Int>()
+        var total=0
+        var verified=0
+        for((line,item) in stage.counts) {
+            val known=item.metres.count {it.isNotBlank()}
+            if(known==0) continue
+            total+=known
+            val entry=counts[line]
+            // Only credit complete lines. A matching weight alone says nothing
+            // about the length, especially for several rolls of the same weight.
+            if(entry==null || '(' !in entry.value || entry.difference(item,stage.cutoff)!=null)
+                pending+=line
+            else verified+=known
+        }
+        return LengthCoverage(total,verified,pending)
+    }
     var strict by mutableStateOf(false)
         private set
     fun requireAll(value:Boolean) {
@@ -133,7 +158,8 @@ class MigrationForm {
     }
     fun hasDifferences()=coverage().errors>0
     fun canApprove()=result?.trial?.same==false && !retry && !pendingRub &&
-        coverage().let {it.errors==0 && (!strict || it.missing==0)}
+        coverage().let {it.errors==0 && (!strict || it.missing==0)} &&
+        (!requireMetres || lengthCoverage().outstanding.isEmpty())
     fun readyToApply()=approved && canApprove()
     var manual by mutableStateOf(emptyMap<Int,String>())
         private set
@@ -157,6 +183,7 @@ class MigrationForm {
     fun reset() {
         clearControls()
         strict=false
+        requireMetres=false
         retry=false
         editingOptions=false
         massLines=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList()
@@ -313,6 +340,13 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
                 " · без ввода "+checks.missing+" · расхождений "+checks.errors)
             ToggleLabel("Требовать ввод по всем счетам, займам и строкам наличия",form.strict,form::requireAll)
             if(form.strict && checks.missing>0) Text("До подтверждения заполните оставшиеся строки или отключите требование полного ввода.")
+        }
+        val lengths=form.lengthCoverage()
+        if(lengths.total>0) {
+            Text("Рулоны с известной длиной · сверено по метражу "+lengths.verified+" из "+lengths.total)
+            ToggleLabel("Требовать сверку известного метража",form.requireMetres,form::requireLengths)
+            if(form.requireMetres && lengths.outstanding.isNotEmpty())
+                Text("Осталось строк · "+lengths.outstanding.size+". В сверке наличия укажите метры в скобках после веса только там, где длина известна.")
         }
         if(form.canApprove())
             ToggleLabel("Сверены все счета, остатки и пропуски",form.approved) {form.approved=it}
