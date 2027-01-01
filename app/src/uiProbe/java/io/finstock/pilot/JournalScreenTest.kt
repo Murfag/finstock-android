@@ -2249,14 +2249,26 @@ class JournalScreenTest {
         revealBatch("Списано 150,00 ₽ · остаток 50,00 ₽")
         revealBatch("Списано 100,00 ₽ · остаток 100,00 ₽")
         revealBatch("Списано 50,00 ₽ · остаток 150,00 ₽")
-        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("200")
+        // Keep the Robolectric IME closed between edits and release the
+        // comparison's composition before launching the next activity.
+        fun replaceField(index:Int,value:String) {
+            ui.onAllNodes(hasSetTextAction())[index]
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {enter->
+                    check(enter(androidx.compose.ui.text.AnnotatedString(value)))
+                }
+        }
+        replaceField(1,"200")
         revealBatch("Прибыль 50,00 ₽ · разница 0,00 ₽")
         revealBatch("Прибыль 150,00 ₽ · разница 100,00 ₽")
-        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("250")
+        replaceField(1,"250")
         revealBatch("Прибыль 150,00 ₽ · разница 50,00 ₽")
-        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("01.01.2020")
+        replaceField(0,"01.01.2020")
         ui.waitUntil(15000) {ui.onAllNodesWithText("Списано 0,00 ₽ · остаток 0,00 ₽").fetchSemanticsNodes().size==3}
         ui.onNodeWithText("Списано 50,00 ₽ · остаток 150,00 ₽").assertDoesNotExist()
+        tapBatch("Назад")
+        revealBatch("Сравнить методы оценки")
+        ui.onNodeWithText("Сравнение методов").assertDoesNotExist()
+        ui.waitForIdle()
     }
 
     @Test fun warehouseRouteOpensTheDispatchValuationInTheReport() {
