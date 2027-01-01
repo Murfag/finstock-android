@@ -437,7 +437,11 @@ object Exchange {
                 t.copy(columns=t.columns+"settledRub",rows=t.rows.map {it+listOf<String?>(null)})
             } else t
         }
-        if(!current) {
+        // The decoder is also used for partial workbooks in editor checks.
+        // Only upgrade complete previous schemas. applyState independently
+        // requires the exact live table list and all column names for restore.
+        if(!current) require(tables.size<=51)
+        if(legacy || previous || fourteen || (!current && tables.size==51)) {
             val upgraded=tables.toMutableList()
             if(legacy) {
                 require(tables.size==47 && tables.none {it.name=="SourceRow"})

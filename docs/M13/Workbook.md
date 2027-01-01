@@ -1,6 +1,6 @@
-# Полная книга FinStock-16.2
+# Полная книга FinStock-17.1
 
-В [схеме Room 16](../../app/schemas/io.finstock.pilot.PilotDb/16.json) 51 таблица, 374 столбца и 34 внешних ключа. Перед таблицами расположен лист «Описание». Его первая строка содержит версию, дату в формате ГГГГ-ММ-ДД и заголовок «Строк». Ниже идут номер листа, его имя и количество строк без заголовка.
+В [схеме Room 17](../../app/schemas/io.finstock.pilot.PilotDb/17.json) 52 таблицы, 382 столбца и 34 внешних ключа. Перед таблицами расположен лист «Описание». Его первая строка содержит версию, дату в формате ГГГГ-ММ-ДД и заголовок «Строк». Ниже идут номер листа, его имя и количество строк без заголовка.
 
 Столбцы указаны по порядку. В скобках после имени стоит тип хранения в базе. I означает целое число, T означает текст. Знак вопроса разрешает отсутствие значения. На диске поля полной книги записаны текстом. Пустая ячейка передаёт SQL NULL, символ `∅` кодирует пустую строку. Правила для буквальных знаков и прежних книг приведены в [описании формата](README.md).
 
@@ -48,17 +48,18 @@
 | 39 | StockMove | id | id (T), action (T), item (T), place (T), day (T), reason (T), before (T), after (T), amount (I?), reference (T) | item → StockItem(id)<br>place → Place(id) |
 | 40 | SupplierShare | document, bill, role | document (T), bill (T), role (T), amount (I) | document → TradeLink(document) |
 | 41 | Target | batch, position | batch (T), position (I), stage (I), role (T), variant (T), need (T), unit (T), base (T), baseUnit (T) | — |
-| 42 | TaxBasis | bill, version, document | bill (T), version (I), document (T), revision (I), amount (I), included (I), reason (T) | — |
-| 43 | TaxBill | id, version | id (T), version (I), business (I), regime (T), name (T), start (T), end (T), due (T), direction (T), amount (I), adjustment (I?), reason (T), source (T), changed (T), rule (T), confirmed (I) | — |
-| 44 | TaxBinding | bill, version | bill (T), version (I), scope (T), revision (I) | — |
-| 45 | TaxPayment | document, bill | document (T), bill (T), amount (I) | — |
-| 46 | TaxScope | id, version | id (T), version (I), business (I), regime (T), direction (T), start (T), end (T), source (T), active (I) | — |
-| 47 | TradeLink | document | document (T), bill (T), party (T), role (T), settledRub (I?) | document → Document(id)<br>party → Party(id) |
-| 48 | Usage | action, item | action (T), item (T), quantity (T), directTo (I) | — |
-| 49 | Variant | id | id (T), type (T), version (I), name (T), price (T), priceUnit (T), archived (I) | type, version → ItemType(id, version)<br>priceUnit → Measure(symbol) |
-| 50 | Wallet | id | id (T), name (T), currency (T), opening (I), since (T), business (I), archived (I), profile (I), type (T), openingRub (I?) | profile → Profile(id) |
-| 51 | WorkLog | id | id (T), reference (T), day (T), activity (T), minutes (I?), note (T) | — |
-| 52 | YieldRow | action, position | action (T), position (I), item (T), weight (T), direct (I), length (T), allowance (T), timeShare (T) | — |
+| 42 | TaxAllocationChange | document, version, bill | document (T), version (I), bill (T), billVersion (I), priorAmount (I), nextAmount (I), changed (T), reason (T) | — |
+| 43 | TaxBasis | bill, version, document | bill (T), version (I), document (T), revision (I), amount (I), included (I), reason (T) | — |
+| 44 | TaxBill | id, version | id (T), version (I), business (I), regime (T), name (T), start (T), end (T), due (T), direction (T), amount (I), adjustment (I?), reason (T), source (T), changed (T), rule (T), confirmed (I) | — |
+| 45 | TaxBinding | bill, version | bill (T), version (I), scope (T), revision (I) | — |
+| 46 | TaxPayment | document, bill | document (T), bill (T), amount (I) | — |
+| 47 | TaxScope | id, version | id (T), version (I), business (I), regime (T), direction (T), start (T), end (T), source (T), active (I) | — |
+| 48 | TradeLink | document | document (T), bill (T), party (T), role (T), settledRub (I?) | document → Document(id)<br>party → Party(id) |
+| 49 | Usage | action, item | action (T), item (T), quantity (T), directTo (I) | — |
+| 50 | Variant | id | id (T), type (T), version (I), name (T), price (T), priceUnit (T), archived (I) | type, version → ItemType(id, version)<br>priceUnit → Measure(symbol) |
+| 51 | Wallet | id | id (T), name (T), currency (T), opening (I), since (T), business (I), archived (I), profile (I), type (T), openingRub (I?) | profile → Profile(id) |
+| 52 | WorkLog | id | id (T), reference (T), day (T), activity (T), minutes (I?), note (T) | — |
+| 53 | YieldRow | action, position | action (T), position (I), item (T), weight (T), direct (I), length (T), allowance (T), timeShare (T) | — |
 
 ## Дополнительные связи документов
 
@@ -68,6 +69,6 @@
 - В закупке PurchaseLine ссылается на конкретную версию Purchase. Связи TradeLink и SupplierShare определяют назначение платежа. Зачёт settledRub указан в копейках.
 - В выпуске Target.batch и Completion.batch указывают на Production.id. Usage.action и YieldRow.action указывают на Completion.id. Поле item связывает сырьё и выпущенные позиции со StockItem.
 - В продаже Sold.deal, Handover.deal, DueNotice.deal и Credit.deal указывают на Deal.id. Delivered.delivery связывает строку передачи с Handover.id. Credit.document относится к документу оплаты.
-- В налогах TaxBasis и TaxBinding используют пару bill и version для связи с TaxBill. TaxPayment связывает оплату с обязательством. Подтверждение начисления и движение денег учитываются отдельно.
+- В налогах TaxBasis и TaxBinding используют пару bill и version для связи с TaxBill. TaxPayment связывает оплату с обязательством. TaxAllocationChange хранит изменения долей внутри одного платежа. Пара bill и billVersion указывает на версию начисления. Подтверждение начисления и движение денег учитываются отдельно.
 
 Получить документ заново можно командой `python docs/M13/schema.py --write`. Проверка без перезаписи выполняется командой `python docs/M13/schema.py`. Для независимого сравнения синтетических книг укажите пути к файлам в конце команды. Этот режим использует openpyxl и рассчитан на доверенные тестовые файлы.

@@ -13,6 +13,118 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TaxDbTest {
+    @Test fun redistributePaymentOnceWithoutRepostingAndRestoreHistory()=runBlocking {
+        fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        val db=fresh()
+        val copy=fresh()
+        try {
+            val day="2026-03-31"
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val tax=TaxBook(db)
+            val a=TaxBill("a",1,true,regimes.first(),"Первый",day,day,day,"",6000L,source="Документ")
+            val b=a.copy(id="b",name="Второй",amount=4000L)
+            tax.record(a,emptyList())
+            tax.record(b,emptyList())
+            val parts=mapOf("a" to 6000L,"b" to 4000L)
+            tax.pay(SettlementInput("",day,10000L,"card"),parts)
+            val initial=db.taxes()
+            val tx=initial.book.live.single()
+            val doc=tx.revision.document
+            val move=initial.allocationReview(doc,mapOf("b" to 10000L),"Перенос")
+            check(move.lines.map {it.dueAfter}==listOf(6000L,-6000L))
+            db.reallocateTaxPayment(move)
+            val moved=db.taxes()
+            check(moved.payments.single()==TaxPayment(doc,"b",10000L))
+            check(moved.due(a)==6000L && moved.due(b)== -6000L && j.journalTaxes(doc).locked)
+            check(runCatching {db.reallocateTaxPayment(move)}.exceptionOrNull() is TaxPaymentChanged)
+            db.reallocateTaxPayment(moved.allocationReview(doc,parts,"Возврат"))
+            check(runCatching {db.reallocateTaxPayment(move)}.exceptionOrNull() is TaxPaymentChanged)
+            val s=db.taxes()
+            check(s.allocationChanges.size==4 && s.book.live.single()==tx && s.due(a)==0L && s.due(b)==0L)
+            check(s.book.balances==initial.book.balances && j.history(doc).size==1)
+            val snapshot=db.exportAll()
+            val code=JournalBackup.recoveryCode()
+            val file=FullBackup.open(FullBackup.seal(snapshot,code),code)
+            check(file==snapshot)
+            copy.replace(copy.inspect(file))
+            check(copy.taxes().allocationChanges==s.allocationChanges)
+            check(copy.inspect(Exchange.read(Exchange.write(snapshot))).same)
+        } finally {db.close();copy.close()}
+    }
+
+    @Test fun paymentCorrectionChecksOwnerAmountAndConcurrentChanges()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val day="2026-03-31"
+            db.journal().setup(Profile(),legacyWallets[0])
+            val tax=TaxBook(db)
+            val h=TaxBill("a",1,true,regimes.first(),"Первый",day,day,day,"",6000L,source="Справка")
+            val b=h.copy(id="b",name="Второй")
+            tax.record(h,emptyList())
+            tax.record(b,emptyList())
+            tax.record(h.copy(id="home",business=false,regime=regimes[3]),emptyList())
+            tax.pay(SettlementInput("",day,6000L,"card"),mapOf("a" to 6000L))
+            val state=db.taxes()
+            val doc=state.payments.single().document
+            val next=mapOf("b" to 6000L)
+            fun invalid(parts:Map<String,Long>,reason:String="Сверка") {
+                check(runCatching {state.allocationReview(doc,parts,reason)}.isFailure)
+            }
+            invalid(mapOf("a" to 6000L))
+            invalid(mapOf("home" to 6000L))
+            invalid(mapOf("b" to 5999L))
+            invalid(mapOf("b" to 6001L))
+            invalid(mapOf("b" to 6001L,"a" to -1L))
+            invalid(mapOf("a" to Long.MAX_VALUE,"b" to 1L))
+            invalid(next," ")
+            invalid(next,"x".repeat(257))
+            val seen=state.allocationReview(doc,next,"Сверка")
+            tax.record(b.copy(version=2,amount=5900L,reason="Уточнение"),emptyList())
+            check(runCatching {db.reallocateTaxPayment(seen)}.exceptionOrNull() is TaxPaymentChanged)
+            val latest=db.taxes().allocationReview(doc,next,"Сверка")
+            tax.pay(SettlementInput("",day,300L,"card"),mapOf("b" to 300L))
+            val baseline=db.exportAll()
+            check(runCatching {db.reallocateTaxPayment(latest)}.exceptionOrNull() is TaxPaymentChanged)
+            check(db.exportAll()==baseline)
+        } finally {db.close()}
+    }
+
+    @Test fun rejectBrokenAllocationHistoryBeforeReplacingDatabase()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val day="2026-03-31"
+            db.journal().setup(Profile(),legacyWallets[0])
+            val tax=TaxBook(db)
+            val a=TaxBill("a",1,true,regimes.first(),"Первый",day,day,day,"",6000L,source="Справка")
+            tax.record(a,emptyList())
+            tax.record(a.copy(id="b"),emptyList())
+            tax.pay(SettlementInput("",day,6000L,"card"),mapOf("a" to 6000L))
+            val doc=db.taxes().payments.single().document
+            db.reallocateTaxPayment(db.taxes().allocationReview(doc,mapOf("b" to 6000L),"Сверка"))
+            db.reallocateTaxPayment(db.taxes().allocationReview(doc,mapOf("a" to 3000L,"b" to 3000L),"Уточнение"))
+            val original=db.exportAll()
+            suspend fun reject(column:String,change:(String,String,String)->String) {
+                val file=original.copy(sheets=original.sheets.map {t->
+                    if(t.name!="TaxAllocationChange") t else t.copy(rows=t.rows.map {r->
+                        val i=t.columns.indexOf(column)
+                        r.toMutableList().apply {set(i,change(r[1]!!,r[2]!!,r[i]!!))}
+                    })
+                })
+                val error=runCatching {db.inspect(file)}.exceptionOrNull()
+                check(error is ImportIssue && "TaxAllocationChange" in error.detail)
+            }
+            reject("version") {v,_,_->if(v=="2") "3" else v}
+            reject("billVersion") {_,_,_->"9"}
+            reject("reason") {_,_,_->" "}
+            reject("changed") {_,_,_->"2026-02-31"}
+            reject("nextAmount") {v,b,x->if(v=="1") x else if(b=="a") "2000" else "4000"}
+            reject("priorAmount") {v,b,x->if(v=="1") x else if(b=="a") "6000" else "0"}
+            reject("priorAmount") {_,_,_->"1"}
+            check(db.exportAll()==original)
+        } finally {db.close()}
+    }
+
     @Test fun journalTaxWarningUsesCurrentDecisionsAndRejectsChangedPaymentsBeforeEdit()=runBlocking {
         fun fresh()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
         val db=fresh()

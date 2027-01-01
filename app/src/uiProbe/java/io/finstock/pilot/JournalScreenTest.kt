@@ -2495,6 +2495,47 @@ class JournalScreenTest {
         }
     }
 
+    @Test fun changeTaxSplitFromDetailAndKeepOneJournalExpense() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-31"
+        val a=TaxBill("first",1,true,regimes[1],"Услуги",day,day,day,"",12000L,source="Справка")
+        val b=a.copy(id="second",name="Торговля",amount=4000L)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val tax=TaxBook(db)
+            tax.record(a,emptyList())
+            tax.record(b,emptyList())
+            tax.pay(SettlementInput("",day,12000L,"card"),mapOf(a.id to 12000L))
+        }
+        click("Настройки")
+        tapBatch("Налоги")
+        tapBatch("31.03.2024 · ИП · Услуги · Оплачено")
+        tapBatch("Изменить распределение")
+        val confirm="Сохранить распределение"
+        revealBatch(confirm)
+        fun edit(label:String,value:String) {
+            ui.onNode(hasText(label) and hasSetTextAction()).performTextReplacement(value)
+            ui.mainClock.advanceTimeBy(100)
+        }
+        edit("Услуги · к 31.03.2024","80")
+        revealBatch("Осталось распределить 40,00 ₽")
+        edit("Торговля · к 31.03.2024","40")
+        ui.onNodeWithText(confirm).assertIsNotEnabled()
+        edit("Причина исправления","Сверка по квитанции")
+        revealBatch("Оплачено → Осталось 40,00 ₽")
+        revealBatch("Осталось 40,00 ₽ → Оплачено")
+        tapBatch(confirm)
+        revealBatch("История распределения")
+        revealBatch("Сверка по квитанции")
+        tapBatch("Изменить распределение")
+        revealBatch("Предыдущие распределения")
+        revealBatch("Торговля · № second · версия 1 · 0,00 ₽ → 40,00 ₽")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val s=db.taxes()
+            check(s.book.live.size==1 && s.payments.size==2 && s.allocationChanges.size==2)
+            check(s.due(a)==4000L && s.due(b)==0L)
+        }
+    }
+
     @Test fun taxPaymentScreenCanReuseAnExpenseAndRevokesSeparateConsentOnEdit() {
         val db=(ui.activity.application as PilotApplication).db
         val day="2024-03-31"

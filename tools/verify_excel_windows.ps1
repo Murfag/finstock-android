@@ -74,11 +74,11 @@ try {
     $book.Close($false)
     $book = $null
     $book = $excel.Workbooks.Open($Full,0,$true)
-    if ($book.Worksheets.Count -ne 52 -or $book.Worksheets.Item('Описание').Range("A1").Value2 -ne 'FinStock-16.2') {
+    if ($book.Worksheets.Count -ne 53 -or $book.Worksheets.Item('Описание').Range("A1").Value2 -ne 'FinStock-17.1') {
         throw 'Unexpected source format'
     }
     $book.SaveAs($destination,51)
-    Write-Output '52 exchange sheets saved. Run editorCopy on the paired emulator.'
+    Write-Output '53 exchange sheets saved. Run editorCopy on the paired emulator.'
     for ($i=0; $i -lt $stage.Count; $i++) {
         $book.Close($false)
         $book = $null

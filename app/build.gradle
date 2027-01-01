@@ -11,8 +11,8 @@ android {
         applicationId 'io.finstock.pilot'
         minSdk 34
         targetSdk 35
-        versionCode 236
-        versionName '0.15.216-m15'
+        versionCode 237
+        versionName '0.15.217-m15'
         testInstrumentationRunner 'io.finstock.pilot.TransferInstrumentation'
     }
     compileOptions {
@@ -93,18 +93,5 @@ if (providers.gradleProperty('chartProbe').isPresent()) {
     android.sourceSets.androidTest.java.srcDir("src/chartProbe/java")
     dependencies {
         androidTestImplementation files(trial)
-    }
-}
-
-tasks.matching { it.name == 'compileDebugKotlin' }.configureEach {
-    doLast {
-        def schema = project.file('schemas/io.finstock.pilot.PilotDb/17.json')
-        def raw = schema.getText('UTF-8')
-        println("Room 17 identity " + new groovy.json.JsonSlurper().parseText(raw).database.identityHash)
-        println("Room 17 fingerprint " + java.security.MessageDigest.getInstance('SHA-256').digest(schema.bytes).encodeHex())
-        int start = raw.indexOf('"tableName": "TaxAllocationChange"')
-        if (start > 0 && raw.length()-start < 6000) {
-            println("Room 17 tail " + raw.substring(start).getBytes('UTF-8').encodeBase64().toString())
-        }
     }
 }

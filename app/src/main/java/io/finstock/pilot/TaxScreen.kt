@@ -305,6 +305,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
     val scope=journalScope()
     var data by remember {mutableStateOf<Taxes?>(null)}
     var selected by remember {mutableStateOf("")}
+    var allocating by remember {mutableStateOf("")}
     var comparing by remember {mutableStateOf<TaxBill?>(null)}
     var page by remember {mutableStateOf("list")}
     var editing by remember {mutableStateOf<TaxScope?>(null)}
@@ -342,6 +343,9 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
             val s=data ?: return@Sheet
             val h=s.latest.find {it.id==selected}
             when(page) {
+                "allocate"->AllocationEditor(s,allocating,busy) {review->
+                    write(selected) {db.reallocateTaxPayment(review)}
+                }
                 "compare"->TaxComparisonView(db,s,requireNotNull(comparing))
                 "edit"->TaxEditor(db.taxDao(),s,h,busy) {row,basis,x,accepted->
                     write(row.id) {book.recordReviewed(row,basis,x,accepted,s.revisionReview(row,basis))}
@@ -388,6 +392,18 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                         val account=s.book.wallets.single {it.id==tx.wallet}
                         Text(dateLabel(tx.revision.day)+" · "+account.name+" · "+rubles(p.amount))
                         if(-tx.amount!=p.amount) Text("Из общего платежа "+rubles(-tx.amount))
+                        Text("№ "+p.document.takeLast(8)+" · "+tx.revision.title.ifBlank {tx.revision.label})
+                        OutlinedButton({allocating=p.document;page="allocate"}) {Text("Изменить распределение")}
+                    }
+                    val changes=remember(s,h) {s.allocationChanges.filter {it.bill==h.id}
+                        .sortedWith(compareByDescending<TaxAllocationChange> {it.changed}.thenByDescending {it.version})}
+                    if(changes.isNotEmpty()) {
+                        Text("История распределения",style=MaterialTheme.typography.titleMedium)
+                        ReportPage(changes) {row->
+                            Text(dateLabel(row.changed)+" · платёж № "+row.document.takeLast(8)+" · правка "+row.version)
+                            Text("Начисление версии "+row.billVersion+" · "+rubles(row.priorAmount)+" → "+rubles(row.nextAmount))
+                            Text(row.reason)
+                        }
                     }
                     for(x in s.history.filter {it.id==h.id}) {
                         HorizontalDivider()

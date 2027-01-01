@@ -1,18 +1,18 @@
-"""Generate the exchange contract from Room. Optionally compare local synthetic 16.2 workbooks."""
+"""Generate the exchange contract from Room. Optionally compare local synthetic 17.1 workbooks."""
 import argparse
 import json
 from pathlib import Path
 from datetime import date
 
 HERE = Path(__file__).resolve().parent
-SCHEMA = 'app/schemas/io.finstock.pilot.PilotDb/16.json'
-VERSION = "FinStock-16.2"
+SCHEMA = 'app/schemas/io.finstock.pilot.PilotDb/17.json'
+VERSION = "FinStock-17.1"
 
 
 def contract():
     database = json.loads((HERE.parents[1] / SCHEMA).read_text(encoding="utf-8"))["database"]
     entities = sorted(database["entities"], key=lambda e: e["tableName"])
-    if database["version"] != 16 or len(entities) != 51:
+    if database["version"] != 17 or len(entities) != 52:
         raise ValueError("Check schema version")
     return entities
 
@@ -23,7 +23,7 @@ def describe(entities):
     lines = [
         "# Полная книга " + VERSION,
         "",
-        f"В [схеме Room 16](../../{SCHEMA}) {len(entities)} таблица, {fields} столбца и {links} внешних ключа. "
+        f"В [схеме Room 17](../../{SCHEMA}) {len(entities)} таблицы, {fields} столбца и {links} внешних ключа. "
         "Перед таблицами расположен лист «Описание». Его первая строка содержит версию, дату в формате ГГГГ-ММ-ДД и заголовок «Строк». "
         "Ниже идут номер листа, его имя и количество строк без заголовка.",
         "",
@@ -55,7 +55,7 @@ def describe(entities):
         "- В закупке PurchaseLine ссылается на конкретную версию Purchase. Связи TradeLink и SupplierShare определяют назначение платежа. Зачёт settledRub указан в копейках.",
         "- В выпуске Target.batch и Completion.batch указывают на Production.id. Usage.action и YieldRow.action указывают на Completion.id. Поле item связывает сырьё и выпущенные позиции со StockItem.",
         "- В продаже Sold.deal, Handover.deal, DueNotice.deal и Credit.deal указывают на Deal.id. Delivered.delivery связывает строку передачи с Handover.id. Credit.document относится к документу оплаты.",
-        "- В налогах TaxBasis и TaxBinding используют пару bill и version для связи с TaxBill. TaxPayment связывает оплату с обязательством. Подтверждение начисления и движение денег учитываются отдельно.",
+        "- В налогах TaxBasis и TaxBinding используют пару bill и version для связи с TaxBill. TaxPayment связывает оплату с обязательством. TaxAllocationChange хранит изменения долей внутри одного платежа. Пара bill и billVersion указывает на версию начисления. Подтверждение начисления и движение денег учитываются отдельно.",
         "",
         "Получить документ заново можно командой `python docs/M13/schema.py --write`. Проверка без перезаписи выполняется командой `python docs/M13/schema.py`. "
         "Для независимого сравнения синтетических книг укажите пути к файлам в конце команды. Этот режим использует openpyxl и рассчитан на доверенные тестовые файлы.",
