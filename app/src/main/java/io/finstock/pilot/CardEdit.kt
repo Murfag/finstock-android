@@ -36,3 +36,35 @@ internal fun Ledger.cardReview(document:String):CardReview? {
     val row=progress.rows.firstOrNull {it.revision.document==document} ?: return null
     return CardReview(terms,progress,row,wallets.first {it.id==terms.wallet}.currency)
 }
+
+// The end of the statement identifies its payment group. A correction keeps
+// this key even when the account used for future payments changes.
+data class StatementRevision(val before:Contract,val after:Contract,val progress:CardProgress) {
+    val tooEarly get()=progress.rows.map {it.revision.day}.filter {it<after.start}.minOrNull()
+    internal fun comparison(currency:String):List<String> {
+        fun target(amount:Long?,day:String):String {
+            val date=day.takeIf {it.isNotEmpty()}?.let(::dateLabel) ?: "срок не указан"
+            val sum=amount?.let {display(it)+" "+currency} ?: "сумма не указана"
+            val missing=progress.left(amount,day)?.let {"не хватает "+display(it)+" "+currency} ?: "недоплата неизвестна"
+            return date+" · "+sum+" · "+missing
+        }
+        return listOf(
+            "Обязательный платёж",
+            "Было · "+target(before.minimumDue,before.due),
+            "Станет · "+target(after.minimumDue,after.due),
+            "Для сохранения льготы",
+            "Было · "+target(before.graceAmount,before.graceDate),
+            "Станет · "+target(after.graceAmount,after.graceDate)
+        )
+    }
+}
+
+internal fun Ledger.statementRevision(row:Contract):StatementRevision {
+    require(row.type==CREDIT)
+    val prior=cardStatements(row.wallet).single {it.end==row.end}
+    val latest=contracts.filter {it.wallet==row.wallet}.maxOf {it.version}
+    require(row.version==latest+1)
+    return StatementRevision(prior,row,prior.cardProgress(this))
+}
+
+internal class StaleStatement:IllegalStateException()

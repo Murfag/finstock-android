@@ -193,11 +193,24 @@ abstract class Journal {
     }
 
     @Transaction
+    open suspend fun reviseStatement(review:StatementRevision) {
+        val current=ledger()
+        val active=current.cardStatements(review.after.wallet).singleOrNull {it.end==review.after.end}
+        val last=current.contracts.filter {it.wallet==review.after.wallet}.maxOfOrNull {it.version}
+        if(active!=review.before || last==null || review.after.version!=last+1 ||
+            current.statementRevision(review.after)!=review) throw StaleStatement()
+        saveContract(review.after)
+    }
+
+    @Transaction
     open suspend fun saveContract(row:Contract) {
         val book=ledger()
         row.validate(book)
         val old=book.contracts.firstOrNull { it.wallet==row.wallet }
         require(row.version==(old?.version ?: 0)+1 && (old==null || old.type==row.type))
+        if(row.type==CREDIT && book.cardStatements(row.wallet).any {it.end==row.end}) {
+            require(book.statementRevision(row).tooEarly==null)
+        }
         if(old!=null && row.type!=CREDIT) {
             require(old.start==row.start)
             val dates=book.settlements.filter { it.wallet==row.wallet && book.payment(it.wallet,it.period)!=null }.map { it.period }
@@ -503,7 +516,12 @@ abstract class Journal {
         } else {
             if(!cancel) settlements().firstOrNull {it.document==row.document}?.let {payment->
                 // A new statement may have arrived since this payment was recorded.
-                contracts().first {it.wallet==payment.wallet && it.version==payment.version}.checkPostingDay(row.day)
+                val versions=contracts().filter {it.wallet==payment.wallet}
+                val recorded=versions.first {it.version==payment.version}
+                recorded.checkPostingDay(row.day)
+                if(recorded.type==CREDIT) {
+                    versions.first {it.end==payment.statementEnd}.checkPostingDay(row.day)
+                }
                 check(prior.wallet==proposed.wallet && prior.target==proposed.target && prior.revision.kind==row.kind)
                 check((prior.amount==debit && prior.fee==fee) || row.note.isNotBlank())
             }

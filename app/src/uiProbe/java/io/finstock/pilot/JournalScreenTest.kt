@@ -2497,4 +2497,36 @@ class JournalScreenTest {
         revealBatch("На конец · 9990,00 RUB")
         ui.onNodeWithText("Движения · Карта · -7,00 ₽").assertDoesNotExist()
     }
+
+    @Test fun correctingCardTermsShowsBothDeadlinesAndResetsConsentOnEachEdit() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("card",1,CREDIT,"source","2024-01-01","2024-01-31",minimumDue=10000L,
+            due="2024-02-05",graceAmount=15000L,graceDate="2024-02-10")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("source","Расчётный","RUB",50000L,c.start))
+            dao.saveContract(c)
+            dao.settle("card",1,c.end,"2024-02-06",4000L,300L,"Часть")
+        }
+        click("Настройки")
+        tapBatch("Банковские продукты")
+        tapBatch("Изменить условия или добавить выписку")
+        fun field(name:String)=ui.onNode(hasText(name) and hasSetTextAction())
+        field("Внести до · ДД.ММ.ГГГГ").performTextReplacement("06.02.2024")
+        revealBatch("Было · 05.02.2024 · 100,00 RUB · не хватает 100,00 RUB")
+        revealBatch("Станет · 06.02.2024 · 100,00 RUB · не хватает 60,00 RUB")
+        revealBatch("Станет · 10.02.2024 · 150,00 RUB · не хватает 110,00 RUB")
+        ui.onNodeWithText("Сохранить условия").assertIsNotEnabled()
+        toggleBatch(0)
+        ui.onNodeWithText("Сохранить условия").assertIsEnabled()
+        field("Для сохранения льготы").performTextReplacement("170")
+        ui.onNodeWithText("Сохранить условия").assertIsNotEnabled()
+        revealBatch("Станет · 10.02.2024 · 170,00 RUB · не хватает 130,00 RUB")
+        toggleBatch(0)
+        tapBatch("Сохранить условия")
+        revealBatch("Разница до суммы для льготы на её дату · 130,00")
+        tapBatch("История условий")
+        revealBatch("Срок платежа · 05.02.2024")
+        revealBatch("Срок платежа · 06.02.2024")
+    }
 }

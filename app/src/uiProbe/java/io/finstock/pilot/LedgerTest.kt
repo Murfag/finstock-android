@@ -939,4 +939,65 @@ class LedgerTest {
             check(dao.ledger().balances==mapOf("card" to -30000L,"second" to -20000L))
         }
     }
+
+    @Test fun statementCorrectionRechecksPaymentsAndRepricesNeitherFeesNorOtherMonths()=runBlocking {
+        open("revise-older-card").use {db->
+            val dao=db.journal()
+            val jan=Contract("card",1,CREDIT,"bank","2024-01-01","2024-01-31",minimumDue=10000L,
+                due="2024-02-05",graceAmount=15000L,graceDate="2024-02-10")
+            dao.setup(Profile(),Wallet("card","Карта","RUB",-50000,jan.start,type=CREDIT),
+                Wallet("bank","Счёт","RUB",50000,jan.start))
+            dao.saveContract(jan)
+            dao.settle("card",1,jan.end,"2024-02-06",4000,300,"Часть")
+            val feb=jan.copy(version=2,start="2024-02-01",end="2024-02-29",due="2024-03-05",graceDate="2024-03-10")
+            dao.saveContract(feb)
+            val next=jan.copy(version=3,due="2024-02-06",graceAmount=18000L,graceDate="")
+            val first=dao.ledger().statementRevision(next)
+            val preview=first.comparison("RUB")
+            check(preview[1].endsWith("не хватает 100,00 RUB"))
+            check(preview[2].endsWith("не хватает 60,00 RUB"))
+            check(preview[4].endsWith("не хватает 110,00 RUB"))
+            check(preview[5].endsWith("недоплата неизвестна"))
+            dao.settle("card",1,first.progress.next,jan.due,6000,0,"")
+            val before=dao.ledger()
+            check(runCatching {dao.reviseStatement(first)}.exceptionOrNull() is StaleStatement)
+            check(dao.ledger()==before)
+            val checked=before.statementRevision(next)
+            check(checked.comparison("RUB")[2].endsWith("не хватает 0,00 RUB"))
+            dao.reviseStatement(checked)
+            val saved=dao.ledger()
+            check(saved.cardStatements("card")==listOf(feb,next))
+            check(saved.balances==before.balances && saved.settlements==before.settlements && saved.live==before.live)
+            check(next.cardProgress(saved).paid()==10000L && feb.cardProgress(saved).paid()==0L)
+            check(runCatching {dao.reviseStatement(checked)}.exceptionOrNull() is StaleStatement)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun statementAndPostedDayCannotMovePastOneAnother()=runBlocking {
+        open("move-payment-boundary").use {db->
+            val dao=db.journal()
+            val jan=Contract("card",1,CREDIT,"bank","2024-01-01","2024-01-31",minimumDue=10000L,
+                due="2024-02-05",graceAmount=15000L,graceDate="2024-02-10")
+            dao.setup(Profile(),Wallet("card","Карта","RUB",-50000,jan.start,type=CREDIT),
+                Wallet("bank","Счёт","RUB",50000,jan.start))
+            dao.saveContract(jan)
+            dao.settle("card",1,jan.end,"2024-01-12",10000,0,"")
+            val before=dao.ledger()
+            val invalid=jan.copy(version=2,start="2024-01-13")
+            val review=before.statementRevision(invalid)
+            check(review.tooEarly=="2024-01-12")
+            check(runCatching {dao.reviseStatement(review)}.isFailure)
+            check(runCatching {dao.saveContract(invalid)}.isFailure && dao.ledger()==before)
+            val current=invalid.copy(start="2024-01-12")
+            dao.reviseStatement(before.statementRevision(current))
+            val active=dao.ledger()
+            val payment=active.live.single()
+            val draft=payment.edit().copy(day="2024-01-11")
+            check(runCatching {dao.commit(draft)}.exceptionOrNull() is BeforeAgreement)
+            check(dao.ledger()==active)
+            check(dao.commit(payment.edit().copy(day="2024-01-13")))
+            check(current.cardProgress(dao.ledger()).paid()==10000L)
+        }
+    }
 }

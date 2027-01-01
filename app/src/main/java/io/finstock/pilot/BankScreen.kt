@@ -14,7 +14,8 @@ private fun String.dateOrEmpty()=if(isBlank()) "" else dateLabel(this)
 private fun String.optionalMoney()=if(isBlank()) null else if(matches(Regex("0([,.]0{1,2})?"))) 0L else minor(this)
 
 @Composable
-private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?,statements:List<Contract>,save:(Contract)->Unit) {
+private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?,statements:List<Contract>,
+                           book:Ledger,busy:Boolean,save:(Contract,StatementRevision?)->Unit) {
     val now=LocalDate.now()
     var type by remember { mutableStateOf(previous?.type ?: account.type.takeIf { it in listOf(SAVINGS,CREDIT,LOAN) } ?: DEPOSIT) }
     var other by remember { mutableStateOf(others.find { it.id==previous?.other } ?: others.first()) }
@@ -74,13 +75,39 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
     }
     Field(note,"Примечание") {note=it}
     if(invalid) Text("Проверьте даты и суммы.",color=MaterialTheme.colorScheme.error)
+    val row=runCatching {
+        val last=book.contracts.filter {it.wallet==account.id}.maxOfOrNull {it.version} ?: 0
+        Contract(account.id,last+1,type,other.id,parseDate(start),parseDate(end),terms.trim(),calendar,
+            capitalise,minimum,monthly,daily,credit.optionalMoney(),mandatory.optionalMoney(),
+            grace.optionalMoney(),graceDate.optionalDay(),due.optionalDay(),note)
+    }.getOrNull()
+    val correcting=type==CREDIT && previous!=null && previous.end==statementEnd
+    val review=remember(book,row,correcting) {
+        if(correcting && row!=null) book.statementRevision(row) else null
+    }
+    var agreed by remember(review) {mutableStateOf(false)}
+    if(review!=null) {
+        Text("Исправление выписки до "+dateLabel(review.before.end),style=MaterialTheme.typography.titleMedium)
+        Text("Связанных платежей · "+review.progress.rows.size+" · "+display(review.progress.paid())+" "+account.currency)
+        if(review.before.other!=review.after.other) Text("Новый счёт используется для будущих платежей. Прежние переводы остаются на своих счетах.")
+        val early=review.tooEarly
+        when {
+            early!=null -> Text("Платёж "+dateLabel(early)+" раньше нового начала периода. Проверьте даты и привязку.",
+                color=MaterialTheme.colorScheme.error)
+            else -> {
+                for(label in review.comparison(account.currency)) Text(label)
+                Text("Каждый срок учитывает зачисления по этот день включительно. Комиссии не входят в сумму.")
+                if(review.progress.rows.isNotEmpty()) {
+                    ToggleLabel("Сверил оба срока и связанные платежи",agreed) {agreed=it}
+                }
+            }
+        }
+    }
+    val needsReview=review!=null && review.progress.rows.isNotEmpty()
     Button({
-        val row=runCatching { Contract(account.id,(previous?.version ?: 0)+1,type,other.id,parseDate(start),parseDate(end),
-            terms.trim(),calendar,capitalise,minimum,monthly,daily,credit.optionalMoney(),mandatory.optionalMoney(),
-            grace.optionalMoney(),graceDate.optionalDay(),due.optionalDay(),note) }.getOrNull()
         invalid=row==null
-        if(row!=null) save(row)
-    },enabled=!duplicate) { Text("Сохранить условия") }
+        if(row!=null) save(row,review)
+    },enabled=!busy && !duplicate && review?.tooEarly==null && (!needsReview || agreed)) { Text("Сохранить условия") }
 }
 
 private data class PayForm(val period:String,val amount:Long,val fee:Long=0,val statement:Contract?=null,val progress:CardProgress?=null)
@@ -113,6 +140,7 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
         busy=true
         scope.launch {
             try { action(); edit=false; pay=null;matching=null;error="" }
+            catch (_:StaleStatement) {error="Выписка или платежи изменились. Откройте условия заново и сверьте сроки."}
             catch (_:Exception) {error="Проверьте условия и даты, сумму или повтор платежа. Для расхождения укажите пояснение."}
             finally {busy=false}
         }
@@ -199,8 +227,8 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                     enabled=!busy && posting!=null && posting>=contract.start) {Text("Подтвердить по выписке")}
             }
         } else if(edit && other.isNotEmpty()) {
-            ContractEditor(account,other,contract,statements) {row-> run {
-                dao.saveContract(row.copy(version=(history.maxOfOrNull {it.version} ?: 0)+1))
+            ContractEditor(account,other,contract,statements,book,busy) {row,review-> run {
+                if(review==null) dao.saveContract(row) else dao.reviseStatement(review)
                 selectedEnd=row.end
             } }
         } else if(versions) {
@@ -208,7 +236,11 @@ fun BankScreen(book:Ledger,dao:Journal,close:()->Unit,transfer:(Draft)->Unit) {
                 Text("Версия "+row.version+" · "+row.type,style=MaterialTheme.typography.titleMedium)
                 Text(dateLabel(row.start)+" – "+dateLabel(row.end))
                 if(row.terms.isNotBlank()) Text(row.terms)
-                if(row.type==CREDIT) Text("Лимит "+(row.limit?.let(::display) ?: "не указан")+" · платёж "+(row.minimumDue?.let(::display) ?: "не указан"))
+                if(row.type==CREDIT) {
+                    Text("Лимит "+(row.limit?.let(::display) ?: "не указан")+" · платёж "+(row.minimumDue?.let(::display) ?: "не указан"))
+                    Text("Срок платежа · "+row.due.dateOrEmpty().ifBlank {"не указан"})
+                    Text("Для льготы · "+(row.graceAmount?.let(::display) ?: "нет суммы")+" · "+row.graceDate.dateOrEmpty().ifBlank {"нет срока"})
+                }
                 if(row.comment.isNotBlank()) Text(row.comment)
                 HorizontalDivider()
             }
