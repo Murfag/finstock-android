@@ -987,7 +987,7 @@ class MigrationDbTest {
             val preview=db.migrate(context,raw,false,opts)
             check(preview.archive.single {it.line==10}.type==REVIEW)
             check(archiveSizes(preview.archive).groups.sumOf {it.pieces}==165L)
-            val changes=opts.copy(edits=mapOf(4 to "2кг(30шт.20см)",9 to "07.08.2026"),massLines=setOf(13))
+            val changes=opts.copy(edits=mapOf(4 to "2кг(30шт.20см)",9 to "07.08.2026"),confirmedMass=preview.massReadings.filterKeys {it==13})
             val ready=db.migrate(context,raw,false,changes)
             check(ready.archive.single {it.line==8}.type==REVIEW)
             check(ready.archive.single {it.line==13}.type==MASS_ARCHIVE)
@@ -1309,6 +1309,96 @@ class MigrationDbTest {
         } finally {db.close()}
     }
 
+    @Test fun amendedHeaderRequiresNewMassReviewOnlyForAffectedLines()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val initial=db.exportAll()
+            val form=MigrationForm().apply {
+                raw="14.05\n18,5см60мк\n1кг+2кг\n18,5см55мк 4кг\n15.05.2026\n22см40мк 3кг"
+                year="2026"
+                day="30.12.2026"
+            }
+            suspend fun runTrial():MigrationTrial {
+                form.beginTrial()
+                val t=db.migrate(context,form.raw,false,form.options())
+                form.retry=false
+                form.result=t
+                return t
+            }
+            val first=runTrial()
+            check(first.massChoices==setOf(3,4,6))
+            for(i in listOf(3,4,6)) {
+                form.confirmMass(requireNotNull(form.result),i)
+                check(!form.canApprove())
+                runTrial()
+            }
+            form.approved=true
+            check(form.readyToApply())
+            form.edits=mapOf(2 to "18.50см 65мк")
+            val changed=runTrial()
+            check(!form.approved && !form.canApprove() && form.staleMass.keys==setOf(3))
+            check(form.staleMass.getValue(3).gauge=="60" && changed.massReadings.getValue(3).gauge=="65")
+            check(form.confirmedMass.keys==setOf(4,6))
+            check(changed.archive.filter {it.type==MASS_ARCHIVE}.map {it.line}==listOf(4,6))
+            check(runCatching {form.confirmMass(first,3)}.isFailure)
+            form.confirmMass(changed,3)
+            val refreshed=runTrial()
+            check(form.canApprove() && form.staleMass.isEmpty())
+            check(refreshed.archive.count {it.type==MASS_ARCHIVE}==3)
+            form.reopenOptions()
+            form.year="2025"
+            val moved=runTrial()
+            check(form.staleMass.keys==setOf(3,4) && form.confirmedMass.keys==setOf(6))
+            check(moved.archive.single {it.type==MASS_ARCHIVE}.day=="2026-05-15")
+            form.clearMass(4)
+            check(!form.canApprove())
+            form.confirmMass(moved,3)
+            val final=runTrial()
+            check(form.canApprove() && !form.approved)
+            check(final.archive.single {it.line==4}.type==REVIEW)
+            check(db.exportAll().sheets==initial.sheets)
+            db.checkMigration(context,final,form.raw,false,form.options())
+            db.replace(final.trial)
+            check(db.stockDao().items().isEmpty() && db.journal().ledger().live.isEmpty())
+            check(archivedMassTotals(db.sourceDao().rows())==listOf(
+                "2025-05 · 2 экз. · 3 кг · выпуск неизвестен","2026-05 · 1 экз. · 3 кг · выпуск неизвестен"))
+        }
+    }
+
+    @Test fun previouslyConfirmedWeightsDoNotReappearAfterCutoffOrExclusion()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val form=MigrationForm().apply {
+                raw="14.05.2026\n11см40мк\n4кг+4кг"
+                day="15.05.2026"
+            }
+            suspend fun trial():MigrationTrial {
+                val t=db.migrate(context,form.raw,false,form.options())
+                form.result=t
+                form.retry=false
+                return t
+            }
+            form.confirmMass(trial(),3)
+            check(trial().archive.last().type==MASS_ARCHIVE)
+            form.day="13.05.2026"
+            check(trial().massChoices.isEmpty())
+            check(form.staleMass.keys==setOf(3) && !form.canApprove())
+            form.day="15.05.2026"
+            val back=trial()
+            check(back.archive.last().type==REVIEW && form.confirmedMass.isEmpty())
+            form.confirmMass(back,3)
+            check(trial().archive.last().type==MASS_ARCHIVE)
+            form.ignored=setOf(2)
+            val skipped=trial()
+            check(skipped.archive.last().type==REVIEW && skipped.massChoices.isEmpty())
+            check(!form.canApprove() && form.staleMass.keys==setOf(3))
+            form.clearMass(3)
+            form.ignored=emptySet()
+            check(trial().archive.last().type==REVIEW && form.canApprove())
+            check(form.staleMass.isEmpty() && form.confirmedMass.isEmpty())
+        }
+    }
+
     @Test fun archivedWeightsDoNotInventPiecesStockOrFinance()=runBlocking {
         val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
         try {
@@ -1330,7 +1420,7 @@ class MigrationDbTest {
             check(trial.archive.single {it.line==10}.type==REVIEW)
             check(trial.archive.single {it.line==10}.note.startsWith("Позже даты среза"))
             check(archivedMassTotals(trial.archive).isEmpty())
-            val confirmed=db.migrate(context,raw,false,choices.copy(massLines=setOf(2,3,4,5,6,8,10)))
+            val confirmed=db.migrate(context,raw,false,choices.copy(confirmedMass=(2..10).associateWith {trial.massReadings[it] ?: trial.massReadings.getValue(2)}))
             check(confirmed.archive.filter {it.type==MASS_ARCHIVE}.map {it.line}==listOf(2,3))
             check(archivedMassTotals(confirmed.archive)==listOf("2026-04 · 4 экз. · 16,25 кг · выпуск неизвестен"))
             check(historyTotals(confirmed.archive).single()=="2026-04 · записей 1 · 4 кг · 100 шт · 35 м без припусков")
@@ -1352,13 +1442,17 @@ class MigrationDbTest {
         try {
             db.journal().setup(Profile(),legacyWallets[0])
             val raw="15.01\n20см 70мк 2кг+3кг\n8кг"
-            val missing=opts.copy(year=null,massLines=setOf(2,3))
+            val first=db.migrate(context,raw,false,opts)
+            val missing=opts.copy(year=null,confirmedMass=first.massReadings)
             val trial=db.migrate(context,raw,false,missing)
             check(trial.massChoices.isEmpty() && archivedMassTotals(trial.archive).isEmpty())
-            val updated=db.migrate(context,raw,false,missing.copy(edits=mapOf(1 to "15.01.2025",3 to "1,5кг")))
+            val fixes=missing.copy(edits=mapOf(1 to "15.01.2025",3 to "1,5кг"))
+            val pending=db.migrate(context,raw,false,fixes)
+            check(pending.massChoices==setOf(2,3) && pending.archive.none {it.type==MASS_ARCHIVE})
+            val updated=db.migrate(context,raw,false,fixes.copy(confirmedMass=pending.massReadings))
             check(updated.archive.last().raw=="8кг")
             check(archivedMassTotals(updated.archive).single()=="2025-01 · 3 экз. · 6,5 кг · выпуск неизвестен")
-            val ignored=db.migrate(context,raw,false,opts.copy(ignored=setOf(2),massLines=setOf(2)))
+            val ignored=db.migrate(context,raw,false,opts.copy(ignored=setOf(2),confirmedMass=first.massReadings))
             check(ignored.archive.none {it.type==MASS_ARCHIVE})
             for(invalid in listOf("-2кг","2кг+0кг","1кг+5","3кг+","2кг ост.1кг","1кг(30шт.30см)"))
                 check(archiveWeights(invalid).isEmpty())
@@ -1366,12 +1460,14 @@ class MigrationDbTest {
             form.year="77"
             check(runCatching {form.options()}.exceptionOrNull() is ImportIssue)
             form.year="2026"
-            form.massLines=setOf(2)
+            form.result=first
+            form.confirmMass(first,2)
+            check(form.confirmedMass.keys==setOf(2))
             form.approved=true
             form.retry=true
             check(!form.readyToApply())
             form.reset()
-            check(form.massLines.isEmpty() && !form.retry)
+            check(form.confirmedMass.isEmpty() && form.staleMass.isEmpty() && !form.retry)
         } finally {db.close()}
     }
 
@@ -2413,7 +2509,9 @@ class MigrationDbTest {
             db.journal().setup(Profile(),legacyWallets[0])
             val before=db.exportAll()
             val raw="14.05\n18,5см60мк\n3кг(6шт.20см;5шт.30см)\n0,25кг+0,25кг\n15.05\n18,5см50мк 1кг"
-            val options=opts.copy(massLines=setOf(4,6))
+            val readings=db.migrate(context,raw,false,opts).massReadings
+            check(readings.keys==setOf(4,6))
+            val options=opts.copy(confirmedMass=readings)
             val stage=db.migrate(context,raw,false,options)
             val form=MigrationForm().apply {result=stage}
             val book=form.trialReport()
@@ -2428,7 +2526,10 @@ class MigrationDbTest {
             check(book.table("Изделия по размерам").rows.all {it.takeLast(2)==listOf("18.5","60")})
             check(Exchange.reportNumber(summary,1,"18.5")=="18.5")
             check(Exchange.reportNumber(summary,0,"2026")==null)
-            val changed=db.migrate(context,raw,false,options.copy(edits=mapOf(2 to "18,5см70мк")))
+            val fix=options.copy(edits=mapOf(2 to "18,5см70мк"))
+            val pending=db.migrate(context,raw,false,fix)
+            check(pending.archive.filter {it.type==MASS_ARCHIVE}.map {it.line}==listOf(6))
+            val changed=db.migrate(context,raw,false,fix.copy(confirmedMass=pending.massReadings))
             form.result=changed
             val current=form.trialReport()
             check(current.table("Выпуск по месяцам")==book.table("Выпуск по месяцам"))

@@ -37,6 +37,32 @@ class NotebookTest {
         check(lines.single {it.name=="Выпуск неизвестен"}.rows.single().takeLast(2)==listOf(null,null))
     }
 
+    @Test fun readingBindsDaySourceLineDimensionsAndIndividualRolls() {
+        fun sample(source:String="note-demo",date:String="03.05",size:String="15см45мк",kg:String="2кг+3кг")=
+            notebook(date+"\n"+size+"\n"+kg,2026).last().reading(source,"2026-05-03")
+        val initial=requireNotNull(sample())
+        check(initial==sample(size="15.0см 45,0мкм",kg="2,0кг+3.00кг"))
+        check(initial.label()=="03.05.2026 · 15 см · 45 мкм · 2 + 3 кг")
+        check(initial!=sample(source="note-other") && initial!=initial.copy(line=2))
+        check(initial!=sample(date="02.05") && sample(date="04.05")==null)
+        check(initial!=sample(size="16см45мк") && initial!=sample(size="15см55мк"))
+        check(initial!=sample(kg="3кг+2кг") && initial!=sample(kg="5кг"))
+        check(sample(kg="2кг+3")==null && sample(kg="2кг(5шт.20см)")==null)
+    }
+
+    @Test fun ignoredHeadingsCannotPassTheirValuesToLaterRows() {
+        val stock="ПНД\nПВД\n13см40мк 210р/кг 3кг\nПВД 18см60мк 240р/кг 6кг"
+        val items=notebook(stock,null,setOf(2))
+        check(items[2].type==REVIEW && items[2].rolls.isEmpty())
+        check(items.last().type==PRESENT && items.last().product=="ПВД")
+        val raw="14.05\n15см40мк\n1кг(10шт.20см)\n15.05\n12см50мк\n2кг(5шт.30см)\n16.05\n10см50мк 3кг(3шт.25см)"
+        val date=notebook(raw,2026,setOf(4))
+        check(date[2].type==ARCHIVE && date[5].type==REVIEW && date[5].day.isEmpty())
+        check(date.last().day=="2026-05-16" && date.last().type==ARCHIVE)
+        val size=notebook(raw,2026,setOf(2))
+        check(size[2].type==REVIEW && size[2].product.isEmpty() && size[5].type==ARCHIVE)
+    }
+
     @Test fun datedArchiveWithMultipleOutputs() {
         val notes=notebook("""19.09
 32см 75мк

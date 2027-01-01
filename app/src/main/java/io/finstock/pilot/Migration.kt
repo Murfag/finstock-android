@@ -5,29 +5,45 @@ import androidx.room.Room
 import androidx.room.withTransaction
 import java.time.LocalDate
 
+// Only effective inputs identify a reviewed weight. Equivalent decimal
+// spellings match, but changing the order or number of rolls is significant.
+data class MassReading(val source:String,val line:Int,val date:String,
+    val width:String,val gauge:String,val weights:List<String>) {
+    fun label()=dateLabel(date)+" · "+width+" см · "+gauge+" мкм · "+weights.joinToString(" + ")+" кг"
+}
+
+internal fun NoteRow.reading(source:String,cutoff:String):MassReading? {
+    if(type!=REVIEW || day.isBlank() || day>cutoff) return null
+    val size=materialSize(product) ?: return null
+    val weights=archiveWeights(raw)
+    if(weights.isEmpty()) return null
+    return MassReading(source,line,day,size.width,size.gauge,weights.map {it.label()})
+}
+
 data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,val totals:List<String>,val changes:List<String> = emptyList(),
                           val valuations:List<PmBasis> = emptyList(),val workbookBytes:Int=0,
                           val statements:List<PmStatement> = emptyList(),val cutoff:String="",
-                          val massChoices:Set<Int> = emptySet(),val counts:Map<Int,NotebookCount> = emptyMap(),
+                          val massReadings:Map<Int,MassReading> = emptyMap(),val counts:Map<Int,NotebookCount> = emptyMap(),
                           val loans:List<LoanControl> = emptyList(),
                           val reconciliation:List<PmReviewGroup> = emptyList(),
                           val placeNames:List<String> = emptyList()) {
+    val massChoices get()=massReadings.keys
     internal val matchingLines by lazy {matchingReceiptLines(counts)}
     val cells=trial.next.sheets.sumOf {it.columns.size*it.rows.size}
 }
 data class Cutover(val day:String,val year:Int?,val place:String,val zone:String,val currencies:Map<String,String>,
                    val ignored:Set<Int> = emptySet(),val edits:Map<Int,String> = emptyMap(),val loans:Set<Int> = emptySet(),
-                   val manualRub:Map<Int,Long> = emptyMap(),val massLines:Set<Int> = emptySet(),
+                   val manualRub:Map<Int,Long> = emptyMap(),val confirmedMass:Map<Int,MassReading> = emptyMap(),
                    val confirmedGaps:Map<Int,PmGapCheck> = emptyMap(),val linePlaces:Map<Int,String> = emptyMap(),
                    val rollPlaces:Map<Int,RollPlacement> = emptyMap()) {
     fun destination(line:Int)=linePlaces.getOrDefault(line,place).trim()
 }
-private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massChoices:MutableSet<Int>):List<SourceRow> {
+private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massReadings:MutableMap<Int,MassReading>):List<SourceRow> {
     if(journal().wallets().isEmpty()) throw ImportIssue("Сначала создайте кошелёк или перенесите FinancePM")
     val original=text.lines()
     if(options.edits.any {(line,value)->line !in 1..original.size || value.any {it=='\n' || it=='\r'}})
         throw ImportIssue("Исправление должно относиться к одной строке исходного файла")
-    val parsed=notebook(original.mapIndexed {i,line->options.edits[i+1] ?: line}.joinToString("\n"),options.year)
+    val parsed=notebook(original.mapIndexed {i,line->options.edits[i+1] ?: line}.joinToString("\n"),options.year,options.ignored)
     val stock=stockDao()
     val catalog=catalogDao()
     fun ignored(r:NoteRow)=r.line in options.ignored || r.bag?.continuation?.let {it in options.ignored}==true
@@ -56,13 +72,12 @@ private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massCho
     return parsed.map {r->
         val excluded=ignored(r)
         val later=r.day>options.day && r.type in listOf(ARCHIVE,REVIEW)
-        val candidate=!excluded && !later && r.type==REVIEW && r.day.isNotBlank() &&
-            r.product.isNotBlank() && archiveWeights(r.raw).isNotEmpty()
-        if(candidate) massChoices.add(r.line)
+        val candidate=if(excluded) null else r.reading(key,options.day)
+        if(candidate!=null) massReadings[r.line]=candidate
         val kind=when {
             excluded->GUIDE
             later->REVIEW
-            candidate && r.line in options.massLines->MASS_ARCHIVE
+            candidate!=null && options.confirmedMass[r.line]==candidate->MASS_ARCHIVE
             else->r.type
         }
         val note=when {
@@ -175,7 +190,7 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         val valuations=mutableListOf<PmBasis>()
         val statements=mutableListOf<PmStatement>()
         val reconciliation=mutableListOf<PmReviewGroup>()
-        val massChoices=mutableSetOf<Int>()
+        val massReadings=mutableMapOf<Int,MassReading>()
         if(options.manualRub.isNotEmpty() && (!finance || seen.isNotEmpty()))
             throw ImportIssue("Рублёвую стоимость можно дополнить при первом переносе FinancePM")
         val archive=if(seen.isNotEmpty()) {
@@ -183,7 +198,7 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
             seen
         } else sandbox.withTransaction {
             if(old.any {it.source.startsWith(prefix)}) throw ImportIssue("Срез уже перенесён. Для другой версии восстановите копию до переноса")
-            val rows=if(finance) sandbox.financePM(text,key,options,valuations,statements,reconciliation) else sandbox.notes(text,key,options,massChoices)
+            val rows=if(finance) sandbox.financePM(text,key,options,valuations,statements,reconciliation) else sandbox.notes(text,key,options,massReadings)
             require(rows.isNotEmpty())
             sandbox.sourceDao().store(rows)
             rows
@@ -208,7 +223,7 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
             val ledger=sandbox.journal().ledger()
             ledger.wallets.filter {it.isLoanSettlement}.map {LoanControl(it.id,it.name,ledger.balances.getValue(it.id))}
         } else emptyList()
-        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes,statements,if(seen.isEmpty()) options.day else "",massChoices,counts,loans,reconciliation,
+        return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes,statements,if(seen.isEmpty()) options.day else "",massReadings.toMap(),counts,loans,reconciliation,
             if(counts.isEmpty()) emptyList() else sandbox.stockDao().places().filterNot {it.archived}.map {it.name}.sorted())
     } finally {sandbox.close()}
 }

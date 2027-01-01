@@ -24,7 +24,14 @@ internal suspend fun trialSheets(context:Context):Map<String,Snapshot> {
         val source="ПНД Белая\n13см45мк 300р/кг 4кг(190м);4кг(185,5м);3,25кг"+
             "\n31.12.2025\n13см45мк 2,75кг (12шт.25см;8шт.30см)\n1.1.2026\n13см45мк 1кг (10шт.25см)"+
             "\n0,25кг+0,25кг\n31.12.2026\n13см45мк 1кг (10шт.25см)"
-        val notebook=db.migrate(context,source,false,options.copy(massLines=setOf(7)))
+        val proposal=db.migrate(context,source,false,options)
+        check(proposal.massChoices==setOf(7))
+        val approved=options.copy(confirmedMass=proposal.massReadings)
+        val changed=db.migrate(context,source,false,approved.copy(edits=mapOf(6 to "13см50мк 1кг (10шт.25см)")))
+        check(changed.archive.single {it.line==7}.type==REVIEW && changed.massReadings.getValue(7).gauge=="50")
+        check(changed.archive.none {it.type==MASS_ARCHIVE})
+        val notebook=db.migrate(context,source,false,approved)
+        check(notebook.archive.single {it.type==MASS_ARCHIVE}.line==7)
         val rolls=MigrationForm().apply {
             result=notebook
             countLine(2,notebook.counts.getValue(2),"4;4;3,25")

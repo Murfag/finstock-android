@@ -44,6 +44,13 @@ class MigrationForm {
             approved=false
             if(value!=null) linePlaces=linePlaces.filterKeys {it in value.counts}
             if(value!=null) rollPlaces=rollPlaces.filterKeys {it in value.counts}
+            if(value!=null) {
+                val invalid=confirmedMass.filter { (line,check)->value.massReadings[line]!=check }
+                // Never revive a discarded approval if a later edit changes
+                // the heading back to the old values.
+                staleMass=if(value.trial.same || pm) emptyMap() else staleMass+invalid
+                confirmedMass=if(value.trial.same || pm) emptyMap() else confirmedMass-invalid.keys
+            }
             preview=value
         }
     var archive by mutableStateOf(emptyList<SourceRow>())
@@ -79,7 +86,24 @@ class MigrationForm {
         loanAmounts=if(value.isBlank()) loanAmounts-id else loanAmounts+(id to value)
         approved=false
     }
-    var massLines by mutableStateOf(emptySet<Int>())
+    internal var confirmedMass by mutableStateOf(emptyMap<Int,MassReading>())
+        private set
+    internal var staleMass by mutableStateOf(emptyMap<Int,MassReading>())
+        private set
+    internal fun clearMass(line:Int) {
+        approved=false
+        confirmedMass=confirmedMass-line
+        staleMass=staleMass-line
+    }
+    internal fun confirmMass(seen:MigrationTrial,line:Int) {
+        check(!pm && !retry && seen===result && !seen.trial.same)
+        val reading=seen.massReadings.getValue(line)
+        require(line !in ignored)
+        approved=false
+        staleMass=staleMass-line
+        confirmedMass=confirmedMass+(line to reading)
+        beginTrial()
+    }
     var editingOptions by mutableStateOf(false)
         private set
     internal fun assignArchiveYear(group:NotebookDates,chosen:Int) {
@@ -91,8 +115,7 @@ class MigrationForm {
         val changes=group.corrected(chosen,current.cutoff)
         beginTrial()
         edits=edits+changes
-        // A changed date requires a fresh decision on ambiguous consumption.
-        massLines=massLines.filterNot {it in group.first.line until group.untilLine}.toSet()
+        // The next trial compares the effective date for each confirmed row.
     }
     fun beginTrial() {
         editingOptions=false
@@ -183,7 +206,7 @@ class MigrationForm {
         return Coverage(total,matched,missing,balances.size+loanAmounts.size+counts.size-matched)
     }
     fun hasDifferences()=coverage().errors>0
-    fun canApprove()=result?.trial?.same==false && !retry && !pendingRub &&
+    fun canApprove()=staleMass.isEmpty() && result?.trial?.same==false && !retry && !pendingRub &&
         coverage().let {it.errors==0 && (!strict || it.missing==0)} &&
         (!requireMetres || lengthCoverage().outstanding.isEmpty())
     fun readyToApply()=approved && canApprove()
@@ -214,7 +237,9 @@ class MigrationForm {
         editingOptions=false
         linePlaces=emptyMap()
         rollPlaces=emptyMap()
-        massLines=emptySet();raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList()
+        confirmedMass=emptyMap()
+        staleMass=emptyMap()
+        raw="";result=null;edits=emptyMap();ignored=emptySet();archive=emptyList()
     }
     fun options():Cutover {
         val entries=(if(pm) codes else "").split(",").filterNot {it.isBlank()}.map {
@@ -228,7 +253,7 @@ class MigrationForm {
             year.trim().toIntOrNull()?.takeIf {it in 1900..2200}
                 ?: throw ImportIssue("Проверьте год записей. Укажите четыре цифры или оставьте поле пустым.")
         }
-        return Cutover(parseDate(day),archiveYear,place,zone.trim(),map,ignored,edits,loans,rublesByLine(),massLines,confirmedGaps,
+        return Cutover(parseDate(day),archiveYear,place,zone.trim(),map,ignored,edits,loans,rublesByLine(),confirmedMass,confirmedGaps,
             if(pm) emptyMap() else linePlaces,if(pm) emptyMap() else rollPlaces)
     }
 }
@@ -242,7 +267,7 @@ internal fun ReopenMigrationOptions(form:MigrationForm,onReopen:()->Unit) {
     Text(if(form.pm)
         "Файл останется открытым. Проверьте заново остатки, выбор займов и введённые вручную суммы в рублях. Эти значения будут сброшены."
     else
-        "Файл, правки строк, исключения и выбор веса сохранятся. Наличие нужно будет сверить заново.")
+        "Файл, правки и исключения сохранятся. При изменении даты, размера или весов расход нужно подтвердить заново. Наличие тоже потребуется сверить.")
     Text("Рабочий журнал не изменится.")
     TextButton({asking=false}) {Text("Оставить ведомость")}
     Button({asking=false;form.reopenOptions();onReopen()}) {Text("Сбросить сверку и изменить параметры")}
@@ -390,6 +415,27 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit,db:PilotDb?
             if(form.requireMetres && lengths.outstanding.isNotEmpty())
                 Text("Осталось строк · "+lengths.outstanding.size+". В сверке наличия укажите метры в скобках после веса только там, где длина известна.")
         }
+        if(edit && !form.retry && form.staleMass.isNotEmpty()) key(migration,form.staleMass) {
+            Text("Повторная сверка расхода · "+form.staleMass.size,color=MaterialTheme.colorScheme.error)
+            Text("Сведения изменились. Прежние подтверждения сняты. Сравните каждую запись перед переносом.")
+            ReportPage(form.staleMass.values.sortedBy {it.line}) {old->
+                val line=old.line
+                val current=migration.massReadings[line]
+                Text("Строка № "+line+" · было "+old.label())
+                if(current!=null) {
+                    Text("Сейчас · "+current.label())
+                    OutlinedButton({form.confirmMass(migration,line);recheck()}) {
+                        Text("Подтвердить новый расход · № "+line)
+                    }
+                } else {
+                    Text("Строка больше не подходит для подтверждения только веса. Проверьте её в архиве.")
+                }
+                TextButton({form.clearMass(line)}) {
+                    Text(if(current==null) "Снять прежнее подтверждение · № "+line
+                        else "Оставить без подтверждения · № "+line)
+                }
+            }
+        }
         if(form.canApprove())
             ToggleLabel("Сверены все счета, остатки и пропуски",form.approved) {form.approved=it}
     }
@@ -438,12 +484,12 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit,db:PilotDb?
                 NotebookCountField(form,row.line,item)
             }
             if(row.line in migration.massChoices) {
-                val confirmed=row.line in form.massLines
+                val confirmed=row.line in form.confirmedMass
                 Text("Подтверждайте только фактически израсходованную массу. Каждое значение относится к отдельному рулону. Количество изделий остаётся неизвестным.")
                 OutlinedButton({
-                    form.massLines=if(confirmed) form.massLines-row.line else form.massLines+row.line
+                    if(confirmed) form.clearMass(row.line) else form.confirmMass(migration,row.line)
                     recheck()
-                }) {Text(if(confirmed) "Вернуть расход на сверку" else "Подтвердить только расход")}
+                },enabled=!form.retry) {Text(if(confirmed) "Вернуть расход на сверку" else "Подтвердить только расход")}
             }
             val value=form.edits[row.line] ?: row.raw
             val weights=remember(row,value) {rollWeightChoices(row,value)}
@@ -469,7 +515,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit,db:PilotDb?
             }
             if(row.line in form.edits) TextButton({
                 form.approved=false
-                form.massLines=form.massLines-row.line
+                form.clearMass(row.line)
                 form.edits=form.edits-row.line
                 recheck()
             }) {Text("Вернуть исходный текст")}
@@ -488,9 +534,9 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit,db:PilotDb?
             if(expanded) {
                 var value by remember(row) {mutableStateOf(form.edits[row.line] ?: row.raw)}
                 OutlinedTextField(value,{if(it.length<=4096 && it.none {ch->ch=='\n' || ch=='\r'}) value=it},singleLine=true,label={Text("Новая строка")})
-                Button({form.massLines=form.massLines-row.line;form.edits=form.edits+(row.line to value);form.ignored=form.ignored-row.line;recheck()},enabled=value.isNotBlank()) {Text("Пересчитать")}
-                TextButton({form.massLines=form.massLines-row.line;form.ignored=if(row.line in form.ignored) form.ignored-row.line else form.ignored+row.line;recheck()}) {
-                    Text(if(row.line in form.ignored) "Вернуть строку" else "Исключить из наличия")
+                Button({form.clearMass(row.line);form.edits=form.edits+(row.line to value);form.ignored=form.ignored-row.line;recheck()},enabled=value.isNotBlank()) {Text("Пересчитать")}
+                TextButton({form.clearMass(row.line);form.ignored=if(row.line in form.ignored) form.ignored-row.line else form.ignored+row.line;recheck()}) {
+                    Text(if(row.line in form.ignored) "Вернуть строку" else if(row.type==PRESENT) "Исключить из наличия" else "Исключить строку")
                 }
             }
         }

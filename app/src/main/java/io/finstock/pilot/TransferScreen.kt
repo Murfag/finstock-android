@@ -76,7 +76,6 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         form.beginTrial()
         replace=false
         val migration=withContext(Dispatchers.IO) {db.migrate(context,form.raw,form.pm,form.options())}
-        form.massLines=form.massLines.intersect(migration.massChoices)
         form.pendingRub=false
         form.retry=false
         form.result=migration

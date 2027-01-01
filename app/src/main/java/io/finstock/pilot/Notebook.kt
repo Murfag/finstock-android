@@ -324,7 +324,7 @@ internal fun rollReview(row:SourceRow,value:String):RollReview? {
     return RollReview("Материал не указан в подписи. Выберите его по документу или исправьте строку вручную.",options)
 }
 
-fun notebook(raw:String,year:Int?):List<NoteRow> {
+fun notebook(raw:String,year:Int?,ignored:Set<Int> = emptySet()):List<NoteRow> {
     require(raw.length<=500000 && year?.let {it in 1900..2200}!=false)
     val result=mutableListOf<NoteRow>()
     var group=""
@@ -355,6 +355,12 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         if(date!=null) {
             history=true
             product=""
+            // An excluded date is still a boundary, never a source of dates.
+            if(pos in ignored) {
+                day=""
+                result.add(NoteRow(pos,source,GUIDE))
+                continue
+            }
             val y=date.groupValues[3].toIntOrNull() ?: year
             day=runCatching {LocalDate.of(requireNotNull(y).also {require(it in 1900..2200)},date.groupValues[2].toInt(),date.groupValues[1].toInt()).toString()}.getOrDefault("")
             result.add(NoteRow(pos,source,if(day.isEmpty()) REVIEW else GUIDE,day,issue=if(day.isEmpty()) "Проверьте год и дату" else "Дата"))
@@ -371,7 +377,7 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
                         result.add(NoteRow(pos,source,REVIEW,day,issue="Проверьте ширину и толщину в начале строки"))
                         continue
                     }
-                    product=spec.value
+                    product=if(pos in ignored) "" else spec.value
                 }
                 result.add(outputHistory(pos,source,t,day,product))
             }
@@ -410,7 +416,7 @@ fun notebook(raw:String,year:Int?):List<NoteRow> {
         }
         if(spec==null) {
             val label=heading.containsMatchIn(t) && t.none(Char::isDigit)
-            if(heading.containsMatchIn(t)) group=if(label) t else ""
+            if(heading.containsMatchIn(t)) group=if(label && pos !in ignored) t else ""
             result.add(NoteRow(pos,source,if(label) GUIDE else REVIEW,issue=if(label) "Группа" else "Не определены характеристики"))
             continue
         }
