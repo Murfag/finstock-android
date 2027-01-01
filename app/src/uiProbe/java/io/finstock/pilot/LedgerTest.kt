@@ -1105,4 +1105,61 @@ class LedgerTest {
             check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
         }
     }
+
+    @Test fun irregularPayoutsPreserveDatesDuringRateChangeSettlementAndExcel()=runBlocking {
+        open("payout-calendar").use {db->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0],Wallet("safe","Вклад","RUB",3650000,"2026-02-01"))
+            val from="2026-02-01"
+            val to="2026-02-06"
+            val dates=enteredPayouts("02.02.2026\n05.02.2026",from,to)
+            val rates="01.02.2026 06.02.2026 10"
+            val plan=Contract("safe",1,DEPOSIT,"card",from,to,payoutTerms(rates,dates),calendar=365,monthly=false)
+            dao.saveContract(plan)
+            val initial=dao.ledger()
+            val periods=plan.projection(initial)
+            check(periods.map {it.date}==listOf("2026-02-02","2026-02-05",to))
+            check(periods.map {it.expected}==listOf(2000L,3000L,1000L))
+            check(plan.interestDays(initial,periods[1]).map {it.date.dayOfMonth}==listOf(3,4,5))
+            check(plan.until("2026-02-02").projection(initial).size==1)
+            check(plan.depositView(initial,"2026-02-04").planned==4000L)
+            val forecast=plan.copy(capitalise=true).projection(initial)
+            check(forecast.map {it.expected}==listOf(2000L,3002L,1001L))
+            dao.settle("safe",1,"2026-02-02","2026-02-02",2000L,0,"")
+            check(runCatching {dao.saveContract(plan.copy(version=2,terms=rates))}.isFailure)
+            val change=plan.quoteRate(dao.ledger(),RateEdit("2026-02-04",to,"20","Новая ставка"))
+            check(change.next.payoutEnds()==dates)
+            check(change.after.map {it.expected}==listOf(2000L,5000L,2000L))
+            dao.applyRate(change)
+            val revised=change.next.termination("2026-02-04","01.02.2026 04.02.2026 10","Пересчёт")
+            check(revised.payoutEnds()==dates.take(1))
+            check(revised.projection(dao.ledger()).map {it.date}==listOf("2026-02-02","2026-02-04"))
+            check(change.next.termination(revised.end,revised.terms,revised.comment)==revised)
+            check(dao.ledger().live.single().amount==2000L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun invalidPayoutCalendarsCannotChangeDepositOrAccrueTwice()=runBlocking {
+        open("invalid-payout-calendar").use {db->
+            val dao=db.journal()
+            dao.setup(Profile(),legacyWallets[0],Wallet("safe","Сбережения","RUB",3650000,"2026-02-01"))
+            val start="2026-02-01"
+            val end="2026-02-06"
+            val rates="01.02.2026 06.02.2026 10"
+            val plan=Contract("safe",1,SAVINGS,"card",start,end,rates,calendar=365,monthly=false)
+            for(bad in listOf("31.01.2026","06.02.2026","07.02.2026","03.02.2026\n02.02.2026",
+                "02.02.2026\n02.02.2026","30.02.2026","любой текст")) {
+                check(runCatching {enteredPayouts(bad,start,end)}.isFailure)
+                val text=rates+"\n"+bad.lines().joinToString("\n") {"Выплата "+it}
+                check(runCatching {dao.saveContract(plan.copy(terms=text))}.isFailure)
+            }
+            val dates=enteredPayouts("01.02.2026",start,end)
+            check(runCatching {dao.saveContract(plan.copy(monthly=true,terms=payoutTerms(rates,dates)))}.isFailure)
+            check(runCatching {payoutTerms("",dates)}.isFailure)
+            check(dao.ledger().contracts.isEmpty() && dao.ledger().live.isEmpty())
+            check(plan.copy(terms=payoutTerms(rates,dates)).projection(dao.ledger()).map {it.expected}==listOf(1000L,5000L))
+            check(plan.projection(dao.ledger()).single().expected==6000L)
+        }
+    }
 }

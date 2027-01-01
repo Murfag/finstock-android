@@ -26,7 +26,10 @@ internal class InterestTrace(val periodEnd:LocalDate) {
 // display row per day. Both paths share the same numerator, denominator and rounding.
 internal fun calculateInterest(start:LocalDate,end:LocalDate,opening:Long,rates:List<RateSpan>,
     changes:Map<LocalDate,Long>,calendar:Int,capitalise:Boolean,minimum:Boolean,monthly:Boolean,
-    roundDaily:Boolean,settled:Set<LocalDate>,trace:InterestTrace?):List<InterestPeriod> {
+    roundDaily:Boolean,settled:Set<LocalDate>,trace:InterestTrace?,
+    payoutEnds:List<LocalDate> = emptyList()):List<InterestPeriod> {
+    require(!monthly || payoutEnds.isEmpty())
+    require(payoutEnds.all {it>=start && it<end} && payoutEnds.zipWithNext().all {(a,b)->a<b})
     require(!end.isBefore(start) && end<=start.plusYears(100) && calendar in listOf(0,360,365,366))
     require(opening>=0 && rates.isNotEmpty())
     val ordered=rates.sortedBy { it.start }
@@ -45,7 +48,8 @@ internal fun calculateInterest(start:LocalDate,end:LocalDate,opening:Long,rates:
     var first=start
     var i=0
     while(first<=end) {
-        val last=if(monthly) minOf(end,first.withDayOfMonth(first.lengthOfMonth())) else end
+        val last=if(monthly) minOf(end,first.withDayOfMonth(first.lengthOfMonth()))
+            else payoutEnds.getOrNull(result.size) ?: end
         val capture=trace!=null && last==trace.periodEnd
         var rateIndex=i
         var day=first

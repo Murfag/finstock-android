@@ -27,7 +27,31 @@ data class Settlement(val wallet:String,val period:String,val forecast:Long,val 
 data class Installment(val date:String,val principal:Long,val interest:Long)
 data class ModelPeriod(val date:String,val expected:Long,val actual:Long?,val paidDay:String?,val recalculated:Long=expected)
 
-fun Contract.rates()=terms.lineSequence().filterNot { it.isBlank() }.map { line->
+// Store explicit intermediate period ends with the versioned rate lines.
+// The final date always comes from the contract itself.
+private const val PAYOUT_PREFIX="Выплата "
+private fun payoutLine(line:String)=line.trimStart().startsWith(PAYOUT_PREFIX)
+internal fun rateLines(terms:String)=terms.lineSequence().filterNot(::payoutLine).joinToString("\n")
+internal fun Contract.payoutEnds():List<LocalDate> = terms.lineSequence().filter(::payoutLine).map {
+    LocalDate.parse(parseDate(it.trimStart().removePrefix(PAYOUT_PREFIX).trim()))
+}.toList()
+
+internal fun payoutTerms(rates:String,dates:List<LocalDate>):String {
+    require(rates.lineSequence().none(::payoutLine))
+    if(dates.isEmpty()) return rates.trim()
+    require(rates.isNotBlank())
+    return rates.trim()+"\n"+dates.joinToString("\n") {PAYOUT_PREFIX+dateLabel(it.toString())}
+}
+
+internal fun enteredPayouts(input:String,start:String,end:String):List<LocalDate> {
+    val from=LocalDate.parse(start)
+    val to=LocalDate.parse(end)
+    val dates=input.lineSequence().filterNot {it.isBlank()}.map {LocalDate.parse(parseDate(it.trim()))}.toList()
+    require(dates.isNotEmpty() && dates.all {it>=from && it<to} && dates.zipWithNext().all {(a,b)->a<b})
+    return dates
+}
+
+fun Contract.rates()=rateLines(terms).lineSequence().filterNot { it.isBlank() }.map { line->
     val values=line.trim().split(Regex("\\s+"))
     require(values.size==3)
     RateSpan(LocalDate.parse(parseDate(values[0])),LocalDate.parse(parseDate(values[1])),values[2])
@@ -92,7 +116,7 @@ private fun Contract.projectInterest(book:Ledger,trace:InterestTrace?):List<Mode
     }
     // A real credit already appears in journal changes. Skip its simulated value.
     val actualDates=settled.keys.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.toSet()
-    return calculateInterest(from,until,opening,rates(),changes,calendar,capitalise,minimum,monthly,daily,actualDates,trace).map { part ->
+    return calculateInterest(from,until,opening,rates(),changes,calendar,capitalise,minimum,monthly,daily,actualDates,trace,payoutEnds()).map { part ->
         val key=part.end.toString()
         val payment=settled[key]
         val entry=actual[payment?.document]

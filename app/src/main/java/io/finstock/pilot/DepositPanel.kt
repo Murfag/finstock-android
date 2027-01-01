@@ -80,6 +80,7 @@ private fun EarlyForm(c:Contract,book:Ledger,account:Wallet,target:Wallet,busy:B
     var confirmation by remember {mutableStateOf<Pair<Contract,Long>?>(null)}
     var error by remember {mutableStateOf(false)}
     Text("Укажите фактические условия от открытия до дня расторжения включительно. Сначала сверьте прежние выплаты. При удержаниях внесите их отдельно до закрытия.")
+    if(c.payoutEnds().isNotEmpty()) Text("Промежуточные даты до расторжения сохранятся. Заключительный период закончится в день расторжения.")
     Field(date,"Дата расторжения") {date=it}
     OutlinedTextField(terms,{terms=it.take(32000)},Modifier.fillMaxWidth(),minLines=2,
         label={Text("Новые интервалы и ставки")},placeholder={Text("01.01.2026 15.01.2026 0,1")})

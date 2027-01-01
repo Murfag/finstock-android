@@ -21,9 +21,17 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
     var other by remember { mutableStateOf(others.find { it.id==previous?.other } ?: others.first()) }
     var start by remember { mutableStateOf(dateLabel(previous?.start ?: maxOf(account.since,now.toString()))) }
     var end by remember { mutableStateOf(dateLabel(previous?.end ?: now.plusMonths(1).toString())) }
-    var terms by remember { mutableStateOf(previous?.terms.orEmpty()) }
+    val oldDeposit=previous?.takeIf {it.type==DEPOSIT || it.type==SAVINGS}
+    var terms by remember {mutableStateOf(if(oldDeposit==null) previous?.terms.orEmpty() else rateLines(oldDeposit.terms))}
+    var payoutDates by remember {mutableStateOf(oldDeposit?.payoutEnds()?.joinToString("\n") {dateLabel(it.toString())}.orEmpty())}
     var capitalise by remember { mutableStateOf(previous?.capitalise ?: false) }
-    var monthly by remember { mutableStateOf(previous?.monthly ?: true) }
+    val payoutOptions=listOf("В конце месяца","В конце срока","По датам договора")
+    var payout by remember {mutableStateOf(when {
+        payoutDates.isNotEmpty()->payoutOptions[2]
+        previous?.monthly==false->payoutOptions[1]
+        else->payoutOptions[0]
+    })}
+    val monthly=payout==payoutOptions[0]
     var minimum by remember { mutableStateOf(previous?.minimum ?: false) }
     var daily by remember { mutableStateOf(previous?.daily ?: false) }
     var calendar by remember { mutableIntStateOf(previous?.calendar ?: 0) }
@@ -35,6 +43,10 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
     var note by remember { mutableStateOf(previous?.comment.orEmpty()) }
     var invalid by remember { mutableStateOf(false) }
     val investment=type==DEPOSIT || type==SAVINGS
+    val custom=investment && payout==payoutOptions[2]
+    val dates=remember(custom,payoutDates,start,end) {
+        if(!custom) emptyList() else runCatching {enteredPayouts(payoutDates,parseDate(start),parseDate(end))}.getOrNull()
+    }
     val statementEnd=if(type==CREDIT) runCatching {parseDate(end)}.getOrNull() else null
     val duplicate=statementEnd!=null && statementEnd!=previous?.end && statements.any {it.end==statementEnd}
     Text(account.name+" · "+account.currency,style=MaterialTheme.typography.titleLarge)
@@ -50,7 +62,17 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
             label={Text("Ставки")},placeholder={Text("01.01.2026 31.01.2026 10,5")})
         Choice("Дней в году",calendar,listOf(0,365,366,360),{if(it==0) "По календарю" else it.toString()}) {calendar=it}
         Choice("Основа",minimum,listOf(false,true),{if(it) "Минимум за период" else "На каждый день"}) {minimum=it}
-        Choice("Выплаты",monthly,listOf(true,false),{if(it) "В конце месяца" else "В конце срока"}) {monthly=it}
+        Choice("Выплаты",payout,payoutOptions,{it}) {payout=it}
+        if(custom) {
+            Text("Укажите последние дни промежуточных периодов по одному в строке. День окончания договора добавится сам.")
+            OutlinedTextField(payoutDates,{payoutDates=it},Modifier.fillMaxWidth(),minLines=2,
+                label={Text("Даты выплат по договору")},placeholder={Text("15.01.2026\n15.02.2026")})
+            when {
+                dates==null->Text("Введите даты по порядку, без повторов, от начала договора до дня перед окончанием.",color=MaterialTheme.colorScheme.error)
+                terms.isBlank()->Text("Укажите ставки для расчёта по датам.",color=MaterialTheme.colorScheme.error)
+                else->Text("Периодов с учётом окончания договора · "+(dates.size+1))
+            }
+        }
         Choice("Округлять",daily,listOf(false,true),{if(it) "Ежедневно" else "При выплате"}) {daily=it}
         Row { Checkbox(capitalise,{capitalise=it});Text("Капитализация со следующего дня",Modifier.padding(top=10.dp)) }
         Text("Проценты зачисляются на "+if(capitalise) account.name else other.name)
@@ -77,7 +99,8 @@ private fun ContractEditor(account:Wallet,others:List<Wallet>,previous:Contract?
     if(invalid) Text("Проверьте даты и суммы.",color=MaterialTheme.colorScheme.error)
     val row=runCatching {
         val last=book.contracts.filter {it.wallet==account.id}.maxOfOrNull {it.version} ?: 0
-        Contract(account.id,last+1,type,other.id,parseDate(start),parseDate(end),terms.trim(),calendar,
+        val details=if(investment) payoutTerms(terms,requireNotNull(dates)) else terms.trim()
+        Contract(account.id,last+1,type,other.id,parseDate(start),parseDate(end),details,calendar,
             capitalise,minimum,monthly,daily,credit.optionalMoney(),mandatory.optionalMoney(),
             grace.optionalMoney(),graceDate.optionalDay(),due.optionalDay(),note)
     }.getOrNull()

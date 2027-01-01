@@ -32,9 +32,10 @@ internal fun Contract.closure(book:Ledger,day:String):DepositClosure {
 fun Contract.until(day:String):Contract {
     require(type in listOf(DEPOSIT,SAVINGS) && day in start..end)
     val limit=LocalDate.parse(day)
-    return copy(end=day,terms=rates().filter {it.start<=limit}.joinToString("\n") {r->
+    val spans=rates().filter {it.start<=limit}.joinToString("\n") {r->
         dateLabel(r.start.toString())+" "+dateLabel(minOf(r.end,limit).toString())+" "+r.percent
-    })
+    }
+    return copy(end=day,terms=payoutTerms(spans,payoutEnds().filter {it<limit}))
 }
 fun Contract.depositView(book:Ledger,day:String):DepositView {
     val truncated=until(day)
@@ -54,5 +55,10 @@ fun Contract.depositView(book:Ledger,day:String):DepositView {
 fun Contract.termination(day:String,finalTerms:String,note:String):Contract {
     require(day<end && day>=start && day<=LocalDate.now().toString())
     require(type in listOf(DEPOSIT,SAVINGS) && note.isNotBlank() && finalTerms.isNotBlank())
-    return copy(version=Math.incrementExact(version),end=day,terms=finalTerms.trim(),comment=note.trim())
+    val remaining=payoutEnds().filter {it<LocalDate.parse(day)}
+    val rates=rateLines(finalTerms)
+    val next=payoutTerms(rates,remaining)
+    // Revalidation by the journal supplies the already assembled schedule.
+    require(finalTerms==rates || finalTerms==next)
+    return copy(version=Math.incrementExact(version),end=day,terms=next,comment=note.trim())
 }

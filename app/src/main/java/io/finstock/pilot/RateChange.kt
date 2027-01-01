@@ -30,7 +30,7 @@ internal fun Contract.quoteRate(book:Ledger,edit:RateEdit):RateQuote {
         add(RateSpan(from,until,edit.percent))
     }.sortedBy {it.start}
     val updated=copy(version=Math.incrementExact(version),comment=edit.reason.trim(),
-        terms=nextTerms.joinToString("\n") {dateLabel(it.start.toString())+" "+dateLabel(it.end.toString())+" "+it.percent})
+        terms=payoutTerms(nextTerms.joinToString("\n") {dateLabel(it.start.toString())+" "+dateLabel(it.end.toString())+" "+it.percent},payoutEnds()))
     updated.validate(book)
     return RateQuote(this,updated,edit,before,updated.projection(book))
 }

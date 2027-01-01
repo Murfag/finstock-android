@@ -325,6 +325,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
             OutlinedButton({reportInput.launch(arrayOf("*/*"))}) {Text("Сверить отчёт Excel с журналом")}
             return@Sheet
         }
+        if(countTrial!=null) Button({counting=true}) {Text("Сверить наличие по строкам")}
         val prepared=form.result
         if(prepared!=null && !prepared.trial.same) {
             if(form.pm) Text("Часовой пояс · "+form.zone.trim())
@@ -357,7 +358,6 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
             if(checkFailed) Text("Проверка не завершена. Повторите её или закройте сверку и откройте файл заново.",
                 color=MaterialTheme.colorScheme.error)
         }
-        if(countTrial!=null) Button({counting=true}) {Text("Сверить наличие по строкам")}
         val trial=preview
         if(form.retry && trial==null) {
             if(form.editingOptions) Text("Измените параметры и повторите проверку того же файла.")
