@@ -2423,6 +2423,78 @@ class JournalScreenTest {
         }
     }
 
+    @Test fun journalPreviewShowsTaxImpactAndRestoresEditAfterGoingBack() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-31"
+        val cost=Draft(kind=0,wallet="card",amount="900",label="Доставка",business=true,day=day)
+        val h=TaxBill("journal",1,true,regimes[0],"Проверка марта",day,day,day,"",6000L,
+            source="Учебный документ",confirmed=true)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.journal().commit(cost))
+            TaxBook(db).record(h,listOf(TaxBasis(h.id,1,cost.document,1,40000L,true,"Доля")))
+        }
+        click("Доставка")
+        revealBatch("Связи с налогами")
+        revealBatch("Включено 400,00 ₽ · версия операции 1")
+        tapBatch("Исправить")
+        revealBatch("Сохранить")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("150")
+        tapBatch("Сохранить")
+        revealBatch("Проверьте изменения")
+        val warning="Потребуют сверки в разделе «Налоги» · 1"
+        ui.waitUntil(15000) {ui.onAllNodesWithText(warning,substring=true).fetchSemanticsNodes().isNotEmpty()}
+        ui.onNode(hasText("Назад") and hasAnyAncestor(isDialog())).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        revealBatch("150")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(!db.taxes().stale(h) && db.journal().history(cost.document).size==1)
+        }
+        tapBatch("Сохранить")
+        tapBatch("Подтвердить")
+        awaitText("9850,00 ₽")
+        click("Доставка")
+        revealBatch("Требуется сверка исходной операции")
+        revealBatch("Включено 400,00 ₽ · версия операции 1")
+        tapBatch("К журналу")
+        click("Отменить")
+        ui.waitUntil(15000) {ui.onAllNodesWithText(warning,substring=true).fetchSemanticsNodes().isNotEmpty()}
+        click("Удалить")
+        awaitText("10000,00 ₽")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val state=db.taxes()
+            check(state.stale(h) && state.due(h)==6000L && state.book.live.isEmpty())
+        }
+    }
+
+    @Test fun journalPaymentHistoryExplainsSharesAndNeverOffersDeleteOrRepeat() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-31"
+        val tx=Draft(kind=0,wallet="card",amount="100",label="Оплата взносов",business=true,day=day)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val tax=TaxBook(db)
+            val h=TaxBill("one",1,true,regimes[1],"Первое",day,day,day,"",6000L,source="Учебное")
+            tax.record(h,emptyList())
+            tax.record(h.copy(id="two",name="Второе",amount=4000L),emptyList())
+            check(db.journal().commit(tx))
+            val input=SettlementInput("",day,10000L,"card").copy(existing=tx.document)
+            tax.pay(input,mapOf("one" to 6000L,"two" to 4000L))
+        }
+        click("Оплата взносов")
+        revealBatch("Из этой операции зачтено 60,00 ₽")
+        revealBatch("Из этой операции зачтено 40,00 ₽")
+        ui.onNodeWithText("Исправить").assertDoesNotExist()
+        ui.onNodeWithText("Повторить").assertDoesNotExist()
+        tapBatch("К журналу")
+        click("Отменить")
+        revealBatch("Налоговый платёж")
+        ui.onNodeWithText("Удалить").assertDoesNotExist()
+        click("Назад")
+        awaitText("9900,00 ₽")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val s=db.taxes()
+            check(s.book.live.single().revision.document==tx.document && s.latest.all {s.due(it)==0L})
+        }
+    }
+
     @Test fun taxPaymentScreenCanReuseAnExpenseAndRevokesSeparateConsentOnEdit() {
         val db=(ui.activity.application as PilotApplication).db
         val day="2024-03-31"

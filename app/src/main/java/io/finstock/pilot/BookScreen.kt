@@ -473,7 +473,10 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
     }
     remove?.let { row ->
         val review=remember(row) { ledger.paymentReview(row.revision.document) }
-        val taxLoad=rememberJournalTaxes(dao,row.revision.document)
+        // Transfers cannot be a TaxBasis or TaxPayment. Their confirmation
+        // should appear immediately, even when the database is busy.
+        val taxLoad=if(row.revision.kind==2) TaxJournalLoad(JournalTaxReview(row.revision.document,emptyList()))
+            else rememberJournalTaxes(dao,row.revision.document)
         val taxes=taxLoad?.review
         val changes=remember(row,taxes) {
             when {
