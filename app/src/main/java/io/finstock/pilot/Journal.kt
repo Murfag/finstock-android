@@ -535,9 +535,9 @@ abstract class Journal {
     }
 
     @Transaction
-    open suspend fun commitTransferChange(row:Draft,cancel:Boolean,review:CardReview?):Boolean {
+    open suspend fun commitTransferChange(row:Draft,cancel:Boolean,review:PaymentReview?):Boolean {
         require(row.base>0 && row.kind==2)
-        check(ledger().cardReview(row.document)==review)
+        check(ledger().paymentReview(row.document)==review)
         return commit(row,cancel)
     }
 

@@ -2,8 +2,8 @@ package io.finstock.pilot
 
 // Snapshot of the statement that the user actually reviewed. A different
 // payment can change either deadline without changing the edited document.
-data class CardReview(val terms:Contract,val progress:CardProgress,val original:Posted,val currency:String) {
-    internal fun impact(draft:Draft,cancel:Boolean):List<String> {
+data class CardReview(val terms:Contract,val progress:CardProgress,val original:Posted,val currency:String):PaymentReview {
+    override fun impact(draft:Draft,cancel:Boolean):List<String> {
         check(draft.document==original.revision.document && draft.base==original.revision.version)
         check(draft.kind==2 && draft.wallet==original.wallet && draft.target==original.target)
         val others=progress.copy(rows=progress.rows.filterNot {it.revision.document==draft.document})

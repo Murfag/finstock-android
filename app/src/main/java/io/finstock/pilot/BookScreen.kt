@@ -55,7 +55,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
 
     var browsing by remember { mutableStateOf(false) }
     val review=remember(ledger,initial.document) {
-        if(initial.base>0 && initial.kind==2) ledger.cardReview(initial.document) else null
+        if(initial.base>0 && initial.kind==2) ledger.paymentReview(initial.document) else null
     }
     var impacts by remember(review) { mutableStateOf<List<String>>(emptyList()) }
     fun update(next: Draft) {
@@ -183,7 +183,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
             Text("Укажите курс или сумму зачисления. При ручном курсе зачисление вычисляется автоматически.")
         }
         if(transfer) {
-            Field(draft.fee,"Комиссия, ${from.unit()} · необязательно") { update(draft.copy(fee=it)) }
+            Field(draft.fee,if(review is LoanPaymentReview) "Проценты и комиссия, ${from.unit()}" else "Комиссия, ${from.unit()} · необязательно") { update(draft.copy(fee=it)) }
             val total=runCatching { MoneyExpression.evaluate(draft.amount)+
                 if(draft.fee.isBlank()) 0 else MoneyExpression.evaluate(draft.fee) }.getOrNull()
             if(total!=null) Text("Всего к списанию · "+display(total)+" "+from.unit())
@@ -455,7 +455,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
         }
     }
     remove?.let { row ->
-        val review=remember(row) { ledger.cardReview(row.revision.document) }
+        val review=remember(row) { ledger.paymentReview(row.revision.document) }
         val changes=remember(row) {
             review?.impact(row.edit(),true).orEmpty()+ledger.transferReversal(row)+ledger.impact(row.edit(),true)
         }

@@ -477,6 +477,82 @@ class LedgerTest {
         }
     }
 
+    @Test fun loanJournalEditShowsDeadlineAndRejectsStalePaymentOrContract()=runBlocking {
+        open("loan-edit-review").use {db->
+            val dao=db.journal()
+            val due="2024-02-29"
+            val c=Contract("loan",1,LOAN,"bank","2024-02-01",due,"29.02.2024 1500 50")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-150000,c.start,type=LOAN),
+                Wallet("bank","Банк","RUB",250000,c.start))
+            dao.saveContract(c)
+            val transfer=Draft(kind=2,wallet="bank",target="loan",day=due,amount="600",fee="20")
+            dao.commit(transfer)
+            val id=transfer.document
+            suspend fun review()=requireNotNull(dao.ledger().paymentReview(id)) as LoanPaymentReview
+            check(dao.ledger().paymentReview(id)==null)
+            dao.matchLoanTransfer(dao.loanTransfers(c,due).single(),"Платёж")
+            val original=review()
+            val change=original.original.edit().copy(day="2024-03-02",amount="400+100",fee="10",note="Уточнение")
+            check(runCatching {original.impact(change.copy(note=""),false)}.exceptionOrNull() is MissingPaymentReason)
+            check(runCatching {original.impact(change.copy(day="2024-01-31"),false)}.exceptionOrNull() is BeforeAgreement)
+            val lines=original.impact(change,false)
+            check(lines[1].endsWith("900,00 → 1000,00 RUB"))
+            check(lines[2].endsWith("900,00 → 1500,00 RUB"))
+            check(lines[3].endsWith("20,00 → 10,00 RUB"))
+            dao.settle("loan",1,original.row.key(90000),due,90000,3000,"Доплата",reviewedLoan=original.row)
+            val full=dao.ledger()
+            check(runCatching {dao.commitTransferChange(change,false,original)}.isFailure)
+            check(runCatching {dao.commitTransferChange(change,false,null)}.isFailure)
+            check(dao.ledger()==full)
+            val fresh=review()
+            val preview=fresh.impact(change,false)
+            check(preview[1].endsWith("0,00 → 100,00 RUB"))
+            check(preview[2].endsWith("0,00 → 600,00 RUB"))
+            check(fresh.impact(change.copy(amount="700"),false).any {it.startsWith("Сверх графика · 100,00 RUB")})
+            check(dao.commitTransferChange(change,false,fresh))
+            val adjusted=review()
+            check(adjusted.row.principalLeft==10000L && adjusted.row.deadlineGap==60000L)
+            check(adjusted.row.charges.toLong()==4000L)
+            val cancel=adjusted.original.edit()
+            val removal=adjusted.impact(cancel,true)
+            check(removal[1].endsWith("100,00 → 600,00 RUB"))
+            check(removal[2].endsWith("600,00 → 600,00 RUB"))
+            check(removal[3].endsWith("40,00 → 30,00 RUB"))
+            dao.saveContract(c.copy(version=2,terms="29.02.2024 1600 50"))
+            val before=dao.ledger()
+            check(runCatching {dao.commitTransferChange(cancel,true,adjusted)}.isFailure)
+            check(dao.ledger()==before)
+            val latest=review()
+            check(latest.impact(cancel,true)[1].endsWith("200,00 → 700,00 RUB"))
+            check(dao.commitTransferChange(cancel,true,latest))
+            check(dao.ledger().paymentReview(id)==null)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun removingLoanMatchInvalidatesJournalConfirmationWithoutEditingMoney()=runBlocking {
+        open("loan-confirmation").use {db->
+            val dao=db.journal()
+            val c=Contract("loan",1,LOAN,"bank","2026-01-01","2026-01-31","31.01.2026 100 8")
+            dao.setup(Profile(),Wallet("loan","Кредит","RUB",-10000,c.start),
+                Wallet("bank","Банк","RUB",50000,c.start))
+            dao.saveContract(c)
+            val draft=Draft(kind=2,wallet="bank",target="loan",day=c.end,amount="100",fee="8")
+            dao.commit(draft)
+            val original=dao.ledger()
+            val edit=original.live.single().edit().copy(amount="90",note="Правка")
+            dao.matchLoanTransfer(dao.loanTransfers(c,c.end).single())
+            val linked=dao.ledger()
+            check(runCatching {dao.commitTransferChange(edit,false,null)}.isFailure)
+            val checked=requireNotNull(linked.paymentReview(draft.document))
+            dao.matchLoanTransfer(dao.loanTransfers(c,c.end).single())
+            check(runCatching {dao.commitTransferChange(edit,false,checked)}.isFailure)
+            check(dao.ledger()==original)
+            check(dao.commitTransferChange(edit,false,null))
+            check(dao.ledger().balances.getValue("loan")== -1000L)
+        }
+    }
+
     @Test fun matchLoanJournalTransferPreservesBalancesDeadlineAndPortableSchedule()=runBlocking {
         open("loan-attach").use {db->
             val dao=db.journal()
