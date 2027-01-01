@@ -30,8 +30,9 @@ internal fun NotebookArchiveItems(db:PilotDb,row:SourceRow) {
     var expanded by remember(db,row) {mutableStateOf(false)}
     TextButton({expanded=!expanded}) {Text(if(expanded) "Скрыть поступления" else "Поступления по строке "+row.line)}
     if(!expanded) return
-    val items by produceState<List<NotebookItem>?>(null,db,row) {
-        value=try {db.stockDao().notebookLine(row)}
+    var items by remember(db,row) {mutableStateOf<List<NotebookItem>?>(null)}
+    LaunchedEffect(db,row) {
+        items=try {db.stockDao().notebookLine(row)}
         catch(e:CancellationException) {throw e}
         catch(_:Exception) {emptyList()}
     }
