@@ -59,13 +59,33 @@ private fun Bars(rows:List<GroupTotal>,metric:ProfitMetric,select:(List<Figure>)
     months.forEach {m->TextButton({select(m.rows)}) {Text(m.name+" · "+rubles(m.value))}}
 }
 
+internal enum class ReportPreset(val title:String) {
+    WEEK("Последние 7 дней"),TODAY("Сегодня"),YESTERDAY("Вчера"),
+    MONTH("С начала месяца"),LAST_MONTH("Прошлый месяц"),
+    YEAR("С начала года"),LAST_YEAR("Прошлый год");
+
+    fun dates(today:LocalDate):ClosedRange<String> {
+        val (from,to)=when(this) {
+            WEEK -> today.minusDays(6) to today
+            TODAY -> today to today
+            YESTERDAY -> today.minusDays(1).let {it to it}
+            MONTH -> today.withDayOfMonth(1) to today
+            LAST_MONTH -> today.withDayOfMonth(1).let {it.minusMonths(1) to it.minusDays(1)}
+            YEAR -> today.withDayOfYear(1) to today
+            LAST_YEAR -> today.withDayOfYear(1).let {it.minusYears(1) to it.minusDays(1)}
+        }
+        return from.toString()..to.toString()
+    }
+}
+
 @Composable
 internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((ReportExport)->Unit)?=null,openedAt:Long?=null,close:()->Unit) {
     val scope=journalScope()
     val focus=LocalFocusManager.current
     var model by remember {mutableStateOf<Analytics?>(null)}
-    var first by remember {mutableStateOf(dateLabel(resume?.first ?: LocalDate.now().withDayOfYear(1).toString()))}
-    var last by remember {mutableStateOf(resume?.last?.let(::dateLabel) ?: todayLabel())}
+    val initialRange=remember {ReportPreset.YEAR.dates(LocalDate.now())}
+    var first by remember {mutableStateOf(dateLabel(resume?.first ?: initialRange.start))}
+    var last by remember {mutableStateOf(dateLabel(resume?.last ?: initialRange.endInclusive))}
     var method by remember {mutableStateOf(resume?.method ?: methods.first())}
     var client by remember {mutableStateOf(resume?.returnClient.orEmpty())}
     var compareBy by remember {mutableStateOf("Деятельность")}
@@ -228,7 +248,24 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
             Field(last,"По") {last=it}
             Choice("Оценка",method,methods,{it}) {method=it}
             Choice(if(mode=="Долги") "Покупатель на дату" else "Клиент для прибыли",client,listOf("")+s.clients.map {it.id},{if(it=="") "Все" else s.trade.name(it)}) {client=it}
-            Button({focus.clearFocus();refresh()},enabled=!busy) {Text("Рассчитать")}
+            Row {
+                Button({focus.clearFocus();refresh()},Modifier.weight(1f,fill=false),enabled=!busy) {Text("Рассчитать")}
+                Box(Modifier.weight(1f,fill=false)) {
+                    var choosing by remember {mutableStateOf(false)}
+                    TextButton({focus.clearFocus();choosing=true},enabled=!busy) {Text("Период")}
+                    DropdownMenu(expanded=choosing,onDismissRequest={choosing=false}) {
+                        ReportPreset.entries.forEach {preset->
+                            DropdownMenuItem(text={Text(preset.title)},enabled=!busy,onClick={
+                                choosing=false
+                                val range=preset.dates(LocalDate.now())
+                                first=dateLabel(range.start)
+                                last=dateLabel(range.endInclusive)
+                                refresh()
+                            })
+                        }
+                    }
+                }
+            }
             val compare=comparison ?: return@Sheet
             val r=compare.chosen
             if(applied!=listOf(first,last,method,client)) {Text("Примените новые параметры");return@Sheet}

@@ -375,6 +375,11 @@ def report_gesture():
     tap(text("Раздел · Бизнес"))
     tap(text("Деньги"))
     text("Раздел · Деньги")
+    # A runner can save the expense on 31 December and reopen it on 1 January.
+    # Include both dates, then check the movement itself as well as the balance.
+    tap(reveal("Период")[0])
+    tap(text("Последние 7 дней"))
+    text("Период")
     closing = "На конец · 9874,50 RUB"
     tap(reveal(closing)[0])
     text("Расшифровка · 9874,50 ₽")
@@ -399,6 +404,7 @@ def report_gesture():
     adb("shell", "input", "keyevent", "BACK")
     text("9874,50 ₽")
     print("PASS API 34: cash report, drill-down, restored position, journal balance, scroll steps", count)
+    print("PASS API 34: seven-day preset includes test expense and closing balance")
 
 
 def large_text():

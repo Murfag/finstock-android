@@ -2473,4 +2473,28 @@ class JournalScreenTest {
             check(db.stockDao().items().map {it.cost}==listOf(6000L,9000L))
         }
     }
+
+    @Test fun sevenDayShortcutRefreshesCashWithoutChangingSection() {
+        val db=(ui.activity.application as PilotApplication).db
+        val now=java.time.LocalDate.now()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val j=db.journal()
+            check(j.commit(Draft(kind=0,wallet="card",day=now.minusDays(6).toString(),amount="7",label="На границе")))
+            check(j.commit(Draft(kind=0,wallet="card",day=now.minusDays(7).toString(),amount="3",label="Раньше")))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Деньги")
+        revealBatch("На конец · 9990,00 RUB")
+        tapBatch("Период")
+        tapBatch("Последние 7 дней")
+        revealBatch("Движения · Карта · -7,00 ₽")
+        revealBatch("Раздел · Деньги")
+        revealBatch("На конец · 9990,00 RUB")
+        tapBatch("Период")
+        tapBatch("Сегодня")
+        revealBatch("На конец · 9990,00 RUB")
+        ui.onNodeWithText("Движения · Карта · -7,00 ₽").assertDoesNotExist()
+    }
 }

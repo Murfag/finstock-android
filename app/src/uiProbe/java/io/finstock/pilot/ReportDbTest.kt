@@ -1158,4 +1158,32 @@ class ReportDbTest {
         check(groups.getValue("««Без меток»»").single().document=="doc4")
         check(groups.getValue("Дача").sumKnown()==200L && groups.size==4)
     }
+
+    @Test fun reportShortcutsCoverLeapDaysAndYearBoundaries() {
+        fun period(preset:ReportPreset,at:String)=preset.dates(java.time.LocalDate.parse(at))
+        check(period(ReportPreset.WEEK,"2027-01-01")==("2026-12-26".."2027-01-01"))
+        check(period(ReportPreset.TODAY,"2027-01-01")==("2027-01-01".."2027-01-01"))
+        check(period(ReportPreset.YESTERDAY,"2027-01-01")==("2026-12-31".."2026-12-31"))
+        check(period(ReportPreset.LAST_MONTH,"2027-01-01")==("2026-12-01".."2026-12-31"))
+        check(period(ReportPreset.LAST_MONTH,"2024-03-31")==("2024-02-01".."2024-02-29"))
+        check(period(ReportPreset.MONTH,"2024-02-29")==("2024-02-01".."2024-02-29"))
+        check(period(ReportPreset.YEAR,"2024-02-29")==("2024-01-01".."2024-02-29"))
+        check(period(ReportPreset.LAST_YEAR,"2025-12-31")==("2024-01-01".."2024-12-31"))
+    }
+
+    @Test fun decemberExpenseCanBeInOpeningBalanceOrInTheSevenDayBreakdown()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val day=java.time.LocalDate.parse("2027-01-01")
+            check(j.commit(Draft(kind=0,wallet="card",day="2026-12-31",amount="125,50",label="Пример")))
+            val ledger=j.ledger()
+            fun account(preset:ReportPreset)=ledger.walletPeriods(preset.dates(day)).single {it.wallet.id=="card"}
+            val annual=account(ReportPreset.YEAR)
+            val week=account(ReportPreset.WEEK)
+            check(annual.end==week.end && annual.start==annual.end)
+            check(week.start.quantity-week.end.quantity==12550L)
+            check(week.explain("2026-12-26").size==annual.explain("2027-01-01").size+1)
+        }
+    }
 }
