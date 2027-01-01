@@ -41,8 +41,33 @@ class PickerTest(unittest.TestCase):
             self.assertNotIn("qaexample", str(caught.exception))
             tap.assert_called_once_with(fixture("a"))
 
+    def test_hidden_or_disabled_parent_cannot_make_a_file_selectable(self):
+        label = '<node package="com.android.documentsui" enabled="true" text="qaexample.txt" />'
+        for status in ('enabled="false"', 'visible-to-user="false"'):
+            page = f'<hierarchy><node {status}>{label}</node>{label}</hierarchy>'
+            with patch.object(transfer, "adb", return_value=page):
+                self.assertEqual(len(transfer.document_nodes()), 1)
+        with patch.object(transfer, "adb", return_value="<hierarchy><node></hierarchy>"):
+            self.assertEqual(transfer.document_nodes(), [])
+
+    def test_timeout_only_reports_window_and_row_state(self):
+        frames = [[fixture("one")], [fixture("one")], [fixture("two")],
+                  [{**fixture("one"), "selected": "true"}], [], [fixture("one")]*2,
+                  [{"text": "unrelated"}]] + [[]]*13
+        with (patch.object(transfer, "document_nodes", side_effect=frames),
+              patch.object(transfer, "picker_focus", side_effect=["picker"]*7 + ["transition"]*13),
+              patch.object(transfer.ui, "tap") as tap, patch.object(transfer.time, "sleep")):
+            with self.assertRaises(RuntimeError) as caught:
+                transfer.pick_example("qaexample.txt")
+            message = str(caught.exception)
+            self.assertIn("after=moved,marked,empty,ambiguous,absent,transition", message)
+            for value in ("qaexample", "one", "two", "unrelated"):
+                self.assertNotIn(value, message)
+            tap.assert_called_once_with(fixture("one"))
+
     def test_only_known_foreground_packages_count(self):
         for owner, expected in [("com.android.documentsui", "picker"), ("com.google.android.documentsui", "picker"),
-                                ("io.finstock.pilot", "app"), ("launcher", "transition")]:
+                                ("io.finstock.pilot", "app"), ("launcher", "transition"), ("test.com.android.documentsui", "transition"),
+                                ("other.io.finstock.pilot", "transition")]:
             with patch.object(transfer, "adb", return_value="mCurrentFocus=Window{u0 "+owner+"/.Screen}"):
                 self.assertEqual(transfer.picker_focus(), expected)

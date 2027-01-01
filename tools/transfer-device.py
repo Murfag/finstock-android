@@ -45,9 +45,23 @@ def document_nodes():
     raw = adb("exec-out", "uiautomator", "dump", "/dev/tty")
     if "<hierarchy" not in raw or "</hierarchy>" not in raw:
         return []
-    root = ET.fromstring(raw[raw.index("<hierarchy"):raw.index("</hierarchy>")+12])
-    return [n.attrib for n in root.iter("node") if n.get("package") in
-            ("com.android.documentsui", "com.google.android.documentsui")]
+    try:
+        root = ET.fromstring(raw[raw.index("<hierarchy"):raw.index("</hierarchy>")+12])
+    except ET.ParseError:
+        return []
+    result = []
+
+    def collect(node):
+        # Text can still be enabled inside a disabled or hidden document row.
+        if node.get("enabled") == "false" or node.get("visible-to-user") == "false":
+            return
+        if node.get("package") in ("com.android.documentsui", "com.google.android.documentsui"):
+            result.append(node.attrib)
+        for child in node:
+            collect(child)
+
+    collect(root)
+    return result
 
 
 def picker_focus():
@@ -55,9 +69,10 @@ def picker_focus():
              if "mCurrentFocus" in line]
     ui.reject_dialog(focus, "during synthetic file selection")
     if len(focus) == 1:
-        if package + "/" in focus[0]:
+        owners = re.findall(r"(?:^|[\s{])([\w.]+)/", focus[0])
+        if owners == [package]:
             return "app"
-        if any(p + "/" in focus[0] for p in ("com.android.documentsui", "com.google.android.documentsui")):
+        if owners in (["com.android.documentsui"], ["com.google.android.documentsui"]):
             return "picker"
     return "transition"
 
@@ -68,6 +83,7 @@ def pick_example(name):
     entered = False
     stable = None
     selected = False
+    observations = []
     for _ in range(20):
         time.sleep(1)
         nodes = document_nodes()
@@ -76,11 +92,26 @@ def pick_example(name):
             # The caller still verifies the PIN prompt before entering anything.
             return
         if focus != "picker":
+            if selected:
+                observations.append("transition")
             stable = None
             continue
         matches = [n for n in nodes if n.get("text") in (name, Path(name).stem)]
         if selected:
-            # Do not repeat an input after the OS has started a transition.
+            # Record only fixed state labels, never names, coordinates, paths or UI dumps.
+            # A slow window transition must not result in a second input.
+            if not nodes:
+                observations.append("empty")
+            elif not matches:
+                observations.append("absent")
+            elif len(matches) != 1:
+                observations.append("ambiguous")
+            elif any(matches[0].get(attr) == "true" for attr in ("selected", "checked")):
+                observations.append("marked")
+            elif stable != matches[0].get("bounds"):
+                observations.append("moved")
+            else:
+                observations.append("stationary")
             continue
         if matches:
             match = matches[0]
@@ -111,7 +142,8 @@ def pick_example(name):
                 ui.tap(folder)
                 entered = True
     if selected:
-        raise RuntimeError("Synthetic picker did not return to the application (focus=" + focus + ")")
+        trail = ",".join(observations) or "no-followup"
+        raise RuntimeError(f"Synthetic picker did not return to the application (focus={focus}, after={trail})")
     raise RuntimeError(f"Example unavailable in DocumentsUI (drawer={opened}, downloads={entered})")
 
 

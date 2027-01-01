@@ -32,6 +32,21 @@ internal fun PmReconciliationPanel(form:MigrationForm,trial:MigrationTrial,
             if(group.missing.isNotEmpty()) Text("Нет исходной операции для связей · "+group.missing.joinToString())
             for((line,problem) in group.problems.entries.take(5)) Text("№ "+line+" · "+problem)
             if(group.problems.size>5) Text("Всего замечаний по строкам · "+group.problems.size)
+            if(group.steps.isNotEmpty()) key(group.debt) {
+                var expanded by remember(group) {mutableStateOf(false)}
+                TextButton({expanded=!expanded}) {
+                    Text(if(expanded) "Скрыть остатки по шагам" else "Остаток после каждой операции")
+                }
+                if(expanded) {
+                    Text("Время по настройкам переноса. При совпадении времени сначала идёт меньший номер строки.")
+                    if(group.missing.isNotEmpty()) Text("Расчёт только по имеющимся операциям. Сравните остаток с независимой записью.",
+                        color=MaterialTheme.colorScheme.error)
+                    ReportPage(group.steps) {step->
+                        Text(step.heading(),style=MaterialTheme.typography.titleSmall)
+                        Text(step.change())
+                    }
+                }
+            }
             val line=group.debt
             if(line!=null && group.kind==PmReviewKind.COMPLETE) {
                 TextButton({

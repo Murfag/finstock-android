@@ -20,6 +20,7 @@ internal data class PmRow(val section:String,val line:Int,val fields:Map<String,
             else minor("balance")
     }
     fun time()=Instant.ofEpochMilli(this["date"].toLong())
+    val directionKnown get()=this["type"]=="1" || this["type"]=="2"
     fun kind()=when(this["type"]) {"1"->1;"2"->0;else->throw ImportIssue("Неизвестный тип · "+line)}
 }
 internal fun readPm(raw:String):List<PmRow> {
@@ -72,7 +73,8 @@ internal fun PmRow.currency(overrides:Map<String,String>):String {
 }
 internal const val LOAN_REVIEW="Сверка займа"
 internal const val LOAN_IMPORTED="Расчёты по займу"
-private data class LoanPreview(val account:Wallet,val entries:List<PmRow>,val principal:Long,val remaining:Long,val lent:Boolean) {
+private data class LoanPreview(val account:Wallet,val entries:List<PmRow>,val principal:Long,val remaining:Long,val lent:Boolean,
+                               val steps:List<PmLoanStep>) {
     val total=if(lent) remaining else Math.negateExact(remaining)
     val summary=(if(lent) "Выдано " else "Получено ")+display(principal)+" ₽ · возвращено "+
         display(principal-remaining)+" ₽ · "+(if(lent) "вам должны " else "вы должны ")+display(remaining)+" ₽"
@@ -94,29 +96,33 @@ private fun reviewLoan(debt:PmRow,links:List<PmRow>,uses:Map<String,Int>,moves:M
     val lent=start.kind()==0
     val entries=linked.sortedWith(compareBy<PmRow> {it.time()}.thenBy {it.line})
     require(entries.first()==start)
-    var principal=start.minor("sum")
-    require(principal>0)
-    var left=principal
-    for(r in entries) {
-        require(r.active && r["accountId"]==debt["accountId"] && r.time().atZone(zone).toLocalDate().toString()<=day)
-        if(r!=start) {
-            val value=r.minor("sum")
-            require(value>0)
-            when(r["source"]) {
-                "4" -> {
-                    require(r.kind()==start.kind())
-                    principal=Math.addExact(principal,value)
-                    left=Math.addExact(left,value)
-                }
-                "3" -> {
-                    require(r.kind()!=start.kind() && value<=left)
-                    left-=value
-                }
-                else -> error("Unknown loan movement")
+    var principal=0L
+    var left=0L
+    val steps=entries.map {r->
+        val local=r.time().atZone(zone)
+        val date=local.toLocalDate().toString()
+        require(r.active && r["accountId"]==debt["accountId"] && date<=day)
+        val value=r.minor("sum")
+        require(value>0L)
+        val before=left
+        val event=when(r["source"]) {
+            "2","4" -> {
+                require(r.kind()==start.kind())
+                principal=Math.addExact(principal,value)
+                left=Math.addExact(left,value)
+                if(r==start) "Открытие" else "Увеличение"
             }
+            "3" -> {
+                require(r.kind()!=start.kind() && value<=left)
+                left-=value
+                "Возврат"
+            }
+            else -> error("Unknown loan movement")
         }
+        PmLoanStep(r.line,date,local.toLocalTime().toString(),event,
+            if(r.kind()==0) -value else value,lent,before,left)
     }
-    LoanPreview(w,entries,principal,left,lent)
+    LoanPreview(w,entries,principal,left,lent,steps)
 }.getOrNull()
 
 data class PmBasis(val line:Int,val name:String,val currency:String,val amount:Long,val opening:Boolean,val rub:Long?) {
@@ -246,7 +252,7 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover,
             (gap!=null && debt.line in options.loans))
             throw ImportIssue("Изменились связи займа № "+debt.line+". Повторите проверку.")
         review.add(PmReviewGroup(if(gap==null) PmReviewKind.COMPLETE else PmReviewKind.GAP,
-            label,lines,preview.summary,debt.line,absent,gap,include))
+            label,lines,preview.summary,debt.line,absent,gap,include,steps=preview.steps))
         if(!include && gap!=null) {
             mark(debt,REVIEW,"Заём с отсутствующими операциями · только по имеющимся строкам · "+preview.summary)
             continue
@@ -302,6 +308,7 @@ suspend fun PilotDb.financePM(text:String,key:String,options:Cutover,
             day>options.day->"Позже даты среза"
             a.id in tied || a["source"] in listOf("2","3","4")->"Долговое движение, нужна отдельная сверка"
             a["source"] !in listOf("0","1")->"Источник требует проверки"
+            !a.directionKnown->"Неизвестное направление операции"
             p==null && category?.kind()!=a.kind()->"Не разрешена категория"
             amount==null || amount<=0 || (b!=null && (received==null || received<=0))->"Сумма или точность"
             else->""

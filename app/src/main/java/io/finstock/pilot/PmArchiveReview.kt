@@ -85,6 +85,8 @@ internal fun financeChecks(rows:List<SourceRow>):List<PmCheckGroup> {
         }
         if(section=="transactions" || section=="arrears" || section=="arrear_transaction_relations")
             loans.getOrPut(r.source) {PmLoanLinks()}.add(section,r,fields)
+        if(section=="transactions" && r.type==REVIEW && fields.optString("type") !in listOf("1","2"))
+            flag(PmCheck.UNKNOWN,"Сверьте направление движения. Строка оставлена без проводки.")
         // A rejected source or unresolved loan can also hide a bad amount.
         if(section=="transactions" && r.type==REVIEW &&
             runCatching {number(fields.optString("sum"),2).signum()>0}.getOrDefault(false).not())

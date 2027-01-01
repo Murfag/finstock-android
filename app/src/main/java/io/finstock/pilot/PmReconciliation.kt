@@ -11,10 +11,20 @@ enum class PmReviewKind(val title:String) {
     UNLINKED("Нет однозначной связи"), OTHER("Уточнить назначение")
 }
 
+// Display the same sorted events used for validation. Cash and debt move
+// in opposite directions for a loan issued from a wallet. Values are kopecks.
+data class PmLoanStep(val line:Int,val day:String,val time:String,val event:String,
+                      val cash:Long,val lent:Boolean,val before:Long,val after:Long) {
+    fun heading()="№ "+line+" · "+dateLabel(day)+" · "+time+" · "+event
+    fun change()=(if(cash>0L) "На счёт " else "Со счёта ")+rubles(kotlin.math.abs(cash))+
+        (if(lent) " · вам должны " else " · вы должны ")+rubles(before)+" → "+rubles(after)
+}
+
 data class PmReviewGroup(
     val kind:PmReviewKind,val title:String,val lines:List<Int>,val detail:String,
     val debt:Int?=null,val missing:List<Int> = emptyList(),val check:PmGapCheck?=null,
-    val included:Boolean=false,val problems:Map<Int,String> = emptyMap()
+    val included:Boolean=false,val problems:Map<Int,String> = emptyMap(),
+    val steps:List<PmLoanStep> = emptyList()
 )
 
 internal fun loanProblems(debt:PmRow,entries:List<PmRow>,links:List<PmRow>,uses:Map<String,Int>,
@@ -29,19 +39,22 @@ internal fun loanProblems(debt:PmRow,entries:List<PmRow>,links:List<PmRow>,uses:
     if(start==null) warn(debt,"Нет единственного открытия")
     else if(sorted.first()!=start) warn(start,"Есть операция до открытия")
     var left=java.math.BigInteger.ZERO
+    var reliable=true
     for(r in sorted) {
         if(!r.active) warn(r,"Статус операции не подтверждён")
         if(r["accountId"]!=debt["accountId"]) warn(r,"Другой счёт")
         if(r.time().atZone(zone).toLocalDate().toString()>day) warn(r,"Позже среза")
         val value=runCatching {r.minor("sum")}.getOrNull()
-        if(value==null || value<=0) {warn(r,"Сумма или точность");continue}
-        if(start==null) continue
+        if(value==null || value<=0) {warn(r,"Сумма или точность");reliable=false}
+        if(!r.directionKnown) {warn(r,"Неизвестное направление операции");reliable=false;continue}
+        if(start==null || !start.directionKnown) continue
         val increase=r.kind()==start.kind()
         when(r["source"]) {
             "2","4" -> if(!increase) warn(r,"Обратное направление выдачи или увеличения")
             "3" -> if(increase) warn(r,"Обратное направление возврата")
             else -> warn(r,"Неизвестный вид платежа")
         }
+        if(!reliable || value==null) continue
         val next=if(increase) left+value.toBigInteger() else left-value.toBigInteger()
         if(next.signum()<0 && left.signum()>=0) warn(r,"Возврат превышает остаток на дату")
         left=next
@@ -64,7 +77,8 @@ internal fun otherPmGroups(moves:Collection<PmRow>,links:List<PmRow>,covered:Set
         val w=wallets.getValue(id)
         val prefixes=rows.map {it["source"].take(12)}.distinct().joinToString()
         val amounts=rows.map {r->runCatching {r.minor("sum")}.getOrNull()}
-        val flow=if(amounts.all {it!=null && it>0}) {
+        val directionsKnown=rows.all {it.directionKnown}
+        val flow=if(directionsKnown && amounts.all {it!=null && it>0}) {
             rows.indices.fold(PmFlow()) {f,i->f.add(rows[i].kind(),requireNotNull(amounts[i]))}
         } else null
         val pair=kind==PmReviewKind.UNLINKED && rows.size==2 && flow!=null &&
@@ -74,6 +88,7 @@ internal fun otherPmGroups(moves:Collection<PmRow>,links:List<PmRow>,covered:Set
         val detail=buildList {
             add("Счёт "+w.name+" · source "+prefixes)
             if(flow!=null) add("Приход "+flow.incoming.pmMoney()+" · расход "+flow.outgoing.pmMoney()+" "+w.currency)
+            else if(!directionsKnown) add("Неизвестное направление операции. Итог группы не рассчитан")
             else add("Нужно проверить суммы")
             if(pair) add("Суммы открытия и возврата совпадают. Пара не подтверждена.")
             else if(rows.size>1) add("Совпадение названий не подтверждает связь")

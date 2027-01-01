@@ -13,6 +13,101 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[34])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class MigrationDbTest {
+    private val stepSource="""{"version":2,
+      "accounts":[{"id":1,"name":"Карта","active":1,"currencyId":1,"balance":"1000.00"}],
+      "currencies":[{"id":1,"shortName":"RUB","point":0}],
+      "categories":[{"id":1,"parentId":0,"type":1,"name":"Оплата"}],"transfers":[],
+      "arrears":[{"id":"loan","available":1,"accountId":1,"name":"Сверка"}],
+      "transactions":[
+        {"id":"a","available":1,"source":2,"type":2,"sum":"500","date":"1704067200000","accountId":1},
+        {"id":"b","available":1,"source":4,"type":2,"sum":"100","date":"1704067200000","accountId":1},
+        {"id":"c","available":1,"source":3,"type":1,"sum":"200","date":"1704153600000","accountId":1},
+        {"id":"d","available":1,"source":0,"type":1,"categoryId":1,"sum":"25","date":"1704153600000","accountId":1}],
+      "arrear_transaction_relations":[
+        {"id":1,"arrearId":"loan","transactionId":"c"},
+        {"id":2,"arrearId":"loan","transactionId":"b"},
+        {"id":3,"arrearId":"loan","transactionId":"a"}]}"""
+
+    @Test fun loanStepsReproduceCashAndDebtWithoutPostingPreview()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            val trial=db.migrate(context,stepSource,true,opts)
+            val group=trial.reconciliation.single()
+            check(group.kind==PmReviewKind.COMPLETE && !group.included)
+            val steps=group.steps
+            check(steps.map {it.event}==listOf("Открытие","Увеличение","Возврат"))
+            check(steps.map {it.line}==steps.map {it.line}.sorted())
+            check(steps.map {it.cash}==listOf(-50000L,-10000L,20000L))
+            check(steps.map {it.before}==listOf(0L,50000L,60000L))
+            check(steps.map {it.after}==listOf(50000L,60000L,40000L))
+            check("01.01.2024 · 03:00" in steps.first().heading() && "вам должны" in steps.last().change())
+            val base=trial.statements.single().closing
+            check(base==102500L && trial.loans.isEmpty())
+            val include=opts.copy(loans=setOf(requireNotNull(group.debt)))
+            val accepted=db.migrate(context,stepSource,true,include)
+            check(accepted.reconciliation.single().steps==steps)
+            check(accepted.statements.single().closing==base+steps.sumOf {it.cash})
+            check(accepted.loans.single().signed==steps.last().after)
+            db.checkMigration(context,accepted,stepSource,true,include)
+            check(db.journal().wallets().isEmpty())
+        }
+    }
+
+    @Test fun borrowedMoneyAndMissingReferenceKeepOnlyKnownSteps()=runBlocking {
+        val raw=org.json.JSONObject(stepSource).apply {
+            for(i in 0..2) getJSONArray("transactions").getJSONObject(i).put("type",if(i==2) 2 else 1)
+            getJSONArray("arrear_transaction_relations").put(
+                org.json.JSONObject("""{"id":4,"arrearId":"loan","transactionId":"unknown"}"""))
+        }.toString()
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            val trial=db.migrate(context,raw,true,opts)
+            val group=trial.reconciliation.single()
+            val gap=requireNotNull(group.check)
+            check(group.kind==PmReviewKind.GAP && !group.included && group.missing.size==1)
+            check(gap.signed== -40000L && group.steps.size==3)
+            check(group.steps.none {it.lent} && group.steps.map {it.cash}==listOf(50000L,10000L,-20000L))
+            check("вы должны" in group.steps.last().change() && group.steps.last().after==40000L)
+            val accepted=db.migrate(context,raw,true,opts.copy(confirmedGaps=mapOf(gap.debt to gap)))
+            check(accepted.reconciliation.single().steps==group.steps)
+            check(accepted.statements.single().closing==142500L && accepted.loans.single().signed==gap.signed)
+            check(db.journal().wallets().isEmpty())
+        }
+    }
+
+    @Test fun unsupportedLoanDirectionDoesNotInventAmountsOrLoseValidReceipts()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            for(i in 0..2) {
+                val raw=org.json.JSONObject(stepSource).apply {
+                    getJSONArray("transactions").getJSONObject(i).put("type",99)
+                }.toString()
+                val trial=db.migrate(context,raw,true,opts)
+                val group=trial.reconciliation.single()
+                check(group.kind==PmReviewKind.CONFLICT && group.steps.isEmpty() && group.check==null)
+                val unknown=financeChecks(trial.archive).single {it.check==PmCheck.UNKNOWN}.items.keys.single()
+                check("направление" in group.problems.getValue(unknown.line))
+                check(trial.statements.single().closing==102500L && trial.loans.isEmpty())
+                val bad=opts.copy(loans=setOf(requireNotNull(group.debt)))
+                check(runCatching {db.migrate(context,raw,true,bad)}.exceptionOrNull() is ImportIssue)
+            }
+            check(db.journal().wallets().isEmpty())
+        }
+    }
+
+    @Test fun unknownUnlinkedDirectionIsArchivedWithoutGroupingAsIncome()=runBlocking {
+        val raw=org.json.JSONObject(stepSource).apply {
+            getJSONArray("transactions").getJSONObject(3).remove("type")
+        }.toString()
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            val trial=db.migrate(context,raw,true,opts)
+            check(trial.statements.single().closing==100000L)
+            val other=trial.reconciliation.single {it.kind==PmReviewKind.OTHER}
+            check("не рассчитан" in other.detail && "Приход" !in other.detail)
+            val row=trial.archive.single {it.line==other.lines.single()}
+            check(row.type==REVIEW && "Неизвестное направление" in row.note)
+            check(trial.trial.next.table("Movement").rows.isEmpty())
+            check(db.journal().wallets().isEmpty())
+        }
+    }
+
     @Test fun oneOpeningDocumentForMixedSitesRepricesConsumedRollAndKeepsArchiveLinks()=runBlocking {
         Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
             db.journal().setup(Profile(),legacyWallets[0])
