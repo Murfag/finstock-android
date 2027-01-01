@@ -2166,4 +2166,66 @@ class MigrationDbTest {
             check(stock.items().size==2 && stock.places().size==1)
         }
     }
+
+    @Test fun repeatWarningUsesEveryRollAndKeepsMeasuredLengthPairedWithWeight() {
+        val item=NotebookCount("Склад · Плёнка",true,listOf("2","2","5"),listOf("43","42","100"))
+        val counts=mapOf(
+            3 to item.copy(amounts=listOf("5","2,0","2"),metres=listOf("100","42","43"),salePrice="9.00"),
+            2 to item,
+            4 to item.copy(metres=listOf("100","42","43")),
+            5 to item.copy(metres=listOf("43","","100")),
+            6 to item.copy(amounts=listOf("2","5"),metres=listOf("42","100")),
+            7 to item.copy(amounts=listOf("2","3","4")),
+            8 to item.copy(title="Дом · Плёнка"),
+            9 to item.copy(metres=listOf("42","43","100")))
+        val result=matchingReceiptLines(counts)
+        check(result.keys==setOf(2,3,9) && result.values.all {it==listOf(2,3,9)})
+        check(result[2]===result[9])
+        check(matchingReceiptLines(mapOf(2 to item)).isEmpty())
+    }
+
+    @Test fun notebookRepeatWarningNeverRemovesRollsWithoutAnExplicitExclusion()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val raw=listOf("ПНД Белая",
+                "[X] 14см45мк 280р/кг 4кг(190м);5кг(210м);4кг(190м)",
+                "14см45мк 290р/кг 5кг(210м);4кг(190м);4кг(190м)",
+                "14см45мк 280р/кг 4кг(210м);5кг(190м);4кг(190м)").joinToString("\n")
+            val stage=db.migrate(context,raw,false,opts)
+            val form=MigrationForm().apply {result=stage}
+            check(stage.matchingLines.keys==setOf(2,3))
+            check(stage.counts.values.flatMap {it.receiptIds}.toSet().size==9)
+            check(stage.counts.values.all {it.priorStock.isEmpty()})
+            val book=form.trialReport()
+            val rows=book.table("Совпадения в блокноте").rows
+            check(rows.map {it[1]}==listOf("2","3") && rows.all {it[0]=="2" && it[3]=="3 рул. · 13 кг"})
+            check(rows.map {it[4]}==listOf("280.00","290.00"))
+            val bytes=Exchange.write(book,true)
+            db.compareTrialReport(form,stage,bytes)
+            val kept=db.migrate(context,raw,false,opts.copy(ignored=setOf(3)))
+            form.result=kept
+            check(kept.matchingLines.isEmpty() && form.trialReport().sheets.none {it.name=="Совпадения в блокноте"})
+            check(runCatching {db.compareTrialReport(form,kept,bytes)}.isFailure)
+            check(db.exportAll()==before)
+            db.replace(kept.trial)
+            check(db.stockDao().items().size==6)
+        }
+    }
+
+    @Test fun matchingBagLotsKeepBothPricesAndSeparatePhysicalQuantities()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val line="ПВД 18см*43см 65мк 70шт 3,74р."
+            val raw=listOf("Пакет",line,line.replace("70шт","71шт"),line.replace("3,74","4,10"),
+                line.replace("ПВД","ПНД")).joinToString("\n")
+            val stage=db.migrate(context,raw,false,opts)
+            check(stage.matchingLines.keys==setOf(2,4))
+            val form=MigrationForm().apply {result=stage}
+            val rows=form.trialReport().table("Совпадения в блокноте").rows
+            check(rows.map {it[4]}==listOf("3.74","4.10") && rows.all {it[3]=="70 шт"})
+            db.replace(stage.trial)
+            check(db.stockDao().items().map {number(it.initial).intValueExact()}.sorted()==listOf(70,70,70,71))
+        }
+    }
 }

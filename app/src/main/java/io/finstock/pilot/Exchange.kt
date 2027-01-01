@@ -69,7 +69,7 @@ object Exchange {
         val measure=table.name==STOCK_PIECES && (column in 5..7 || column==10) ||
             productionMeasures[table.name]?.contains(header)==true ||
             table.name=="Рулоны" && (header=="Вес, кг" || header=="Длина, м")
-        val amount=table.name=="Наличие" && header=="Цена продажи, ₽" ||
+        val amount=(table.name=="Наличие" || table.name=="Совпадения в блокноте") && header=="Цена продажи, ₽" ||
             table.name=="Счета" && header in accountAmounts ||
             table.name=="Займы" && (header=="Остаток в пробе, ₽" || header=="Введено, ₽")
         if(!measure && !amount) return null

@@ -11,6 +11,7 @@ data class MigrationTrial(val trial:TransferPreview,val archive:List<SourceRow>,
                           val massChoices:Set<Int> = emptySet(),val counts:Map<Int,NotebookCount> = emptyMap(),
                           val loans:List<LoanControl> = emptyList(),
                           val reconciliation:List<PmReviewGroup> = emptyList()) {
+    internal val matchingLines by lazy {matchingReceiptLines(counts)}
     val cells=trial.next.sheets.sumOf {it.columns.size*it.rows.size}
 }
 data class Cutover(val day:String,val year:Int?,val place:String,val zone:String,val currencies:Map<String,String>,

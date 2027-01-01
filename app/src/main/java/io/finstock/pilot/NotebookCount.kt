@@ -63,8 +63,26 @@ data class NotebookCount(val title:String,val rolls:Boolean,val amounts:List<Str
     }
 }
 
-// A size match is a reason to review a receipt, not proof of a duplicate.
-// Only the built-in v1 templates have known dimension keys and units.
+private data class ReceiptContents(val title:String,val rolls:Boolean,val sizes:List<CountedRoll>)
+
+// Compare the entire line, including repetitions and exact weight/length
+// pairs. A price correction should not hide an otherwise identical batch.
+// All members share a single list of line numbers even for a large file.
+internal fun matchingReceiptLines(counts:Map<Int,NotebookCount>):Map<Int,List<Int>> {
+    val groups=mutableMapOf<ReceiptContents,MutableList<Int>>()
+    for((line,item) in counts.toSortedMap()) {
+        val contents=item.amounts.mapIndexed {i,value->
+            val metres=item.metres.getOrNull(i).orEmpty()
+            CountedRoll(number(value,4).label(),if(metres.isBlank()) "" else number(metres).label())
+        }.sortedWith(compareBy<CountedRoll> {it.kg}.thenBy {it.metres})
+        groups.getOrPut(ReceiptContents(item.title,item.rolls,contents)) {mutableListOf()}.add(line)
+    }
+    return buildMap {
+        for(group in groups.values) if(group.size>1) for(line in group) put(line,group)
+    }
+}
+
+// Compare existing balances only for built-in templates with known units.
 private data class StockSize(val place:String,val type:String,val material:String,
                              val width:String,val gauge:String,val length:String)
 
@@ -138,6 +156,11 @@ internal data class PhysicalCount(val title:String,val rolls:Boolean,val value:S
 internal fun NotebookCountField(form:MigrationForm,line:Int,proposed:NotebookCount,direct:Boolean=false) {
     val entered=form.counts[line]
     Text(proposed.priceLabel)
+    form.result?.matchingLines?.get(line)?.let {group->
+        Text("Одинаковый состав в блокноте · строки № "+group.take(8).joinToString(", ")+
+            if(group.size>8) "… · всего "+group.size else "",style=MaterialTheme.typography.titleMedium)
+        Text("Каждая строка добавит отдельное поступление. Проверьте записи, даже если цены различаются.")
+    }
     if(proposed.priorStock.isNotEmpty()) {
         Text("На складе до переноса · "+proposed.priorStock,style=MaterialTheme.typography.titleMedium)
         Text("Совпали материал и размеры. Цвет, форма и цена могут отличаться. Проверьте, не внесли ли вы этот товар раньше. В поле сверки укажите только новую строку.")
@@ -186,6 +209,7 @@ internal fun NotebookCounting(form:MigrationForm,migration:MigrationTrial,back:(
     val metreLine=nextCountLine(lines,index) {it in lengths.outstanding}
     val line=lines[index]
     val pending=nextCountLine(lines,index) {it !in entered}
+    val repeated=nextCountLine(lines,index) {it in migration.matchingLines}
     val overlap=nextCountLine(lines,index) {counts.getValue(it).priorStock.isNotEmpty()}
     val problem=nextCountLine(lines,index) {it in issues}
     key(line) {
@@ -199,6 +223,7 @@ internal fun NotebookCounting(form:MigrationForm,migration:MigrationTrial,back:(
             if(index>0) OutlinedButton({index--}) {Text("Предыдущая позиция")}
             if(pending!=null && pending!=index) TextButton({index=pending}) {Text("К непроверенной позиции")}
             if(problem!=null && problem!=index) TextButton({index=problem}) {Text("К расхождению")}
+            if(repeated!=null && repeated!=index) TextButton({index=repeated}) {Text("К совпадению в блокноте")}
             if(overlap!=null && overlap!=index) TextButton({index=overlap}) {Text("К совпадению на складе")}
             if(line in lengths.outstanding) Text("Метраж этой строки ещё не сверен")
             if(metreLine!=null && metreLine!=index) TextButton({index=metreLine}) {Text("К несверенному метражу")}

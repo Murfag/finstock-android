@@ -94,6 +94,14 @@ internal fun MigrationForm.trialReport():Snapshot {
                 }
                 listOf(line.toString(),item.title,item.summary(),entry?.value ?: "—",item.salePrice,item.priceUnit,state)
             })
+        if(stage.matchingLines.isNotEmpty()) {
+            val matches=stage.matchingLines.toSortedMap().map {(line,group)->
+                val item=stage.counts.getValue(line)
+                listOf(group.first().toString(),line.toString(),item.title,item.summary(),item.salePrice,item.priceUnit)
+            }
+            tables+=TableData("Совпадения в блокноте",listOf("Первая строка группы","Строка",
+                "Позиция","Добавится по строке","Цена продажи, ₽","Единица цены"),matches)
+        }
         val overlaps=stage.counts.toSortedMap().mapNotNull {(line,item)->
             if(item.priorStock.isBlank()) null else listOf(line.toString(),item.title,item.priorStock,item.summary())
         }

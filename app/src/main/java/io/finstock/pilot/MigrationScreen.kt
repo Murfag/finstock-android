@@ -318,6 +318,12 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit) {
         Text("Строки на сверку останутся в архиве. Их суммы и количества не включены в остатки.")
         if(migration.valuations.isNotEmpty()) ReviewCurrencies(form,migration.valuations,recheck)
         if(edit && (migration.counts.isNotEmpty() || form.counts.isNotEmpty())) {
+            val repeated=migration.matchingLines
+            if(repeated.isNotEmpty()) {
+                Text("Одинаковый состав в блокноте · строк "+repeated.size,style=MaterialTheme.typography.titleMedium)
+                Text("Совпадают позиция, количества и указанный метраж. Все поступления сохранятся. Если строку скопировали случайно, исключите её и пересчитайте пробу.")
+                Text("Строки № "+repeated.keys.sorted().take(10).joinToString(", ")+if(repeated.size>10) "…" else "")
+            }
             val overlaps=remember(migration) {migration.counts.filterValues {it.priorStock.isNotEmpty()}.keys.sorted()}
             if(overlaps.isNotEmpty()) {
                 Text("Проверьте возможные повторы · строк "+overlaps.size,style=MaterialTheme.typography.titleMedium)
