@@ -334,6 +334,36 @@ def verify_trial(path, allow_legacy=False):
         book.close()
 
 
+def verify_profit(path):
+    book = openpyxl.load_workbook(path)
+    try:
+        require(book.sheetnames == ["Описание", "Итоги", "Статьи", "По документам"], "Profit sheets")
+        data = {}
+        for sheet in book:
+            lines = []
+            for row in sheet:
+                require(not any(c.data_type in ("f", "e") for c in row), "Formula or error in profit report")
+                lines.append(tuple(None if c.value == "" else c.value for c in row))
+            data[sheet.title] = lines
+        expected = {"Итоги": [2700, 2200, 1843, 1693, 1743],
+                    "Статьи": [2500, 200, 0, -400, -100, -300, -57, -150, 50],
+                    "По документам": [2500, 200, -400, -100, -300, -57, -150, 50]}
+        for name, values in expected.items():
+            rows = data[name]
+            require(rows[0] == ("Дата", "Статья", "Сумма, ₽", "Документ"), "Profit columns " + name)
+            require([row[2] for row in rows[2 if name == "Итоги" else 1:]] == values, "Amounts " + name)
+        details = data["По документам"][1:]
+        require(all(row[3] == "service" and row[0] == "2026-04-30" for row in details[:4]),
+                "Service must be recognized on final payment")
+        require(details[5][0] == "2026-04-04" and "Полные потери" in details[5][1], "Loss confirmation")
+        require("Описание визита" not in str(data), "Unnecessary service notes")
+        require(sum(row[2] for row in details[:-1]) == 1693 and sum(row[2] for row in details) == 1743,
+                "Net profit and personal income")
+        return data
+    finally:
+        book.close()
+
+
 def verify_revenue(path):
     book = openpyxl.load_workbook(path)
     try:
@@ -384,6 +414,11 @@ def main(folder, excel=None):
     if excel is not None and not any(path.exists() for path in trials):
         trials = []
         print("SKIP trial workbooks absent in legacy desktop sample bundle")
+    profits = [folder / "profit.xlsx"]
+    if excel is not None and not profits[0].exists():
+        profits = []
+        print("SKIP profit workbook absent in legacy desktop sample bundle")
+    profit = verify_profit(profits[0]) if profits else None
     sales = [folder / "revenue.xlsx"]
     if excel is not None and not sales[0].exists():
         sales = []
@@ -397,10 +432,13 @@ def main(folder, excel=None):
             result.mkdir()
             subprocess.run(["soffice", "-env:UserInstallation=" + (root / "profile").as_uri(),
                             "--headless", "--norestore", "--nodefault", "--convert-to", "xlsx",
-                            "--outdir", result, *books, cutoff, cards, *materials, *trials, *sales], timeout=120, check=True)
+                            "--outdir", result, *books, cutoff, cards, *materials, *trials, *sales, *profits], timeout=120, check=True)
         else:
             require(not result.samefile(folder), "Use the directory of Excel copies")
         editor = "Excel" if excel else "Calc"
+        if profits:
+            require(verify_profit(result / profits[0].name) == profit, f"{editor} changed profit workbook")
+            print(f"PASS Android XLSX and {editor} profit.xlsx gross 2200 before 1843 net 1693 personal 1743")
         if sales:
             require(verify_revenue(result / sales[0].name) == revenue, f"{editor} changed revenue workbook")
             print(f"PASS Android XLSX and {editor} revenue.xlsx earlier 200 received 750 outside 50 recognized 900")

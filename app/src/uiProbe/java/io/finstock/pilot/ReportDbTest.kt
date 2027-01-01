@@ -1299,25 +1299,22 @@ class ReportDbTest {
         }
     }
 
+    @Test fun profitSampleReconcilesConfirmedLossInNextMonthAndTaxOnlyOnce()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            splitLossExample(db)
+            val book=profitExample(db)
+            val lines=book.table("По документам").rows
+            check(lines.single {it[1].orEmpty().startsWith("Полные потери")}[0]=="2026-04-04")
+            check(lines.map {it[2]}==listOf("2500.00","200.00","-400.00","-100.00","-300.00","-57.00","-150.00","50.00"))
+            check(Exchange.checkReport(Exchange.write(book,true),book).contains("Прибыль по статьям"))
+        }
+    }
+
     @Test fun profitComponentsRebuildPaidServiceAcrossPeriodsWithoutLeakingPersonalIncome()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
-            val journal=db.journal()
-            journal.setup(Profile(),legacyWallets[0])
-            db.tradeDao().saveParty(Party("client","Покупатель",customer=true))
-            val sales=Sales(db)
+            addProfitEntries(db)
             val first="2026-03-31"
             val last="2026-04-30"
-            val d=Deal("service","client",first,service="Описание визита",direct=10000,freight=40000,compensation=20000)
-            sales.create(d,listOf(Sold(d.id,"work","1","2500","услуга")))
-            sales.deliver(Handover("served",d.id,first),emptyMap())
-            sales.receipt("client",SettlementInput("",first,70000L,"card"),mapOf(d.id to 70000L))
-            sales.receipt("client",SettlementInput("",last,200000L,"card"),mapOf(d.id to 200000L))
-            journal.commit(Draft(kind=0,wallet="card",amount="300",business=true,day=last,label="Аренда"))
-            journal.commit(Draft(kind=1,wallet="card",amount="50",business=false,day=last,label="Подарок"))
-            val tax=TaxBook(db)
-            val bill=TaxBill("service",1,true,regimes.first(),"Сбор",first,last,last,"",15000L,source="Пример")
-            tax.record(bill,emptyList())
-            tax.pay(SettlementInput("",last,9000L,"card"),mapOf(bill.id to 9000L))
             val before=db.exportAll()
             val a=db.analytics()
             for(method in methods) {

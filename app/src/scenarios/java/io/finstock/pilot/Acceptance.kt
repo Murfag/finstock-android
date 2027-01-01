@@ -162,6 +162,10 @@ suspend fun acceptance(context:Context,device:Boolean,prepaid:Boolean=false) {
                 verifyPrintedReport(context,settled,expectedText=listOf("Этапыпроизводства","потеря","57.00","Влияниепотерьнаприбыль","-57.00"),
                     sampleName="materials-april")
                 check(loss.inspect(Exchange.read(Exchange.write(loss.exportAll()))).same)
+                val profit=profitExample(loss)
+                Exchange.checkReport(Exchange.write(profit,true),profit)
+                verifyPrintedReport(context,profit,expectedText=listOf("Прибыльпостатьям","Статьи","Подокументам",
+                    "2700.00","2200.00","1843.00","1693.00","1743.00","-57.00","-150.00"),sampleName="profit")
             }
             val stages=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
             try {
@@ -296,6 +300,35 @@ internal suspend fun verifyIndependentReturn(context:Context) {
         }
         check(source.exportAll().sheets==active.sheets)
     }
+}
+
+internal suspend fun addProfitEntries(db:PilotDb) {
+    val journal=db.journal()
+    journal.setup(Profile(),legacyWallets[0])
+    db.tradeDao().saveParty(Party("client","Покупатель",customer=true))
+    val sales=Sales(db)
+    val first="2026-03-31"
+    val last="2026-04-30"
+    val d=Deal("service","client",first,service="Описание визита",direct=10000,freight=40000,compensation=20000)
+    sales.create(d,listOf(Sold(d.id,"work","1","2500","услуга")))
+    sales.deliver(Handover("served",d.id,first),emptyMap())
+    sales.receipt("client",SettlementInput("",first,70000L,"card"),mapOf(d.id to 70000L))
+    sales.receipt("client",SettlementInput("",last,200000L,"card"),mapOf(d.id to 200000L))
+    journal.commit(Draft(kind=0,wallet="card",amount="300",business=true,day=last,label="Аренда"))
+    journal.commit(Draft(kind=1,wallet="card",amount="50",business=false,day=last,label="Подарок"))
+    val tax=TaxBook(db)
+    val bill=TaxBill("service",1,true,regimes.first(),"Сбор",first,last,last,"",15000L,source="Пример")
+    tax.record(bill,emptyList())
+    tax.pay(SettlementInput("",last,9000L,"card"),mapOf(bill.id to 9000L))
+}
+
+// Add a partially paid service and a tax payment after the two-month loss example.
+internal suspend fun profitExample(db:PilotDb):Snapshot {
+    addProfitEntries(db)
+    val a=db.analytics()
+    val report=ProfitExport("2026-04-01","2026-04-30",methods.first(),"","").snapshot(a)
+    check(report.table("Итоги").rows.drop(1).map {it[2]}==listOf("2700.00","2200.00","1843.00","1693.00","1743.00"))
+    return report
 }
 
 // Same three historical valuations on Room under Robolectric and on both Android emulators.
@@ -537,6 +570,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                     listOf("32.50","22.50","12.50")[stage],
                     "Втомчислепотерисырья","1миз3м","ужевключено",
                     listOf("20.00","13.33","6.67")[stage])
+                if(sampleName=="profit") check("Описаниевизита" !in compact)
                 if(sampleName=="revenue") {
                     for(hidden in listOf("Второйклиент","Служебнаязаметка","456.78","456,78","307.25","307,25"))
                         check(hidden !in compact) {"Unrelated information in revenue PDF"}
@@ -546,7 +580,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
             }
         }
         if(android.os.Build.VERSION.SDK_INT==34 && sampleName.isNotEmpty()) {
-            require(sampleName in listOf("materials-march","materials-april","revenue"))
+            require(sampleName in listOf("materials-march","materials-april","revenue","profit"))
             file.copyTo(java.io.File(context.cacheDir,sampleName+".pdf"),overwrite=true)
             java.io.File(context.cacheDir,sampleName+".xlsx").writeBytes(Exchange.write(report,true))
         }
