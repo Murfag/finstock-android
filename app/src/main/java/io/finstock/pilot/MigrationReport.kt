@@ -83,6 +83,7 @@ internal fun MigrationForm.trialReport():Snapshot {
             }
         }
         if(rolls.isNotEmpty()) tables+=TableData("Рулоны",listOf("Строка","Экземпляр","Вес, кг","Длина, м"),rolls)
+        tables.addAll(notebookOutputSheets(stage.archive))
     }
     return Snapshot(tables)
 }
@@ -90,6 +91,6 @@ internal fun MigrationForm.trialReport():Snapshot {
 @Composable
 internal fun TrialExport(enabled:Boolean,launch:()->Unit) {
     var consent by remember {mutableStateOf(false)}
-    ToggleLabel("Ведомость пробы содержит остатки, названия и долги. Файл будет без пароля",consent) {consent=it}
+    ToggleLabel("Ведомость пробы содержит остатки, названия, долги или историю выпуска. Файл будет без пароля",consent) {consent=it}
     OutlinedButton({consent=false;launch()},enabled=enabled && consent) {Text("Ведомость пробы в Excel")}
 }

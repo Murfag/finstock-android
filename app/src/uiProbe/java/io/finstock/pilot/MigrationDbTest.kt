@@ -1816,4 +1816,42 @@ class MigrationDbTest {
             check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
         }
     }
+    @Test fun trialWorkbookSplitsYearsAndCountsOneInputForTwoSizes()=runBlocking {
+        val book=trialSheets(context).getValue("trial-rolls.xlsx")
+        val months=book.table("Выпуск по месяцам")
+        check(months.rows.map {it.first()}==listOf("2025-12","2026-01"))
+        fun numbers(row:List<String?>)=row.drop(2).map {requireNotNull(it).toBigDecimal().stripTrailingZeros().toPlainString()}
+        val totals=listOf(listOf("2.75","20","5.4"),listOf("1","10","2.5"))
+        check(months.rows.map(::numbers)==totals)
+        val runs=book.table("Выпуск по строкам")
+        check(runs.rows.map {it[1]}==listOf("4","6"))
+        check(runs.rows.map(::numbers)==totals)
+        val products=book.table("Изделия по размерам")
+        check("Расход, кг" !in products.columns)
+        check(products.rows.map(::numbers)==listOf(listOf("25","12","3"),listOf("30","8","2.4"),listOf("25","10","2.5")))
+        val unknown=book.table("Выпуск неизвестен")
+        check(unknown.rows.map {it[1]}==listOf("7","7"))
+        check(unknown.rows.map(::numbers)==listOf(listOf("1","0.25"),listOf("2","0.25")))
+        check(Exchange.reportNumber(runs,1,"4")==null)
+        check(Exchange.reportNumber(months,0,"2025-12")==null)
+        check(Exchange.reportNumber(runs,2,"2.75")=="2.75")
+        check(Exchange.reportNumber(months,3,"9999999999999999")==null)
+        Exchange.checkReport(Exchange.write(book,true),book)
+    }
+
+    @Test fun correctedNotebookRunsUseOnlyApprovedAmountsAndNoFreeText() {
+        val raw="Примечание, которое не должно попасть в ведомость"
+        val item=SourceRow("note-test",14,"2026-03-02",ARCHIVE,raw,"Сверено · Исправлено на 0,5кг(2шт.32,5см)")
+        val other=item.copy(line=9,day="2026-03-01",raw="1кг(5шт.20см)",note="")
+        val result=notebookOutputSheets(listOf(item,other,item.copy(line=15,type=REVIEW),item.copy(line=16,type=GUIDE)))
+        check(result.size==3 && result.none {raw in it.rows.toString()})
+        val sum=result.first().rows.single()
+        check(sum.take(2)==listOf("2026-03","2"))
+        check(sum.drop(2).map {requireNotNull(it).toBigDecimal().stripTrailingZeros().toPlainString()}==listOf("1.5","7","1.65"))
+        check(result[1].rows.map {it[1]}==listOf("9","14"))
+        val partial=item.copy(type=MASS_ARCHIVE,note="Сверено · Исправлено на 2кг+2кг")
+        check(notebookOutputSheets(listOf(partial)).single().rows.size==2)
+        check(notebookOutputSheets(listOf(item.copy(type=REVIEW))).isEmpty())
+        check(runCatching {notebookOutputSheets(listOf(item.copy(note="")))}.exceptionOrNull() is ImportIssue)
+    }
 }

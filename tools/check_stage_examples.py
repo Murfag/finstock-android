@@ -278,11 +278,14 @@ def verify_materials(paths):
     return verified
 
 
-def verify_trial(path):
+def verify_trial(path, allow_legacy=False):
     book = openpyxl.load_workbook(path)
     try:
         accounts = path.name == "trial-accounts.xlsx"
         tail = ["Счета", "Займы"] if accounts else ["Наличие", "Рулоны"]
+        history = ["Выпуск по месяцам", "Выпуск по строкам", "Изделия по размерам", "Выпуск неизвестен"]
+        if not accounts and (not allow_legacy or any(name in book.sheetnames for name in history)):
+            tail += history
         require(book.sheetnames == ["Описание", "Итоги", "До переноса", "После переноса", "Изменения"] + tail,
                 "Unexpected trial sheets")
         require(book["Описание"]["A1"].value == "Отчёт", "Expected report, not backup")
@@ -311,6 +314,18 @@ def verify_trial(path):
             rolls = result["Рулоны"][1:]
             require(len(rolls) == 3 and {r[1] for r in rolls} == {"1", "2", "3"}, "Individual rolls")
             require({r[2:] for r in rolls} == {(4, 190), (4, 185.5), (3.25, "—")}, "Weight and length pairs")
+            if history[0] in result:
+                require(result[history[0]][1:] == [("2025-12", 1, 2.75, 20, 5.4), ("2026-01", 1, 1, 10, 2.5)],
+                        "Output month, consumption, count or length")
+                require(result[history[1]][1:] == [("2025-12-31", "4", 2.75, 20, 5.4),
+                                                   ("2026-01-01", "6", 1, 10, 2.5)], "Input duplicated or cutoff ignored")
+                require(result[history[2]][1:] == [("2025-12-31", "4", 25, 12, 3),
+                                                   ("2025-12-31", "4", 30, 8, 2.4),
+                                                   ("2026-01-01", "6", 25, 10, 2.5)], "Output sizes or units")
+                require(result[history[3]][1:] == [("2026-01-01", "7", "1", 0.25),
+                                                   ("2026-01-01", "7", "2", 0.25)], "Missing output must stay separate")
+            else:
+                print("SKIP historical output sheets in legacy desktop sample")
         return result
     finally:
         book.close()
@@ -331,7 +346,7 @@ def main(folder, excel=None):
     if excel is not None and not any(path.exists() for path in trials):
         trials = []
         print("SKIP trial workbooks absent in legacy desktop sample bundle")
-    checked = {path.name: verify_trial(path) for path in trials}
+    checked = {path.name: verify_trial(path, allow_legacy=excel is not None) for path in trials}
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         result = excel or root / "calc"
@@ -344,7 +359,7 @@ def main(folder, excel=None):
             require(not result.samefile(folder), "Use the directory of Excel copies")
         editor = "Excel" if excel else "Calc"
         for name, before in checked.items():
-            require(verify_trial(result / name) == before, f"{editor} changed {name}")
+            require(verify_trial(result / name, allow_legacy=excel is not None) == before, f"{editor} changed {name}")
             print(f"PASS Android XLSX and {editor} {name} all cells and numeric controls")
         converted = verify_materials([result / p.name for p in materials])
         for i, (before, after) in enumerate(zip(carried, converted)):

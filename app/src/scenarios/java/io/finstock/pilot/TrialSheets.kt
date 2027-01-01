@@ -21,8 +21,10 @@ internal suspend fun trialSheets(context:Context):Map<String,Snapshot> {
         check(db.exportAll().sheets==initial.sheets)
         db.journal().setup(Profile(),legacyWallets[0])
         val before=db.exportAll()
-        val source="ПНД Белая\n13см45мк 300р/кг 4кг(190м);4кг(185,5м);3,25кг"
-        val notebook=db.migrate(context,source,false,options)
+        val source="ПНД Белая\n13см45мк 300р/кг 4кг(190м);4кг(185,5м);3,25кг"+
+            "\n31.12.2025\n13см45мк 2,75кг (12шт.25см;8шт.30см)\n1.1.2026\n13см45мк 1кг (10шт.25см)"+
+            "\n0,25кг+0,25кг\n31.12.2026\n13см45мк 1кг (10шт.25см)"
+        val notebook=db.migrate(context,source,false,options.copy(massLines=setOf(7)))
         val rolls=MigrationForm().apply {
             result=notebook
             countLine(2,notebook.counts.getValue(2),"4;4;3,25")

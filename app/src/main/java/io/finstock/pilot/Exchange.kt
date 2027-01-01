@@ -56,10 +56,17 @@ object Exchange {
     private val trialAmount=Regex("""[+-]?[0-9]{1,17}(?:[.,][0-9]{1,2})?""")
     private val rollMeasure=Regex("""[0-9]{1,15}(?:[.,][0-9]{1,12})?""")
     private val accountAmounts=setOf("Остаток в пробе","Введено","Отклонение")
+    private val productionMeasures=mapOf(
+        "Выпуск по месяцам" to setOf("Записей","Расход, кг","Выпуск, шт","Без припусков, м"),
+        "Выпуск по строкам" to setOf("Расход, кг","Выпуск, шт","Без припусков, м"),
+        "Изделия по размерам" to setOf("Длина, см","Выпуск, шт","Без припусков, м"),
+        "Выпуск неизвестен" to setOf("Расход, кг")
+    )
     internal fun reportNumber(table:TableData,column:Int,value:String):String? {
         val header=table.columns[column]
         if(numeric(header,value)) return value
-        val measure=table.name=="Рулоны" && (header=="Вес, кг" || header=="Длина, м")
+        val measure=productionMeasures[table.name]?.contains(header)==true ||
+            table.name=="Рулоны" && (header=="Вес, кг" || header=="Длина, м")
         val amount=table.name=="Счета" && header in accountAmounts ||
             table.name=="Займы" && (header=="Остаток в пробе, ₽" || header=="Введено, ₽")
         if(!measure && !amount) return null
@@ -124,7 +131,7 @@ object Exchange {
                             val number=if(report && i>0 && n>1 && value!=null) reportNumber(t,j,value) else null
                             if(value==null) append("""<c r="$ref"/>""")
                             else if(number!=null) {
-                                val style=if(t.columns[j]=="Минуты" || t.columns[j]=="Количество" || t.name=="Рулоны") "" else " s=\"3\""
+                                val style=if(t.columns[j]=="Минуты" || t.columns[j]=="Количество" || t.name=="Рулоны" || t.name in productionMeasures) "" else " s=\"3\""
                                 append("""<c r="$ref"$style t="n"><v>$number</v></c>""")
                             }
                             else append("""<c r="$ref"$textStyle t="inlineStr"><is><t xml:space="preserve">${safe(if(!report && i>0 && n>1) encodeText(value) else value)}</t></is></c>""")
