@@ -94,3 +94,23 @@ internal fun TrialExport(enabled:Boolean,launch:()->Unit) {
     ToggleLabel("Ведомость пробы содержит остатки, названия, долги или историю выпуска. Файл будет без пароля",consent) {consent=it}
     OutlinedButton({consent=false;launch()},enabled=enabled && consent) {Text("Ведомость пробы в Excel")}
 }
+
+// A report is an observation, never a candidate for db.replace. Only compare
+// the visible report values. Neither a raw source nor a backup is required.
+internal suspend fun PilotDb.compareTrialReport(form:MigrationForm,selected:MigrationTrial,bytes:ByteArray):String {
+    fun validate() {
+        if(form.result!==selected || selected.trial.same || form.retry || form.pendingRub)
+            throw ImportIssue("Проба изменилась. Пересчитайте ведомость и повторите сверку.")
+    }
+    validate()
+    val expected=form.trialReport()
+    Exchange.checkReport(bytes,expected)
+    if(exportAll().sheets!=selected.trial.original.sheets)
+        throw ImportIssue("Журнал изменился. Повторите пробу перед сверкой файла.")
+    validate()
+    val checks=form.coverage()
+    return "Ведомость совпадает с пробой на "+dateLabel(selected.cutoff)+" · листов данных "+expected.sheets.size+
+        ".\nКонтроль остатков · совпало "+checks.matched+" из "+checks.total+
+        " · без ввода "+checks.missing+" · расхождений "+checks.errors+
+        ".\nСравнены только поля ведомости. Сверьте исходные остатки и пропуски отдельно. Журнал не изменён."
+}

@@ -221,6 +221,7 @@ object Exchange {
                 number!=null -> if(number.toBigDecimal().compareTo(actual.toBigDecimal())==0) continue else "другое число"
                 text==actual -> continue
                 row==0 -> "другой заголовок"
+                table.name=="Итоги" && table.columns.size==2 -> "сверьте параметры пробы и контрольные значения"
                 table.name=="Итоги" && row==1 -> "сверьте период, оценку, фильтры, группировку и сортировку"
                 else -> "другое значение"
             }
@@ -374,13 +375,15 @@ object Exchange {
         val fifteen=info.firstOrNull()?.firstOrNull()=="FinStock-15.1"
         val encoded=info.firstOrNull()?.firstOrNull()==FORMAT
         if(expected!=null) {
+            val trial=expected.sheets.firstOrNull()?.columns==listOf("Показатель","Значение")
             if(info.firstOrNull()?.firstOrNull()!="Отчёт") throw ImportIssue("Для сверки нужен отчёт Excel. Полную книгу проверяйте отдельно.")
             if(info.first().size!=3 || info.first()[2]!="Строк" || info.size!=expected.sheets.size+1)
-                throw ImportIssue("Проверьте состав отчёта и выбранного клиента")
+                throw ImportIssue(if(trial) "Проверьте состав пробной ведомости и источник данных" else "Проверьте состав отчёта и выбранного клиента")
             expected.sheets.forEachIndexed {i,t->
                 val line=info[i+1]
                 if(line.size!=3 || line[1]!=t.name) throw ImportIssue("Лист "+(i+2)+" · ожидается "+t.name)
-                if(line[2]!=t.rows.size.toString()) throw ImportIssue(t.name+" · в журнале строк "+t.rows.size+". Сверьте период и клиента.")
+                if(line[2]!=t.rows.size.toString()) throw ImportIssue(if(trial) t.name+" · в пробе строк "+t.rows.size+". Сверьте источник и дату среза."
+                    else t.name+" · в журнале строк "+t.rows.size+". Сверьте период и клиента.")
             }
         } else if(!legacy && !previous && !fourteen && !fifteen && !encoded && info.firstOrNull()?.firstOrNull()!="FinStock-16.1")
             throw ImportIssue("Нужна полная книга FinStock "+FORMAT)

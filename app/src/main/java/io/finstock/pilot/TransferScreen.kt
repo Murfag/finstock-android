@@ -27,6 +27,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
     var transferCheck by remember {mutableStateOf<PmTransferReview?>(null)}
     var comparison by remember {mutableStateOf<PmComparison?>(null)}
     var controls by remember {mutableStateOf<List<String>?>(null)}
+    var trialMatch by remember {mutableStateOf<String?>(null)}
     var checkFailed by remember {mutableStateOf(false)}
     var counting by remember {mutableStateOf(false)}
     var cancelPreview by remember {mutableStateOf(false)}
@@ -94,6 +95,10 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
     }
     val reportInput=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
         operation="check-report"
+        chosen(uri)
+    }
+    val trialInput=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
+        operation="compare-trial"
         chosen(uri)
     }
     val attachmentInput=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
@@ -178,6 +183,15 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                     replace=false
                     if(test.same) "Полное совпадение, загрузка не требуется" else "Пробная загрузка прошла. Текущие записи сохранены."
                 }
+                "compare-trial"->{
+                    val stage=form.result
+                    if(stage==null || preview!=stage.trial || checkFailed)
+                        throw ImportIssue("Сначала откройте пробную ведомость и повторите сверку.")
+                    trialMatch=withContext(Dispatchers.IO) {
+                        db.compareTrialReport(form,stage,read(uri))
+                    }
+                    ""
+                }
                 "trial-report"->{
                     val stage=form.result
                     if(stage==null || preview!=stage.trial || checkFailed)
@@ -246,6 +260,14 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         }
     }
     BackHandler {leave()}
+    trialMatch?.let {summary->
+        AlertDialog(
+            onDismissRequest={trialMatch=null},
+            title={Text("Сверка файла завершена")},
+            text={Text(summary)},
+            confirmButton={TextButton({trialMatch=null}) {Text("К пробе")}}
+        )
+    }
     if(cancelPreview) AlertDialog(
         onDismissRequest={cancelPreview=false},
         title={Text("Закрыть сверку без загрузки?")},
@@ -326,6 +348,10 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                     operation="trial-report"
                     excel.launch("FinStock-trial-"+prepared.cutoff+".xlsx")
                 }
+            }
+            OutlinedButton({trialInput.launch(arrayOf("*/*"))},
+                enabled=!checkFailed && !form.pendingRub && preview==prepared.trial) {
+                Text("Сверить Excel с этой пробой")
             }
             if(checkFailed) Text("Проверка не завершена. Повторите её или закройте сверку и откройте файл заново.",
                 color=MaterialTheme.colorScheme.error)

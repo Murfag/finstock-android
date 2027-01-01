@@ -1854,4 +1854,60 @@ class MigrationDbTest {
         check(notebookOutputSheets(listOf(item.copy(type=REVIEW))).isEmpty())
         check(runCatching {notebookOutputSheets(listOf(item.copy(note="")))}.exceptionOrNull() is ImportIssue)
     }
+
+    @Test fun trialComparisonDistinguishesAnUnmatchedBalanceFromAnEditedWorkbook()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            val before=db.exportAll()
+            val stage=db.migrate(context,financeLoanSample,true,opts)
+            val form=MigrationForm().apply {
+                pm=true
+                result=stage
+                compareBalance("11","9000,01")
+            }
+            check(form.hasDifferences())
+            val book=form.trialReport()
+            val bytes=Exchange.write(book,true)
+            val message=db.compareTrialReport(form,stage,bytes)
+            check("Ведомость совпадает с пробой" in message && "расхождений 1" in message)
+            check(!form.readyToApply() && !form.approved)
+            val edited=book.copy(sheets=book.sheets.map {t->
+                if(t.name!="Счета") t else t.copy(rows=t.rows.map {row->
+                    row.mapIndexed {i,value->if(i==4) "9000,02" else value}
+                })
+            })
+            val failure=runCatching {db.compareTrialReport(form,stage,Exchange.write(edited,true))}.exceptionOrNull()
+            check(failure is ImportIssue && "Счета · E2" in failure.detail && "другое число" in failure.detail)
+            check(runCatching {db.compareTrialReport(form,stage,Exchange.write(stage.trial.next))}.exceptionOrNull() is ImportIssue)
+            form.compareBalance("11","9000,02")
+            check(runCatching {db.compareTrialReport(form,stage,bytes)}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll().sheets==before.sheets && !form.approved)
+        }
+    }
+
+    @Test fun trialComparisonRejectsSwappedRollLengthsAndChangedSourceProfile()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val source="ПНД Белая\n13см45мк 300р/кг 4кг(190м);3кг(185м)"
+            val stage=db.migrate(context,source,false,opts)
+            val form=MigrationForm().apply {result=stage}
+            val book=form.trialReport()
+            val original=Exchange.write(book,true)
+            val match=db.compareTrialReport(form,stage,original)
+            check("без ввода 1" in match && !form.approved)
+            val edited=book.copy(sheets=book.sheets.map {t->
+                if(t.name!="Рулоны") t else t.copy(rows=t.rows.mapIndexed {i,row->row.dropLast(1)+t.rows[1-i].last()})
+            })
+            val issue=runCatching {db.compareTrialReport(form,stage,Exchange.write(edited,true))}.exceptionOrNull()
+            check(issue is ImportIssue && "Рулоны · D2" in issue.detail)
+            form.beginTrial()
+            check(runCatching {db.compareTrialReport(form,stage,original)}.exceptionOrNull() is ImportIssue)
+            form.retry=false
+            val entry=Draft(kind=0,wallet="card",amount="3",label="Проверка",day="2026-12-12")
+            check(db.journal().commit(entry))
+            val changed=db.exportAll()
+            val stale=runCatching {db.compareTrialReport(form,stage,original)}.exceptionOrNull()
+            check(stale is ImportIssue && "Журнал изменился" in stale.detail)
+            check(db.exportAll().sheets==changed.sheets && db.stockDao().items().isEmpty())
+        }
+    }
 }
