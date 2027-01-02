@@ -3430,4 +3430,43 @@ class JournalScreenTest {
             check(state.basis.isEmpty() && state.latest.single()==bill && state.book.live.isEmpty())
         }
     }
+
+    @Test fun processScreenKeepsTheDraftWhenCopyingAPublishedVersion() {
+        prepareBatch()
+        val db=(ui.activity.application as PilotApplication).db
+        val pending=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.recipeDao()
+            val first=dao.versions().single()
+            val draft=ProcessPlan(first.copy(name="Сборка с запасом"),dao.rules(first.id,1).map {
+                if(it.role==INPUT) it.copy(formula="3") else it
+            })
+            dao.save(draft,db.stockDao().snapshot(db.catalogDao().catalog()),"s","1",true)
+            requireNotNull(dao.readDraft(first.id))
+        }
+        click("Настройки")
+        tapBatch("Производство")
+        tapBatch("Моя сборка · версия 1")
+        revealBatch("Открыть черновик")
+        ui.onNodeWithText("Сохранить новую версию").assertDoesNotExist()
+        ui.onNodeWithText("Сохранить черновик").assertDoesNotExist()
+        tapBatch("Создать копию")
+        tapBatch("Сохранить новую версию")
+        revealBatch("Моя сборка · копия · версия 1")
+        tapBatch("Моя сборка · версия 1")
+        tapBatch("Открыть черновик")
+        revealBatch("Черновик процесса")
+        revealBatch("Сборка с запасом")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.recipeDao().readDraft("p")==pending)
+        }
+        tapBatch("Сохранить новую версию")
+        revealBatch("Сборка с запасом · версия 2")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.recipeDao()
+            check(dao.readDraft("p")==null)
+            check(dao.rules("p",2).single {it.role==INPUT}.formula=="3")
+            check(dao.rules("p",1).single {it.role==INPUT}.formula=="2")
+            check(db.workshopDao().batches().single().version==1)
+        }
+    }
 }

@@ -32,7 +32,7 @@ class RecipeDbTest {
             check(kg.evaluate("2000",stock,"s").first().purchase.label()=="27,41")
             val dao=db.recipeDao()
             dao.save(p,stock,"s","2000",true)
-            dao.save(p,stock,"s","2000",false)
+            requireNotNull(dao.readDraft("cut")).let {dao.save(it,stock,"s","2000",false,it)}
             val original=dao.versions().single()
             dao.save(kg.copy(template=original),stock,"s","2000",false)
             check(dao.versions().map { it.version }==listOf(2,1))
@@ -51,7 +51,7 @@ class RecipeDbTest {
             check(target=="шт")
             dao.save(p,stock,"s","20",true)
             check(dao.matching(target).isEmpty())
-            dao.save(p,stock,"s","20",false)
+            requireNotNull(dao.readDraft("cut")).let {dao.save(it,stock,"s","20",false,it)}
             val first=dao.matching(target).single()
             check(first.id=="cut" && dao.matching("м").isEmpty())
             val second=p.copy(template=p.template.copy(id="other",name="Запасной"))
@@ -60,7 +60,7 @@ class RecipeDbTest {
             val updated=p.copy(template=first,rules=p.rules.map {if(it.role==OUTPUT) it.copy(variant="тара") else it})
             dao.save(updated,stock,"s","20",true)
             check(dao.matching(target).size==2)
-            dao.save(updated,stock,"s","20",false)
+            requireNotNull(dao.readDraft("cut")).let {dao.save(it,stock,"s","20",false,it)}
             check(dao.matching(target).single().id=="other")
             check(dao.matching("тара").single().version==2)
             check(dao.versions().contains(first))
@@ -82,5 +82,80 @@ class RecipeDbTest {
         for(bad in listOf("масса+штук","qty/0","java.lang.Runtime","1+","(".repeat(18)+"1"+")".repeat(18)))
             check(runCatching { Formulas(fields,measures,"5").value(bad,"кг") }.isFailure)
         check(runCatching { Formulas(listOf(FormulaField("a","b"),FormulaField("b","a")),measures,"2").validate() }.isFailure)
+    }
+
+    @Test fun publishingAnotherVersionCannotEraseAnUnfinishedProcess()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dao=db.recipeDao()
+            val p=example("cut")
+            dao.save(p,stock,"s","10",false)
+            val first=dao.matching("шт").single()
+            val edit=p.copy(template=first)
+            val draft=edit.copy(rules=edit.rules.dropLast(1))
+            dao.save(draft,stock,"s","10",true)
+            val stored=requireNotNull(dao.readDraft("cut"))
+            for(asDraft in listOf(false,true)) {
+                check(runCatching {dao.save(edit,stock,"s","10",asDraft)}.exceptionOrNull() is RecipeDraftChanged)
+                check(dao.readDraft("cut")==stored && dao.versions().size==2)
+            }
+            check(runCatching {dao.save(stored,stock,"s","10",false,stored)}.isFailure)
+            check(dao.readDraft("cut")==stored && dao.matching("шт").single()==first)
+            val completed=stored.copy(rules=stored.rules+edit.rules.last())
+            dao.save(completed,stock,"s","10",false,stored)
+            check(dao.readDraft("cut")==null && dao.versions().map {it.version}==listOf(2,1))
+            check(dao.rules("cut",1).last().role==OUTPUT)
+        }
+    }
+
+    @Test fun twoStageDraftComparesRulesEvenWithTheSameHeader()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dao=db.recipeDao()
+            val plan=example("packing")
+            val filled=plan.copy(rules=plan.rules.map {if(it.unit=="л") it.copy(formula="1") else it})
+            dao.save(filled,stock,"s","10",true)
+            val first=requireNotNull(dao.readDraft("packing"))
+            val modified=first.copy(rules=first.rules.map {
+                if(it.name=="Этикетка") it.copy(formula="2") else it
+            })
+            dao.save(modified,stock,"s","10",true,first)
+            val latest=requireNotNull(dao.readDraft("packing"))
+            check(latest.template==first.template && latest.rules!=first.rules)
+            for(asDraft in listOf(true,false)) {
+                check(runCatching {dao.save(first,stock,"s","10",asDraft,first)}.exceptionOrNull() is RecipeDraftChanged)
+                check(dao.readDraft("packing")==latest)
+            }
+            dao.save(latest,stock,"s","10",false,latest)
+            val recipe=dao.versions().single()
+            val reopened=ProcessPlan(recipe,dao.rules(recipe.id,recipe.version))
+            check(reopened.evaluate("10",stock,"s").single {it.rule.name=="Этикетка"}.need.label()=="20")
+            check(runCatching {dao.save(latest,stock,"s","10",true,latest)}.exceptionOrNull() is RecipeDraftChanged)
+            check(dao.readDraft("packing")==null)
+        }
+    }
+
+    @Test fun copyingADraftCreatesAnIndependentVersionAndKeepsTheOriginal()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dao=db.recipeDao()
+            dao.save(example("cut"),stock,"s","20",true)
+            val opened=requireNotNull(dao.readDraft("cut"))
+            val copy=opened.copy(template=opened.template.copy(id="new",name="Копия",draft=false))
+            dao.save(copy,stock,"s","20",false)
+            check(dao.rules("new",1).size==opened.rules.size)
+            check(dao.rules("new",1).all {it.recipe=="new" && it.version==1})
+            check(dao.readDraft("cut")==opened && dao.matching("шт").single().id=="new")
+        }
+    }
+
+    @Test fun historicalVersionCannotBecomeACurrentDraftByAccident()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dao=db.recipeDao()
+            val p=example("cut")
+            dao.save(p,stock,"s","20",false)
+            val old=p.copy(template=dao.versions().single())
+            dao.save(old,stock,"s","20",false)
+            for(stale in listOf(p,old)) for(asDraft in listOf(true,false))
+                check(runCatching {dao.save(stale,stock,"s","20",asDraft)}.isFailure)
+            check(dao.readDraft("cut")==null && dao.versions().map {it.version}==listOf(2,1))
+        }
     }
 }

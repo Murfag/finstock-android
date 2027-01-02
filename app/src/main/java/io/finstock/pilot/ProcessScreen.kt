@@ -56,6 +56,7 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
     var suggested by remember {mutableStateOf(emptyList<Recipe>())}
     var automatic by remember {mutableStateOf(false)}
     var plan by remember {mutableStateOf<ProcessPlan?>(null)}
+    var openedDraft by remember {mutableStateOf<ProcessPlan?>(null)}
     var qty by remember {mutableStateOf(amount)}
     var order by remember {mutableStateOf(orderId)}
     var place by remember {mutableStateOf("")}
@@ -96,8 +97,23 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
         busy=true
         scope.launch {
             try {problem="";block()}
+            catch(e:kotlinx.coroutines.CancellationException) {throw e}
+            catch(_:RecipeDraftChanged) {
+                problem="Черновик изменился. Сохраните правки как копию или заново откройте черновик."
+            }
             catch(_:Exception) {problem="Проверьте версию, параметры и позиции. На каждом этапе нужны материал и выход."}
             finally {busy=false}
+        }
+    }
+    fun openVersion(v:Recipe) {
+        perform {
+            val source=if(v.draft) dao.readDraft(v.id) ?: throw RecipeDraftChanged()
+                else ProcessPlan(v,dao.rules(v.id,v.version))
+            openedDraft=source.takeIf {v.draft}
+            automatic=false
+            dirty=false
+            rows=emptyList()
+            plan=source
         }
     }
     DisposableEffect(Unit) {
@@ -114,7 +130,7 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
         TradeScreen(db,purchase) {request=null;rows=emptyList();perform {reload()}}
         return
     }
-    fun leave() {automatic=false;plan=null;rows=emptyList();exit=false;dirty=false;order=orderId;qty=amount;problem=""}
+    fun leave() {openedDraft=null;automatic=false;plan=null;rows=emptyList();exit=false;dirty=false;order=orderId;qty=amount;problem=""}
     fun back() {
         if(busy) return
         when {
@@ -130,7 +146,7 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
         confirmButton={TextButton({leave()}) {Text("Выйти")}},dismissButton={TextButton({exit=false}) {Text("Вернуться")}})
     val p=plan
     val current=selection
-    key(p?.template?.id,current!=null,rows.isNotEmpty()) {
+    key(p?.template?.id,p?.template?.version,current!=null,rows.isNotEmpty()) {
         Sheet {
             TextButton({back()}) {Text("Назад")}
             if(problem.isNotEmpty()) Text(problem,color=MaterialTheme.colorScheme.error)
@@ -145,7 +161,7 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
                 Text("Производство",style=MaterialTheme.typography.headlineSmall)
                 if(suggested.isNotEmpty()) {
                     Text("Выпускают позицию заказа",style=MaterialTheme.typography.titleMedium)
-                    for(v in suggested) TextButton({perform {plan=ProcessPlan(v,dao.rules(v.id,v.version))}}) {
+                    for(v in suggested) TextButton({openVersion(v)}) {
                         Text(v.name+" · версия "+v.version)
                     }
                 } else if(requested!=null) Text("Нет сохранённых процессов с таким выходом")
@@ -157,7 +173,7 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
                 }
                 if(versions.any {it !in suggested}) Text("Мои версии",style=MaterialTheme.typography.titleMedium)
                 for(v in versions.filterNot {it in suggested}) {
-                    TextButton({perform {plan=ProcessPlan(v,dao.rules(v.id,v.version))}}) {
+                    TextButton({openVersion(v)}) {
                         Text(v.name+" · "+if(v.draft) "черновик" else "версия "+v.version)
                     }
                 }
@@ -214,7 +230,19 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
                 TextButton({leave()}) {Text("Выбрать другой процесс")}
             }
             val h=p.template
-            Text(if(h.version==0) "Шаблон" else "Версия "+h.version,style=MaterialTheme.typography.titleLarge)
+            val otherDraft=versions.firstOrNull {it.id==h.id && it.draft && !h.draft}
+            val historical=h.version>0 && versions.any {it.id==h.id && it.version>h.version}
+            Text(when {
+                h.draft->"Черновик процесса"
+                h.version==0->"Шаблон"
+                else->"Версия "+h.version
+            },style=MaterialTheme.typography.titleLarge)
+            if(otherDraft!=null) {
+                Text("У процесса уже есть черновик. Чтобы сохранить оба варианта, создайте копию.")
+                if(!dirty) TextButton({openVersion(otherDraft)}) {Text("Открыть черновик")}
+            } else if(historical) {
+                Text("Есть более новая версия. Сохранить изменения можно в копии.")
+            }
             Field(h.name,"Процесс") {update(p.copy(template=h.copy(name=it)))}
             Field(h.comment,"Примечание") {update(p.copy(template=h.copy(comment=it)))}
             val places=s.places.filterNot {it.archived}
@@ -252,11 +280,17 @@ fun ProcessScreen(db:PilotDb,orderId:String="",amount:String="1",requestedVarian
             }
             fun save(draft:Boolean) {
                 if(!draft && checkPlan()==null) return
-                perform {dao.save(p,s,place,qty,draft);reload();leave()}
+                perform {dao.save(p,s,place,qty,draft,openedDraft);reload();leave()}
             }
-            Button({save(false)}) {Text("Сохранить новую версию")}
-            OutlinedButton({save(true)}) {Text("Сохранить черновик")}
-            TextButton({update(p.copy(template=h.copy(id=uid(),version=0,name=h.name+" · копия")))}) {Text("Создать копию")}
+            if(otherDraft==null && !historical) {
+                Button({save(false)}) {Text("Сохранить новую версию")}
+                OutlinedButton({save(true)}) {Text("Сохранить черновик")}
+            }
+            TextButton({
+                openedDraft=null
+                automatic=false
+                update(p.copy(template=h.copy(id=uid(),version=0,name=h.name+" · копия",draft=false)))
+            }) {Text("Создать копию")}
             if(problem.isNotBlank()) Text(problem,color=MaterialTheme.colorScheme.error)
         }
     }

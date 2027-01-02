@@ -124,17 +124,34 @@ abstract class RecipeDao {
     @Insert protected abstract suspend fun addRecipe(row:Recipe)
     @Insert protected abstract suspend fun addRules(rows:List<Rule>)
     @Query("DELETE FROM Recipe WHERE id=:id AND version=0 AND draft=1") protected abstract suspend fun clearDraft(id:String)
+    @Query("SELECT * FROM Recipe WHERE id=:id AND version=0 AND draft=1")
+    protected abstract suspend fun draftHeader(id:String):Recipe?
+
     @Transaction
-    open suspend fun save(plan:ProcessPlan,stock:Stock,place:String,qty:String,draft:Boolean) {
+    open suspend fun readDraft(id:String):ProcessPlan? {
+        val header=draftHeader(id) ?: return null
+        return ProcessPlan(header,rules(id,0))
+    }
+
+    // A draft has a fixed key (id,0). The header alone cannot distinguish
+    // edits to stages, formulas or their order. Compare the full saved copy
+    // before deleting it, even when publishing from the order screen.
+    @Transaction
+    open suspend fun save(plan:ProcessPlan,stock:Stock,place:String,qty:String,draft:Boolean,
+                          openedDraft:ProcessPlan?=null) {
         val original=plan.template
         require(original.name.isNotBlank() && plan.rules.size<=128)
-        val version=if(draft) 0 else (versions().filter { it.id==original.id }.maxOfOrNull { it.version } ?: 0)+1
-        if(!draft) {
-            require(original.version==0 || original.version==version-1)
-            plan.evaluate(qty,stock,place)
-        }
-        clearDraft(original.id)
+        val current=readDraft(original.id)
+        if(current!=openedDraft || original.draft!=(openedDraft!=null)) throw RecipeDraftChanged()
+        val latest=versions().filter { it.id==original.id }.maxOfOrNull { it.version } ?: 0
+        if(openedDraft!=null) require(original.version==0)
+        else require(original.version==latest)
+        val version=if(draft) 0 else latest+1
+        if(!draft) plan.evaluate(qty,stock,place)
+        if(current!=null) clearDraft(original.id)
         addRecipe(original.copy(version=version,draft=draft))
         addRules(plan.rules.mapIndexed { i,r->r.copy(recipe=original.id,version=version,position=i) })
     }
 }
+
+internal class RecipeDraftChanged:IllegalStateException()
