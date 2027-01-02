@@ -526,7 +526,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         Field(to,"По") {to=it;consent=false}
         if(!amountsOnly) Choice("Оценка",method,methods,{it}) {method=it;consent=false}
         val clients by rememberLoad<Map<String,String>>(db,visible,trial) {
-            if(visible) db.reportBuyers() else emptyMap()
+            if(visible) withContext(Dispatchers.IO) {db.reportBuyers()} else emptyMap()
         }
         val names=clients.orEmpty()
         val duplicates=remember(names) {names.values.groupingBy {it.trim().lowercase()}.eachCount()}
