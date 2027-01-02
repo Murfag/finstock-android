@@ -121,6 +121,26 @@ internal fun archiveWeights(text:String):List<java.math.BigDecimal> {
     }.getOrDefault(emptyList())
 }
 
+// Allow a proposed edit only for a dated list with an explicit kilogram
+// marker. The edited row must still pass the ordinary consumption review.
+private const val CHECK_UNITS="Уточните единицы веса рулонов"
+private val possibleWeight=Regex("""($NUM)\s*(кг)?""",RegexOption.IGNORE_CASE)
+private fun missingUnits(value:String):UsageChoice? {
+    if('+' !in value) return null
+    val size=dimensions.find(value)
+    if(size!=null && (size.range.first!=0 || materialSize(size.value)==null)) return null
+    val body=if(size==null) value else value.drop(size.range.last+1)
+    val parts=body.split('+').map {possibleWeight.matchEntire(it.trim()) ?: return null}
+    val labelled=parts.count {it.groupValues[2].isNotEmpty()}
+    if(labelled==0 || labelled==parts.size) return null
+    val prefix=if(size==null) "" else size.value+" "
+    val corrected=prefix+parts.joinToString(" + ") {it.groupValues[1]+" кг"}
+    if(corrected.length>4096) return null
+    val weights=archiveWeights(corrected)
+    if(weights.size!=parts.size) return null
+    return UsageChoice("Указать кг у всех · "+weights.size+" рул. · "+weights.reduce {a,b->a+b}.label()+" кг",corrected)
+}
+
 private fun weightSummary(weights:List<java.math.BigDecimal>)=
     weights.size.toString()+" экз. · "+weights.joinToString(" + ") {it.label()}+" кг · всего "+
         weights.reduce {a,b->a+b}.label()+" кг"
@@ -155,6 +175,7 @@ private fun outputHistory(line:Int,source:String,t:String,day:String,product:Str
         day.isBlank()->"Нужна дата выпуска"
         product.isBlank()->"Нет подтверждённых размеров материала"
         tail->"Сверьте расход и остаток отдельно"
+        missingUnits(t)!=null->CHECK_UNITS+" · "+product
         masses.size!=1->"Уточните массу каждого рулона и его выход"
         parts.isEmpty()->"Не указан фактический выпуск"
         leftover.isNotEmpty()->"Проверьте знак, единицы и дополнительные данные"
@@ -314,14 +335,33 @@ private fun referenceReview(line:String,price:MatchResult):RollReview? {
 }
 
 internal fun rollReview(row:SourceRow,value:String):RollReview? {
-    if(row.type!=REVIEW || row.day.isNotBlank()) return null
+    if(row.type!=REVIEW) return null
     val line=cleanNote(value)
+    if(row.day.isNotBlank()) {
+        if(!row.note.startsWith(CHECK_UNITS+" · ")) return null
+        val choice=missingUnits(line) ?: return null
+        return RollReview("Проверьте отдельные веса · "+choice.corrected+
+            ". Если все значения указаны в килограммах, дополните строку. Затем отдельно подтвердите фактический расход.",
+            listOf(choice))
+    }
     val size=dimensions.find(line) ?: return null
     val price=asking.find(line,size.range.last+1) ?: return null
     if(row.note.startsWith(RATE_PAIR)) return referenceReview(line,price)
     if(!row.note.startsWith(CHOOSE_FILM) || !labelledRoll(line.take(size.range.first)) || line.length>4092) return null
     val options=listOf("ПНД","ПВД").map {material->UsageChoice("Материал · "+material,material+" "+line)}
     return RollReview("Материал не указан в подписи. Выберите его по документу или исправьте строку вручную.",options)
+}
+
+// A damaged size heading ends the previous film. Lengths after the
+// weight belong to the produced bags and must not clear a valid heading.
+private val sizeMarker=Regex("""(?:[сc][мm]|[мm][кk])""",RegexOption.IGNORE_CASE)
+private val runStart=Regex("""кг|шт|\(""",RegexOption.IGNORE_CASE)
+private fun brokenSize(value:String,spec:MatchResult?):Boolean {
+    val start=runStart.find(value)?.range?.first ?: value.length
+    val prefix=value.take(start)
+    if(spec==null) return sizeMarker.containsMatchIn(prefix)
+    return spec.range.first!=0 || materialSize(spec.value)==null ||
+        sizeMarker.containsMatchIn(prefix.drop(spec.range.last+1))
 }
 
 fun notebook(raw:String,year:Int?,ignored:Set<Int> = emptySet()):List<NoteRow> {
@@ -371,14 +411,12 @@ fun notebook(raw:String,year:Int?,ignored:Set<Int> = emptySet()):List<NoteRow> {
                 product=""
                 result.add(NoteRow(pos,source,GUIDE,issue=if(settingsLine.containsMatchIn(t)) SHOP_SETTINGS else "Справочная запись"))
             } else {
-                if(spec!=null) {
-                    if(spec.range.first!=0 || materialSize(spec.value)==null) {
-                        product=""
-                        result.add(NoteRow(pos,source,REVIEW,day,issue="Проверьте ширину и толщину в начале строки"))
-                        continue
-                    }
-                    product=if(pos in ignored) "" else spec.value
+                if(brokenSize(t,spec)) {
+                    product=""
+                    result.add(NoteRow(pos,source,REVIEW,day,issue="Проверьте ширину и толщину в начале строки"))
+                    continue
                 }
+                if(spec!=null) product=if(pos in ignored) "" else spec.value
                 result.add(outputHistory(pos,source,t,day,product))
             }
             continue

@@ -2985,4 +2985,60 @@ class MigrationDbTest {
             check(db.stockDao().items().map {number(it.initial).intValueExact()}.sorted()==listOf(70,70,70,71))
         }
     }
+
+    @Test fun repairedUnitListExportsEveryRollOnlyAfterSeparateConfirmation()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val raw="06.07\n16см55мк\n3кг+1,75+3"
+            val original=db.migrate(context,raw,false,opts)
+            val row=original.archive.single {it.line==3}
+            val edit=requireNotNull(rollReview(row,row.raw)).choices.single().corrected
+            check(original.massReadings.isEmpty() && notebookOutputSheets(original.archive).isEmpty())
+            val options=opts.copy(edits=mapOf(3 to edit))
+            val preview=db.migrate(context,raw,false,options)
+            val weights=preview.massReadings.getValue(3)
+            check(weights.weights==listOf("3","1,75","3"))
+            check(preview.archive.last().type==REVIEW && notebookOutputSheets(preview.archive).isEmpty())
+            val approved=options.copy(confirmedMass=preview.massReadings)
+            val trial=db.migrate(context,raw,false,approved)
+            val archived=trial.archive.last()
+            check(archived.type==MASS_ARCHIVE && archived.raw==row.raw && archived.note.endsWith(edit))
+            val output=notebookOutputSheets(trial.archive)
+            val rolls=output.single {it.name=="Выпуск неизвестен"}.rows
+            check(rolls.map {it[2]}==listOf("1","2","3"))
+            check(rolls.map {requireNotNull(it[3]).toBigDecimal().label()}==weights.weights)
+            val usage=filmUsage(trial.archive).single()
+            check(usage.missingRolls==3 && usage.total.label()=="7,75" && usage.pieces==null)
+            check(usage.size==MaterialSize("16","55"))
+            db.checkMigration(context,trial,raw,false,approved)
+            check(db.exportAll().sheets==before.sheets)
+            db.replace(trial.trial)
+            val round=Exchange.read(Exchange.write(db.exportAll()))
+            check(round.sheets.filter {it.name!="SourceRow"}==before.sheets.filter {it.name!="SourceRow"})
+            check(db.migrate(context,raw,false,opts).trial.same)
+        } finally {db.close()}
+    }
+
+    @Test fun brokenHeadingCannotCarryOldApprovalIntoAnotherRollGroup()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
+        try {
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="06.07\n16см55мк\n17см\n3кг+2кг\n2кг(30шт.22см)"
+            val original=db.migrate(context,raw,false,opts)
+            check(original.massReadings.isEmpty() && notebookOutputSheets(original.archive).isEmpty())
+            val patched=opts.copy(edits=mapOf(3 to "17см60мк"))
+            val first=db.migrate(context,raw,false,patched)
+            val agreed=patched.copy(confirmedMass=first.massReadings)
+            val usage=filmUsage(db.migrate(context,raw,false,agreed).archive).single()
+            check(usage.size==MaterialSize("17","60") && usage.total.label()=="7" && usage.pieces==30L)
+            for(edits in listOf(emptyMap(),mapOf(3 to "18см60мк"))) {
+                val next=db.migrate(context,raw,false,agreed.copy(edits=edits))
+                check(next.archive.single {it.line==4}.type==REVIEW)
+                check(archivedMassTotals(next.archive).isEmpty())
+            }
+            check(db.stockDao().places().isEmpty())
+        } finally {db.close()}
+    }
 }

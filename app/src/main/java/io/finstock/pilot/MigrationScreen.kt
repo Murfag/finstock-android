@@ -548,7 +548,7 @@ fun ReviewSources(form:MigrationForm,recheck:()->Unit,close:()->Unit,db:PilotDb?
                     }
                 }
                 for(option in variants) OutlinedButton({
-                    form.approved=false
+                    form.clearMass(row.line)
                     form.edits=form.edits+(row.line to option.corrected)
                     form.ignored=form.ignored-row.line
                     recheck()

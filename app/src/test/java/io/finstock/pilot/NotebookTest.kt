@@ -224,4 +224,44 @@ class NotebookTest {
         check(runCatching {groups.last().corrected(2025,"2025-12-31")}.isFailure)
         check(groups.last().corrected(2024,"2024-02-29")==mapOf(12 to "29.02.2024"))
     }
+
+    @Test fun partialKilogramListRequiresAnEditBeforeConsumptionReview() {
+        val raw="02.03\n11,5см 65мк 2,5кг + 2.5 + 1"
+        val line=notebook(raw,2026).last()
+        check(line.type==REVIEW && line.reading("note-a","2026-04-01")==null)
+        val row=SourceRow("note-a",2,line.day,line.type,line.raw,line.issue)
+        val proposal=requireNotNull(rollReview(row,row.raw)).choices.single()
+        check(proposal.corrected=="11,5см 65мк 2,5 кг + 2.5 кг + 1 кг")
+        check("3 рул." in proposal.caption && "6 кг" in proposal.caption)
+        val fixed=notebook("02.03\n"+proposal.corrected,2026).last()
+        val reading=requireNotNull(fixed.reading(row.source,"2026-04-01"))
+        check(fixed.type==REVIEW && reading.weights==listOf("2,5","2,5","1"))
+        check(reading.width=="11,5" && reading.gauge=="65")
+        check(rollReview(row,proposal.corrected)==null)
+    }
+
+    @Test fun missingUnitsAreNeverInferredFromCountsDatesOrScrap() {
+        fun choice(value:String,header:String="10.06\n15см45мк\n"):RollReview? {
+            val line=notebook(header+value,2026).last()
+            return rollReview(SourceRow("note-a",line.line,line.day,line.type,line.raw,line.issue),line.raw)
+        }
+        val good=choice("1 + 0.25КГ + 1")
+        check(good?.choices?.single()?.corrected=="1 кг + 0.25 кг + 1 кг")
+        for(bad in listOf("2+3","2кг+3кг","2кг+0","1кг+.25","1кг+2.12345","1кг+2 4",
+            "1кг+2шт","1кг+3м","1кг+3р","1кг+2(15шт.35см)","1кг+2 остаток",
+            "1кг++3","1кг+","1кг+-3","1кг+2+3кг; склад","1кг+02.03.2026")) check(choice(bad)==null)
+        check(choice("1кг+2","10.06\n")==null)
+        check(choice("1кг+2","31.02\n15см45мк\n")==null)
+        check(choice("2кг+"+"1+".repeat(1500)+"1")==null)
+    }
+
+    @Test fun incompleteSizeHeaderStopsPreviousDimensionsUntilCorrected() {
+        for(bad in listOf("16см","17см8Омк","21cм45мк","12см 40мк 25см 80мк","55мк","0см30мк")) {
+            val raw="04.06\n14см45мк\n$bad\n4кг (27шт.20см)\n1кг+2кг\n12см40мк\n4кг(25шт.25см)\n3кг(5шт.25см)"
+            val rows=notebook(raw,2026)
+            check(rows.subList(2,5).all {it.type==REVIEW && it.product.isEmpty()})
+            check(rows.last().type==ARCHIVE && rows.last().product=="12см40мк")
+            check(rows[4].reading("note-a","2026-06-05")==null)
+        }
+    }
 }
