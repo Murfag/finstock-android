@@ -434,10 +434,47 @@ abstract class Journal {
 
     open suspend fun journalTaxes(document:String)=JournalTaxReview(document,journalTaxLinks(document))
 
+    // Test confirmation only on the latest version. A superseded confirmed
+    // bill must not reappear when its newest version is still a draft.
+    @Query("""SELECT h.* FROM TaxBill h
+              WHERE h.confirmed=1
+              AND (:priorDay BETWEEN h.start AND h.end OR :nextDay BETWEEN h.start AND h.end)
+              AND h.version=(SELECT MAX(t.version) FROM TaxBill t WHERE t.id=h.id)
+              ORDER BY h.end,h.id""")
+    protected abstract suspend fun confirmedPeriods(priorDay:String,nextDay:String):List<TaxBill>
+
+    @Transaction
+    open suspend fun reviewSourceChange(row:Draft,cancel:Boolean):JournalTaxReview {
+        require(row.kind in 0..1 && (!cancel || row.base>0))
+        val review=if(row.base>0) journalTaxes(row.document) else JournalTaxReview(row.document,emptyList())
+        if(review.locked) return review
+        val old=if(row.base==0) null else history(row.document).firstOrNull()
+        if(row.base>0 && (old==null || old.revision.voided || old.revision.version!=row.base))
+            throw TaxJournalChanged()
+        val bills=confirmedPeriods(old?.revision?.day.orEmpty(),if(cancel) "" else row.day)
+        if(bills.isEmpty()) return review
+        val rub=wallets().filter {it.currency=="RUB"}.map {it.id}.toSet()
+        val from=old?.takeIf {it.wallet in rub && it.revision.kind in 0..1}?.let {
+            PeriodSource(it.revision.day,it.revision.business,it.revision.kind,kotlin.math.abs(it.amount),
+                it.wallet,it.revision.version)
+        }
+        val to=if(cancel || row.wallet !in rub) null else
+            PeriodSource(row.day,row.business,row.kind,MoneyExpression.evaluate(row.amount),row.wallet,row.base+1)
+        val linked=review.links.mapTo(mutableSetOf()) {it.bill.id}
+        val periods=bills.mapNotNull {bill->
+            if(bill.id in linked) return@mapNotNull null
+            fun relevant(source:PeriodSource?)=source?.takeIf {it.day in bill.start..bill.end && it.business==bill.business}
+            val before=relevant(from)
+            val after=relevant(to)
+            if(before==null && after==null) null else JournalPeriod(bill,before,after)
+        }
+        return review.copy(periods=periods)
+    }
+
     @Transaction
     open suspend fun commitSourceChange(row:Draft,cancel:Boolean,seen:JournalTaxReview):Boolean {
-        require(row.base>0 && row.kind in 0..1)
-        if(seen.locked || journalTaxes(row.document)!=seen) throw TaxJournalChanged()
+        require(row.kind in 0..1 && (!cancel || row.base>0))
+        if(seen.locked || reviewSourceChange(row,cancel)!=seen) throw TaxJournalChanged()
         return commit(row,cancel)
     }
 

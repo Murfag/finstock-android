@@ -108,7 +108,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
                     require(iso!=null)
                     val row=draft.copy(day=iso)
                     if(!confirmed) {
-                        val taxes=if(row.base>0 && row.kind!=2) dao.journalTaxes(row.document) else null
+                        val taxes=if(row.kind!=2) dao.reviewSourceChange(row,false) else null
                         if(taxes?.locked==true) throw TaxJournalChanged()
                         reviewedTaxes=taxes
                         impacts=withContext(Dispatchers.Default) {
@@ -119,12 +119,12 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
                         if(impacts.isNotEmpty()) return@launch
                     }
                     if(row.base>0 && row.kind==2) dao.commitTransferChange(row,false,review)
-                    else if(row.base>0) dao.commitSourceChange(row,false,requireNotNull(reviewedTaxes))
+                    else if(row.kind!=2) dao.commitSourceChange(row,false,requireNotNull(reviewedTaxes))
                     else dao.commit(row)
                 } else dao.discard(draft.action)
                 done()
             } catch (e: CancellationException) { throw e }
-            catch (_: TaxJournalChanged) { error="Связи с налогами изменились. Проверьте операцию заново. Распределённый платёж нельзя исправить в журнале." }
+            catch (_: TaxJournalChanged) { error="Начисления или операция изменились. Проверьте запись заново. Распределённый платёж нельзя исправить в журнале." }
             catch (_: MissingPaymentReason) { error="Укажите причину изменения суммы или комиссии в поле «Комментарий или основание»." }
             catch (e: BeforeAgreement) { error="Дата раньше начала договора · "+dateLabel(e.first) }
             catch (_: IllegalArgumentException) { error="Заполните поля. Проверьте сумму, категорию и дату открытия счёта." }
@@ -333,7 +333,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
     if(id!=null) {
         var versions by remember(id) { mutableStateOf<List<Posted>>(emptyList()) }
         var links by remember(id) { mutableStateOf<List<Dependency>>(emptyList()) }
-        val taxLoad=rememberJournalTaxes(dao,id)
+        val taxLoad=rememberJournalTaxes(dao,id,ledger.rows.firstOrNull {it.revision.document==id})
         val taxLinks=taxLoad?.review
         LaunchedEffect(id) { versions=dao.history(id);links=dao.links(id) }
         BackHandler { details=null }
@@ -348,7 +348,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
                     Button({begin(row.edit())}) { Text("Исправить") }
                 if(active && taxLinks?.locked==false) OutlinedButton({begin(row.edit().copy(base=0,document=UUID.randomUUID().toString(),
                     day=java.time.LocalDate.now().toString()))}) { Text("Повторить") }
-                if(taxLinks!=null && taxLinks.links.isNotEmpty()) {
+                if(taxLinks!=null && (taxLinks.links.isNotEmpty() || taxLinks.periods.isNotEmpty())) {
                     HorizontalDivider()
                     Text("Связи с налогами",style=MaterialTheme.typography.titleMedium)
                     for(line in taxLinks.details(row.revision.version,row.revision.voided)) Text(line)
@@ -476,7 +476,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
         // Transfers cannot be a TaxBasis or TaxPayment. Their confirmation
         // should appear immediately, even when the database is busy.
         val taxLoad=if(row.revision.kind==2) TaxJournalLoad(JournalTaxReview(row.revision.document,emptyList()))
-            else rememberJournalTaxes(dao,row.revision.document)
+            else rememberJournalTaxes(dao,row.revision.document,row)
         val taxes=taxLoad?.review
         val changes=remember(row,taxes) {
             when {
@@ -506,7 +506,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
                         else dao.commitSourceChange(row.edit(),true,taxes)
                         error=""
                     }
-                    catch (_: TaxJournalChanged) { error="Связи с налогами изменились. Проверьте операцию заново." }
+                    catch (_: TaxJournalChanged) { error="Начисления или операция изменились. Проверьте запись заново." }
                     catch (e: Exception) { error=e.storageMessage("Отмена не выполнена. Проверьте связанные документы и доступное место.") }
                 }
             }) { Text("Удалить") } },

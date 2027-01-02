@@ -373,7 +373,8 @@ class TaxDbTest {
             val snapshot=db.exportAll()
             check(runCatching {j.commitSourceChange(edit,false,one)}.exceptionOrNull() is TaxJournalChanged)
             check(db.exportAll()==snapshot)
-            val current=j.journalTaxes(cost.document)
+            val current=j.reviewSourceChange(edit,false)
+            check(current.periods.single().bill.id=="b" && current.periods.single().after==null)
             check(current.links.single().paidTotal==3000L)
             check(j.commitSourceChange(edit,false,current))
             val state=db.taxes()
@@ -382,7 +383,7 @@ class TaxDbTest {
             check(state.due(h)==3000L && state.sources(h).single()==a)
             copy.replace(copy.inspect(Exchange.read(Exchange.write(db.exportAll()))))
             val after=copy.journal().journalTaxes(cost.document)
-            check(after==current && after.details(2,false).any {it.contains("Требуется сверка")})
+            check(after.links==current.links && after.periods.isEmpty() && after.details(2,false).any {it.contains("Требуется сверка")})
             val cancel=copy.journal().history(cost.document).first().edit()
             check(after.impact(cancel,true,copy.journal().ledger()).any {it.contains("После отмены")})
             check(copy.journal().commitSourceChange(cancel,true,after))
@@ -1172,5 +1173,127 @@ class TaxDbTest {
             check(state.sources(h).toSet()==setOf(cancelled,shifted,active))
             check(state.book.live.map {it.revision.document}.toSet()==db.taxes().cash.keys)
         } finally {copy.close();db.close()}
+    }
+
+    @Test fun confirmedPeriodNoticeBeforeNewExpenseKeepsBillAndProfitSeparate()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            val from="2026-02-01"
+            val end="2026-02-28"
+            val bill=TaxBill("month",1,true,regimes[0],"Февраль",from,end,"2026-03-20","",1200L,
+                source="Пример",confirmed=true)
+            val tax=TaxBook(db)
+            tax.record(bill,emptyList())
+            tax.record(bill.copy(id="pending",confirmed=false),emptyList())
+            tax.record(bill.copy(id="prior"),emptyList())
+            tax.record(bill.copy(id="prior",version=2,reason="Проверить заново",confirmed=false),emptyList())
+            val expense=Draft(kind=0,day=from,wallet="card",amount="30+5",business=true,label="Расход")
+            val initial=db.exportAll()
+            val review=j.reviewSourceChange(expense,false)
+            val period=review.periods.single()
+            check(period.bill==bill && period.before==null && period.after?.amount==3500L)
+            check(review.links.isEmpty() && review.impact(expense,false,j.ledger()).any {"Появится вне выбора" in it})
+            check(j.reviewSourceChange(expense.copy(day=end),false).periods.size==1)
+            for(other in listOf(expense.copy(day="2026-01-31"),expense.copy(day="2026-03-01"),
+                expense.copy(business=false),expense.copy(wallet="cash")))
+                check(j.reviewSourceChange(other,false).periods.isEmpty())
+            check(db.exportAll().sheets==initial.sheets)
+            check(j.commitSourceChange(expense,false,review))
+            val after=db.taxes()
+            check(after.sources(bill).isEmpty() && after.due(bill)==1200L && !after.stale(bill))
+            val leftovers=unselectedSources(after.sourceRows(from,end),true,emptySet())
+            check(leftovers.documents==setOf(expense.document) && leftovers.expenses.toLong()==3500L)
+            val report=db.analytics().report(from,end,methods.first())
+            check(report.before == -3500L && report.net == -7100L)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun periodNoticeRejectsNewConfirmationAndRevisedBillBeforePosting()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val day="2026-03-01"
+            val bill=TaxBill("march",1,true,regimes[0],"Март",day,day,day,"",4500L,source="Пример",confirmed=true)
+            val income=Draft(kind=1,day=day,wallet="card",amount="50",business=true,label="Доход")
+            val empty=j.reviewSourceChange(income,false)
+            check(empty.periods.isEmpty())
+            val tax=TaxBook(db)
+            tax.record(bill,emptyList())
+            check(runCatching {j.commitSourceChange(income,false,empty)}.exceptionOrNull() is TaxJournalChanged)
+            val old=j.reviewSourceChange(income,false)
+            tax.record(bill.copy(version=2,reason="Новый документ"),emptyList())
+            val before=db.exportAll()
+            check(runCatching {j.commitSourceChange(income,false,old)}.exceptionOrNull() is TaxJournalChanged)
+            val fresh=j.reviewSourceChange(income,false)
+            check(fresh.periods.single().bill.version==2)
+            check(runCatching {j.commitSourceChange(income.copy(amount="100"),false,fresh)}.exceptionOrNull() is TaxJournalChanged)
+            check(db.exportAll().sheets==before.sheets && j.history(income.document).isEmpty())
+            check(j.commitSourceChange(income,false,fresh))
+            check(j.ledger().live.single().amount==5000L)
+        }
+    }
+
+    @Test fun journalPeriodReviewTracksBothDatesAndCancellationAcrossRestore()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0],legacyWallets[1])
+            val first="2026-03-31"
+            val last="2026-04-01"
+            val bill=TaxBill("a",1,true,regimes[0],"Март",first,first,last,"",1000L,source="Пример",confirmed=true)
+            val b=bill.copy(id="b",name="Апрель",start=last,end=last)
+            val book=TaxBook(db)
+            book.record(bill,emptyList())
+            book.record(b,emptyList())
+            val cost=Draft(kind=0,day=first,wallet="card",amount="15",business=true,label="Тара")
+            j.commit(cost)
+            val draft=j.history(cost.document).single().edit()
+            val same=j.reviewSourceChange(draft.copy(amount="40"),false).periods.single()
+            check(same.before?.amount==1500L && same.after?.amount==4000L)
+            for(change in listOf(draft.copy(business=false),draft.copy(wallet="cash")))
+                check(j.reviewSourceChange(change,false).periods.single().after==null)
+            val edit=draft.copy(day=last)
+            val moved=j.reviewSourceChange(edit,false)
+            check(moved.periods.map {it.bill}==listOf(bill,b))
+            check(moved.periods.first().after==null && moved.periods.last().before==null)
+            check(j.commitSourceChange(edit,false,moved))
+            Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build().withDatabase {copy->
+                copy.replace(copy.inspect(Exchange.read(Exchange.write(db.exportAll()))))
+                val dao=copy.journal()
+                val undo=dao.history(cost.document).first().edit()
+                val removal=dao.reviewSourceChange(undo,true)
+                check(removal.periods.single().bill==b && removal.periods.single().after==null)
+                check(removal.details(2,false).any {"Вне выбора" in it})
+                check(dao.commitSourceChange(undo,true,removal))
+                val state=copy.taxes()
+                check(state.book.live.isEmpty() && state.history.size==2 && state.basis.isEmpty())
+                check(state.due(bill)==1000L && state.due(b)==1000L)
+            }
+        }
+    }
+
+    @Test fun linkedDecisionAndUnselectedPeriodNeverWarnTwiceForSameBill()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val day="2026-05-01"
+            val a=TaxBill("a",1,true,regimes[0],"Весна",day,day,day,"",2200L,source="Пример",confirmed=true)
+            val b=a.copy(id="b",name="Другой")
+            val tx=Draft(kind=0,wallet="card",day=day,amount="80",label="Тара",business=true)
+            j.commit(tx)
+            val book=TaxBook(db)
+            book.record(a,listOf(TaxBasis(a.id,1,tx.document,1,1000L,false,"Вне расчёта")))
+            book.record(b,emptyList())
+            val edit=j.history(tx.document).single().edit().copy(amount="50")
+            val seen=j.reviewSourceChange(edit,false)
+            check(seen.links.single().bill==a && seen.periods.single().bill==b)
+            val warnings=seen.impact(edit,false,j.ledger())
+            check(warnings.count {"Весна" in it}==1 && warnings.count {"Другой" in it}==1)
+            check(j.commitSourceChange(edit,false,seen))
+            val state=db.taxes()
+            check(state.stale(a) && !state.stale(b))
+        }
     }
 }

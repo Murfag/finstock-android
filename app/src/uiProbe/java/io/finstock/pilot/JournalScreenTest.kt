@@ -3395,4 +3395,39 @@ class JournalScreenTest {
             check(db.taxes()==before)
         }
     }
+
+    @Test fun lateJournalExpenseCanReturnFromConfirmedPeriodNoticeWithoutPosting() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val bill=TaxBill("test",1,false,regimes.last(),"Учебный период",day,day,day,"",1000L,
+            source="Пример",confirmed=true)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            TaxBook(db).record(bill,emptyList())
+        }
+        click("Расход")
+        type(0,"45")
+        type(1,"Упаковка")
+        tapBatch("Сохранить")
+        val notice="Сверенные начисления без решения по операции · 1"
+        ui.waitUntil(15000) {ui.onAllNodesWithText(notice).fetchSemanticsNodes().isNotEmpty()}
+        ui.onNode(hasText("Назад") and hasAnyAncestor(isDialog())).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        revealBatch("45")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.journal().ledger().live.isEmpty())
+        }
+        tapBatch("Сохранить")
+        tapBatch("Подтвердить")
+        awaitText("9955,00 ₽")
+        click("Упаковка")
+        revealBatch("Вне выбора в сверенных начислениях · 1")
+        tapBatch("К журналу")
+        click("Отменить")
+        ui.waitUntil(15000) {ui.onAllNodesWithText(notice).fetchSemanticsNodes().isNotEmpty()}
+        click("Удалить")
+        awaitText("10000,00 ₽")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val state=db.taxes()
+            check(state.basis.isEmpty() && state.latest.single()==bill && state.book.live.isEmpty())
+        }
+    }
 }
