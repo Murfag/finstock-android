@@ -781,4 +781,99 @@ class TransferDbTest {
             check(!valid.same && valid.next==incoming && db.exportAll().sheets==before.sheets)
         }
     }
+
+    private fun balancesDb()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+
+    @Test fun previewContrastsOpeningDebtsAndCashBeforeApplyingFullBackup()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        balancesDb().withDatabase {source->
+            source.journal().setup(Profile(),legacyWallets.first())
+            val party=Party("both","Один контакт",customer=true,supplier=true)
+            source.tradeDao().saveParty(party)
+            val sale=source.addTradeOpening(party,true,"А1","2026-02-28",30000L)
+            source.addTradeOpening(party,false,"А1","2026-02-28",40000L)
+            val j=source.journal()
+            check(j.commit(sale.tradePayment("card","2026-03-01",11000L)))
+            j.correctTradeOpening(j.ledger().reviewTradeOpening(sale.id,25000L,emptyList()),"Акт")
+            val key=JournalBackup.recoveryCode()
+            val snapshot=FullBackup.open(FullBackup.seal(source.exportAll(),key),key)
+            balancesDb().withDatabase {target->
+                target.journal().setup(Profile(),legacyWallets.first())
+                val prior=target.exportAll()
+                val trial=target.inspectFile(ctx,snapshot)
+                val report=target.restoreBalances(ctx,trial)
+                check(target.exportAll().sheets==prior.sheets)
+                check(report.differences.contains("Было · Карта · 10000,00 RUB · card"))
+                check(report.differences.contains("Стало · Карта · 10110,00 RUB · card"))
+                check(report.incoming.any {"До переноса · Мне должны" in it && "остаток 140,00 RUB" in it})
+                check(report.incoming.any {"До переноса · Я должен" in it && "остаток 400,00 RUB" in it})
+                check(report.incoming.single {it.startsWith("Источник · ")}.startsWith("Источник · Исправления начального долга"))
+                check(report.incoming.none {"Блокнот" in it || "Заём FinancePM" in it})
+                target.replace(trial)
+                check(target.controlTotals(identify=true)==report.incoming)
+                check(target.restoreBalances(ctx,target.inspectFile(ctx,snapshot)).differences.isEmpty())
+            }
+        }
+    }
+
+    @Test fun fullWorkbookComparisonRetainsEqualRollsAndUnknownCosts()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        val opts=Cutover("2026-12-30",2026,"Склад","Europe/Moscow",emptyMap())
+        balancesDb().withDatabase {source->
+            source.journal().setup(Profile(),legacyWallets.first())
+            val notes="[ ] ПНД Прозрачная\n[ ] 14см40мк 300р./кг 4кг;4кг;5,2кг;"
+            source.replace(source.migrate(ctx,notes,false,opts).trial)
+            val data=Exchange.read(Exchange.write(source.exportAll()))
+            balancesDb().withDatabase {target->
+                val empty=target.exportAll()
+                val report=target.restoreBalances(ctx,target.inspectFile(ctx,data))
+                val lines=report.differences.filter {it.startsWith("Стало · Экземпляр · ")}
+                check(lines.size==3 && lines.distinct().size==3 && lines.count {" · 4 кг · " in it}==2)
+                check(lines.all {"без стоимости" in it && " · позиция " in it})
+                check(report.incoming.any {"Источник · Блокнот" in it})
+                check(target.exportAll().sheets==empty.sheets)
+            }
+        }
+    }
+
+    @Test fun samePartyAndDebtTotalDoNotHideReplacementOfUnderlyingSale()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        suspend fun seed(db:PilotDb,id:String) {
+            db.journal().setup(Profile(),legacyWallets.first())
+            db.catalogDao().seed()
+            db.tradeDao().saveParty(Party("customer","Учебный клиент",customer=true))
+            val sales=Sales(db)
+            val deal=Deal(id,"customer","2026-03-01",service="Услуга")
+            sales.create(deal,listOf(Sold(id,"service","1","2500","услуга")))
+            sales.deliver(Handover("done",id,deal.day),emptyMap())
+        }
+        balancesDb().withDatabase {source->
+            seed(source,"second")
+            balancesDb().withDatabase {target->
+                seed(target,"first")
+                val trial=target.inspectFile(ctx,source.exportAll())
+                val report=target.restoreBalances(ctx,trial)
+                check(report.differences.none {"Долг клиента" in it})
+                check(report.differences.any {it.startsWith("Было · К оплате по сделке") && "first" in it})
+                check(report.differences.any {it.startsWith("Стало · К оплате по сделке") && "second" in it})
+                check(target.salesState().data.deals.single().id=="first")
+            }
+        }
+    }
+
+    @Test fun balanceComparisonRejectsStaleJournalEvenWhenMoneyDidNotChange()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        balancesDb().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets.first())
+            val initial=db.exportAll()
+            val trial=db.inspectFile(ctx,initial)
+            db.tradeDao().saveParty(Party("after","Второй контакт"))
+            val original=db.exportAll()
+            check(runCatching {db.restoreBalances(ctx,trial)}.exceptionOrNull() is ImportIssue)
+            check(db.exportAll().sheets==original.sheets)
+            val refreshed=db.inspectFile(ctx,initial)
+            check(!refreshed.same && db.restoreBalances(ctx,refreshed).differences.isEmpty())
+            check(db.tradeDao().parties().single().id=="after")
+        }
+    }
 }

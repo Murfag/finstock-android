@@ -17,7 +17,7 @@ internal fun controlDelta(before:List<String>,after:List<String>):List<String> {
 }
 
 /** Internal view only. Never reuse this for a customer quotation. */
-internal fun SalesState.cutoverDetails(active:List<OnHand>,sources:List<SourceRow>):List<String> {
+internal fun SalesState.cutoverDetails(active:List<OnHand>,sources:List<SourceRow>,identify:Boolean=false):List<String> {
     val places=stock.places.associate {it.id to it.name}
     val variants=stock.catalog.variants.associateBy {it.id}
     val customers=trade.data.directory.associate {it.id to it.name}
@@ -26,7 +26,12 @@ internal fun SalesState.cutoverDetails(active:List<OnHand>,sources:List<SourceRo
     val soldByOrder=data.lines.groupBy {deals.getValue(it.deal).orderId to it.variant}
     val result=mutableListOf<String>()
     for((source,rows) in sources.groupBy {it.source}.toSortedMap()) {
-        val title=if(source.startsWith("pm-")) "FinancePM" else "Блокнот"
+        val title=when {
+            source.startsWith("pm-")->"FinancePM"
+            source.startsWith("note-")->"Блокнот"
+            source.startsWith(TRADE_CHANGE_SOURCE)->"Исправления начального долга"
+            else->"Другой источник"
+        }
         result.add("Источник · $title · строк ${rows.size} · $source")
     }
     for(b in shop.batches.filter {it.state!=FINISHED}) {
@@ -61,8 +66,9 @@ internal fun SalesState.cutoverDetails(active:List<OnHand>,sources:List<SourceRo
         val v=variants.getValue(item.variant)
         val cost=row.remainingCost?.let {display(it)+" RUB"} ?: "без стоимости"
         val unit=stock.catalog.typeOf(v).unit
+        val identity=if(identify) " · склад "+item.place+" · позиция "+item.variant else ""
         result.add("Экземпляр · ${places.getValue(item.place)} · ${v.name} · ${row.quantity.label()} $unit · "+
-            "$cost · ${item.batch} · ${item.id}")
+            "$cost · ${item.batch} · ${item.id}"+identity)
     }
     return result
 }

@@ -19,13 +19,13 @@ internal data class MigrationCheck(val before:Int,val after:Int,val tables:Int,v
 
 // Commit the restore on a clean database. A successful decrypt alone cannot
 // establish that the rows can be loaded and used to compute the reports.
-internal suspend fun restoreInMemory(context:Context,snapshot:Snapshot):List<String> {
+internal suspend fun restoreInMemory(context:Context,snapshot:Snapshot,identify:Boolean=false):List<String> {
     val target=Room.inMemoryDatabaseBuilder(context.applicationContext,PilotDb::class.java).build()
     try {
         target.replace(target.inspect(snapshot))
         if(target.exportAll().sheets!=snapshot.sheets)
             throw ImportIssue("После восстановления не совпали таблицы копии.")
-        return target.controlTotals()
+        return target.controlTotals(identify)
     } finally {target.close()}
 }
 

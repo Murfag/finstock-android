@@ -135,7 +135,7 @@ private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massRea
     }
 }
 
-suspend fun PilotDb.controlTotals():List<String> = withTransaction {
+suspend fun PilotDb.controlTotals(identify:Boolean=false):List<String> = withTransaction {
     val stats=analytics()
     val book=stats.book
     val sales=stats.sales
@@ -151,7 +151,25 @@ suspend fun PilotDb.controlTotals():List<String> = withTransaction {
             "Авансы поставщикам" to stats.supplierAdvances,"За отправку клиентам" to stats.carrierDues)) {
             if(items.isNotEmpty()) add(label+" · "+rubles(items.sumKnown()))
         }
-        for(w in book.wallets) add(w.name+" · "+display(book.balances.getValue(w.id))+" "+w.currency)
+        for(w in book.wallets) {
+            val balance=book.balances.getValue(w.id)
+            val identity=if(identify) " · "+w.id+(if(w.archived) " · в архиве" else "") else ""
+            when {
+                w.isTradeOpening->{
+                    val key=w.checkPrincipal()
+                    val direction=if(key.customer) "Мне должны" else "Я должен"
+                    val status=if(w.opening==0L) "отменено" else if(balance==0L) "погашено" else direction
+                    add("До переноса · "+direction+" · "+sales.trade.name(key.party)+" · "+key.reference+
+                        " · "+dateLabel(w.since)+" · "+display(Math.abs(w.opening))+" RUB · "+
+                        (if(balance==0L) status else "остаток "+display(Math.abs(balance))+" RUB")+identity)
+                }
+                w.isLoanSettlement->{
+                    val side=if(balance>0L) "Мне должны" else if(balance<0L) "Я должен" else "Погашено"
+                    add("Заём FinancePM · "+side+" · "+w.name+" · "+display(Math.abs(balance))+" RUB"+identity)
+                }
+                else->add(w.name+" · "+display(balance)+" "+w.currency+identity)
+            }
+        }
         for(p in stock.places) {
             val rows=byPlace[p.id].orEmpty()
             for((unit,lines) in rows.groupBy {stock.catalog.typeOf(variants.getValue(it.item.variant)).unit}) {
@@ -177,7 +195,8 @@ suspend fun PilotDb.controlTotals():List<String> = withTransaction {
                 " · "+bill.id+" · срок "+dateLabel(bill.due)+" · "+taxBalanceLabel(due)+
                 (if(review) " · требует сверки" else ""))
         }
-        addAll(sales.cutoverDetails(active,sources))
+        if(identify) addAll(stats.documentBalances())
+        addAll(sales.cutoverDetails(active,sources,identify))
     }
 }
 

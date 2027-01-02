@@ -3601,4 +3601,44 @@ class JournalScreenTest {
             check(db.taxes().sources(h).isEmpty() && db.taxes().due(h)==1000L)
         }
     }
+
+    @Test fun backupBalancePreviewShowsBothValuesAndClosesWithoutReplacingProfile() {
+        val app=ui.activity.application as PilotApplication
+        val code=JournalBackup.recoveryCode()
+        fun snapshot()=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {app.db.exportAll()}
+        val before=snapshot()
+        val incoming=before.copy(sheets=before.sheets.map {sheet->
+            if(sheet.name!="Wallet") sheet else sheet.copy(rows=sheet.rows.map {r->
+                if(r[sheet.columns.indexOf("id")]!="card") r else r.toMutableList().apply {
+                    set(sheet.columns.indexOf("opening"),"1200000")
+                }
+            })
+        })
+        val file=java.io.File(app.cacheDir,"training-balances.fsb")
+        try {
+            file.writeBytes(FullBackup.seal(incoming,code))
+            click("Настройки")
+            tapBatch("Excel, PDF и полная копия")
+            revealBatch("Проверить копию")
+            ui.onNode(hasSetTextAction() and hasText("Ключ восстановления")).performTextReplacement(code)
+            tapBatch("Проверить копию")
+            val activity=ui.activity
+            ui.runOnIdle {
+                val request=org.robolectric.Shadows.shadowOf(activity).nextStartedActivityForResult
+                check(request.intent.action==android.content.Intent.ACTION_OPEN_DOCUMENT)
+                val data=android.content.Intent().setData(android.net.Uri.fromFile(file))
+                check(activity.activityResultRegistry.dispatchResult(request.requestCode,android.app.Activity.RESULT_OK,data))
+            }
+            tapBatch("Сравнить остатки до замены")
+            revealBatch("Было · Карта · 10000,00 RUB · card")
+            revealBatch("Стало · Карта · 12000,00 RUB · card")
+            ui.onNodeWithText("Подтвердить замену").assertDoesNotExist()
+            tapBatch("К проверке файла")
+            ui.onNodeWithText("Подтвердить замену").assertIsNotEnabled()
+            tapBatch("Закрыть сверку")
+            tapBatch("Закрыть без загрузки")
+            revealBatch("Сверка отменена. Журнал не изменён.")
+            check(snapshot().sheets==before.sheets)
+        } finally {file.delete()}
+    }
 }

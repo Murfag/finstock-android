@@ -27,6 +27,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
     var transferCheck by remember {mutableStateOf<PmTransferReview?>(null)}
     var comparison by remember {mutableStateOf<PmComparison?>(null)}
     var controls by remember {mutableStateOf<List<String>?>(null)}
+    var balances by remember {mutableStateOf<RestoreBalances?>(null)}
     var trialMatch by remember {mutableStateOf<String?>(null)}
     var checkFailed by remember {mutableStateOf(false)}
     var counting by remember {mutableStateOf(false)}
@@ -61,6 +62,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         if(busy) return
         busy=true
         controls=null
+        balances=null
         comparison=null
         transferCheck=null
         status=""
@@ -288,6 +290,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         when {
             transferCheck!=null->transferCheck=null
             comparison!=null->comparison=null
+            balances!=null->balances=null
             controls!=null->controls=null
             pending->cancelPreview=true
             else->close()
@@ -329,6 +332,11 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         if(differences!=null) {
             TextButton({comparison=null}) {Text("К обмену файлами")}
             FinanceSourceReview(differences)
+            return@Sheet
+        }
+        val summary=balances
+        if(summary!=null) {
+            RestoreBalancesPanel(summary) {balances=null}
             return@Sheet
         }
         val current=controls
@@ -419,6 +427,13 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         if(trial!=null) {
             Text("Дата книги · "+dateLabel(trial.next.day)+" · записей "+trial.next.size())
             Text("Кошельки "+trial.next.table("Wallet").rows.size+" · экземпляры "+trial.next.table("StockItem").rows.size)
+            if(prepared==null) OutlinedButton({
+                replace=false
+                task {
+                    balances=db.restoreBalances(context,trial)
+                    ""
+                }
+            }) {Text("Сравнить остатки до замены")}
             key(trial) { ReviewImport(trial) }
             if(!trial.same) {
                 val safe=!trial.needsBackup || previous?.saved?.sheets==trial.original.sheets
