@@ -357,10 +357,50 @@ object Exchange {
             " · строк "+expected.size()+". "+expected.sheets.firstOrNull {it.name=="Итоги"}?.rows?.firstOrNull()?.getOrNull(1).orEmpty()
     }
 
+    // ZipInputStream alone can finish successfully after the last XML
+    // stream even if the download lost the directory Excel uses to open it.
+    // Match the single-volume ZIP32 directory against the bounded streaming
+    // pass, without writing a plaintext workbook to another file.
+    private data class Part(val method:Int,val crc:Long,val packed:Long,val size:Long)
+    private fun directory(bytes:ByteArray):MutableMap<String,Part> {
+        val buffer=java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        fun short(p:Int)=buffer.getShort(p).toInt() and 65535
+        fun word(p:Int)=buffer.getInt(p).toLong() and 0xffffffffL
+        fun valid(ok:Boolean) {
+            if(!ok) throw ImportIssue("Нарушен каталог XLSX. Скачайте файл полностью или выгрузите его заново.")
+        }
+        val end=(bytes.size-22 downTo maxOf(0,bytes.size-22-65535)).firstOrNull {p->
+            buffer.getInt(p)==0x06054b50 && p+22+short(p+20)==bytes.size &&
+                word(p+16)+word(p+12)==p.toLong()
+        } ?: throw ImportIssue("Не найден конец книги XLSX. Проверьте, что файл скачан полностью.")
+        val count=short(end+10)
+        valid(word(end+4)==0L && count in 1..100 && short(end+8)==count)
+        val start=word(end+16).toInt()
+        var p=start
+        val parts=mutableMapOf<String,Part>()
+        repeat(count) {
+            valid(p+46<=end && buffer.getInt(p)==0x02014b50)
+            val length=short(p+28)
+            val next=p+46+length+short(p+30)+short(p+32)
+            valid(next<=end && length in 1..128 && short(p+34)==0)
+            val name=bytes.decodeToString(p+46,p+46+length)
+            val part=Part(short(p+10),word(p+16),word(p+20),word(p+24))
+            val offset=word(p+42)
+            valid(offset+30<=start && parts.put(name,part)==null)
+            val local=offset.toInt()
+            valid(buffer.getInt(local)==0x04034b50 && short(local+8)==part.method &&
+                short(local+26)==length && local+30+length+short(local+28)+part.packed<=start &&
+                bytes.decodeToString(local+30,local+30+length)==name)
+            p=next
+        }
+        valid(p==end)
+        return parts
+    }
+
     private fun readBook(bytes:ByteArray,expected:Snapshot?):Snapshot {
         require(bytes.size<=MAX_FILE)
         val files=mutableMapOf<String,ByteArray>()
-        val names=mutableSetOf<String>()
+        val parts=directory(bytes)
         val sheets=mutableSetOf<String>()
         val sheetName=Regex("xl/worksheets/sheet[1-9][0-9]?[.]xml")
         val scratch=ByteArray(32768)
@@ -370,11 +410,12 @@ object Exchange {
         // place shared strings, relationships and the description after data.
         ZipInputStream(bytes.inputStream()).use {zip->
             while(true) {
-                val path=zip.nextEntry?.name ?: break
+                val entry=zip.nextEntry ?: break
+                val path=entry.name
                 val sheet=sheetName.matches(path)
-                require(names.size<100 && names.add(path) && (sheet || path in listOf(
+                require(sheet || path in listOf(
                     "docProps/app.xml","docProps/core.xml","docProps/custom.xml","xl/styles.xml","xl/theme/theme1.xml","xl/sharedStrings.xml",
-                    "[Content_Types].xml","_rels/.rels","xl/workbook.xml","xl/_rels/workbook.xml.rels")))
+                    "[Content_Types].xml","_rels/.rels","xl/workbook.xml","xl/_rels/workbook.xml.rels"))
                 if(sheet && path!="xl/worksheets/sheet1.xml") {
                     sheets.add(path)
                     while(true) {
@@ -389,8 +430,11 @@ object Exchange {
                     remaining-=content.size
                     files[path]=content
                 }
+                if(parts.remove(path)!=Part(entry.method,entry.crc,entry.compressedSize,entry.size))
+                    throw ImportIssue("Данные XLSX расходятся с каталогом. Выгрузите файл заново.")
             }
         }
+        if(parts.isNotEmpty()) throw ImportIssue("Отсутствует часть книги XLSX. Повторите загрузку.")
         val description=files.remove("xl/worksheets/sheet1.xml") ?: throw ImportIssue("Нет описания")
         val strings=files.remove("xl/sharedStrings.xml")?.let(::sharedStrings).orEmpty()
         for(name in listOf("docProps/app.xml","docProps/core.xml","docProps/custom.xml","xl/styles.xml","xl/theme/theme1.xml")) files.remove(name)

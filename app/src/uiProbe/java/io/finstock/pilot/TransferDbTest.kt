@@ -693,4 +693,92 @@ class TransferDbTest {
             check(db.exportAll().sheets==changed.sheets)
         }
     }
+
+    private fun sampleBook()=Snapshot(listOf(TableData("Проверка",listOf("Дата","Вес"),
+        listOf(listOf("2026-05-01","4,75 кг")))),"2026-05-02")
+    private fun centralOffset(bytes:ByteArray):Int=
+        java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(bytes.size-6)
+
+    @Test fun interruptedWorkbookCannotPassImportOrReportComparison() {
+        val sample=sampleBook()
+        for(report in listOf(false,true)) {
+            val bytes=Exchange.write(sample,report)
+            for(cut in listOf(0,10,centralOffset(bytes),bytes.size-22,bytes.size-1)) {
+                val truncated=bytes.copyOf(cut)
+                val issue=runCatching {
+                    if(report) Exchange.checkReport(truncated,sample) else Exchange.read(truncated)
+                }.exceptionOrNull()
+                check(issue is ImportIssue && "XLSX" in issue.detail) {issue.toString()}
+            }
+        }
+    }
+
+    @Test fun directoryMustAgreeWithEachStreamedWorksheet() {
+        val original=Exchange.write(sampleBook())
+        val start=centralOffset(original)
+        // Change only the index. Every local XML stream remains readable.
+        val last=original.size-22
+        for(index in listOf(start+10,start+16,start+20,start+24,start+42,start+46,
+            last+4,last+8,last+10,last+12,last+16,last+20)) {
+            val edited=original.copyOf()
+            edited[index]=(edited[index].toInt() xor 1).toByte()
+            val issue=runCatching {Exchange.read(edited)}.exceptionOrNull()
+            check(issue is ImportIssue && "XLSX" in issue.detail) {"offset "+index+" "+issue}
+        }
+        check(Exchange.read(original)==sampleBook())
+    }
+
+    @Test fun commentedAndStoredWorkbooksKeepTheirContents() {
+        val sample=sampleBook()
+        val out=java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use {dest->
+            dest.setComment("Тестовый файл")
+            java.util.zip.ZipInputStream(Exchange.write(sample).inputStream()).use {source->
+                while(true) {
+                    val input=source.nextEntry ?: break
+                    val content=source.readBytes()
+                    val e=java.util.zip.ZipEntry(input.name)
+                    e.method=java.util.zip.ZipEntry.STORED
+                    e.size=content.size.toLong()
+                    e.compressedSize=e.size
+                    e.crc=java.util.zip.CRC32().apply {update(content)}.value
+                    e.comment="данные"
+                    dest.putNextEntry(e)
+                    dest.write(content)
+                    dest.closeEntry()
+                }
+            }
+        }
+        val bytes=out.toByteArray()
+        check(Exchange.read(bytes)==sample)
+        check(runCatching {Exchange.read(bytes.copyOf(bytes.size-1))}.exceptionOrNull() is ImportIssue)
+    }
+
+    @Test fun incompleteDownloadsLeaveExistingJournalIntact()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets[0])
+            val incoming=db.exportAll()
+            val code=JournalBackup.recoveryCode()
+            val file=FullBackup.seal(incoming,code)
+            val book=Exchange.write(incoming)
+            check(j.commit(Draft(kind=0,wallet="card",amount="120",label="Доставка")))
+            val before=db.exportAll()
+            for(cut in listOf(1,file.size/2,file.size-1)) {
+                val failed=runCatching {
+                    val next=openBackupFile(file.copyOf(cut),code,"").snapshot
+                    db.replace(db.inspectFile(ctx,next))
+                }
+                check(failed.isFailure && db.exportAll().sheets==before.sheets)
+            }
+            val issue=runCatching {
+                val next=Exchange.read(book.copyOf(centralOffset(book)))
+                db.replace(db.inspectFile(ctx,next))
+            }.exceptionOrNull()
+            check(issue is ImportIssue && db.exportAll().sheets==before.sheets)
+            val valid=db.inspectFile(ctx,openBackupFile(file,code,"").snapshot)
+            check(!valid.same && valid.next==incoming && db.exportAll().sheets==before.sheets)
+        }
+    }
 }

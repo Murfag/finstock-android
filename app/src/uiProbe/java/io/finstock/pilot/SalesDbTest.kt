@@ -537,4 +537,50 @@ class SalesDbTest {
             check(report(dec,jan,"Канал").associate {it.name to it.delivered.sumKnown()}==mapOf("a" to 3002L,"b" to 20000L))
         }
     }
+
+    @Test fun novemberOrderAdvanceEarnsOnceAfterDecemberShipmentAndRestore()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        fun open()=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
+        val nov="2026-11-30"
+        val dec="2026-12-01"
+        val sale=Deal("sale","p",nov,orderId="order")
+        val paid=open().withDatabase {db->
+            db.journal().setup(Profile(),Wallet("card","ИП","RUB",0L,nov,true))
+            db.tradeDao().saveParty(Party("p","Покупатель",customer=true))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Упаковка","100","шт"),emptyMap())
+            db.stockDao().savePlace(Place("s","Склад"))
+            db.stockDao().receive("r","v","s",nov,"Тест",START_STOCK,listOf(Intake("10",60000)))
+            val sales=Sales(db)
+            sales.order(CustomerOrder("order","p",nov,"",""),listOf(Ordered("order","v","10","100","шт")))
+            sales.create(sale,listOf(Sold("sale","v","10","100","шт")))
+            sales.receipt("p",SettlementInput("",nov,100000,"card"),mapOf("sale" to 100000L))
+            val a=db.analytics()
+            check(a.book.balances.getValue("card")==100000L)
+            check(a.results.getValue("sale").earned==null && a.sales.stock.active().single().remainingCost==60000L)
+            check(methods.all {a.report(nov,nov,it).gross==0L})
+            Exchange.read(Exchange.write(db.exportAll()))
+        }
+        val shipped=open().withDatabase {db->
+            db.replace(db.inspect(paid))
+            val item=db.stockDao().items().single().id
+            val sales=Sales(db)
+            sales.deliver(Handover("ship","sale",dec,"s"),mapOf(item to "10"))
+            check(runCatching {sales.deliver(Handover("again","sale",dec,"s"),mapOf(item to "10"))}.isFailure)
+            val code=JournalBackup.recoveryCode()
+            FullBackup.open(FullBackup.seal(db.exportAll(),code),code)
+        }
+        open().withDatabase {db->
+            db.replace(db.inspect(shipped))
+            val a=db.analytics()
+            val r=a.results.getValue("sale")
+            check(r.recognized==dec && r.due==0L && r.earned==40000L)
+            check(a.sales.stock.active().isEmpty() && a.book.balances.getValue("card")==100000L)
+            for(method in methods) {
+                check(a.report(nov,nov,method).gross==0L)
+                check(a.report(dec,dec,method).gross==40000L)
+                check(a.report(nov,dec,method).earned.single().value==40000L)
+            }
+        }
+    }
 }

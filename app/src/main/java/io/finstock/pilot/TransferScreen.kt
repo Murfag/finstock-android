@@ -221,10 +221,15 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                             else->Exchange.write(snap,operation=="report")
                         }
                         require(bytes.size<=MAX_FILE)
+                        // Do not open the destination for truncation before the
+                        // generated file has passed the same checks as an import.
+                        when(operation) {
+                            "backup"->check(FullBackup.open(bytes,key)==snap)
+                            "export"->check(Exchange.read(bytes)==snap)
+                            "report"->Exchange.checkReport(bytes,snap)
+                        }
                         requireNotNull(resolver.openOutputStream(uri,"wt")).use {it.write(bytes)}
                         check(read(uri).contentEquals(bytes))
-                        if(operation=="backup") check(FullBackup.open(bytes,key)==snap)
-                        if(operation=="export") check(Exchange.read(bytes)==snap)
                         val verified=if(operation=="backup") SafetyCopy(uri,snap,backupDigest(bytes)) else null
                         val info=bytes.size.toString()+" байт"+if(verified!=null) "\nSHA-256 файла\n"+verified.digest else ""
                         info to verified
