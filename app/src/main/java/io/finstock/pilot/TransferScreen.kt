@@ -496,7 +496,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
             form.pm=finance
             operation="source"
             input.launch(arrayOf("*/*"))
-        },{task {form.reset();form.archive=db.sourceDao().rows();"Строк в архиве · "+form.archive.size}})
+        },{task {form.reset();form.archive=db.sourceDao().rows().filterNot {it.source.startsWith(TRADE_CHANGE_SOURCE)};"Строк в архиве · "+form.archive.size}})
         HorizontalDivider()
         OutlinedButton({task {
             controls=withContext(Dispatchers.IO) {db.controlTotals()}

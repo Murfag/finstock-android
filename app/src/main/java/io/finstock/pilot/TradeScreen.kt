@@ -11,7 +11,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 suspend fun PilotDb.tradingState()=withTransaction {
-    TradeState(tradeDao().trading(),stockDao().snapshot(catalogDao().catalog()),journal().ledger(),taxDao().payments().map {it.document}.toSet())
+    TradeState(tradeDao().trading(),stockDao().snapshot(catalogDao().catalog()),journal().ledger(),taxDao().payments().map {it.document}.toSet(),
+        journal().tradeOpeningChanges().groupBy {it.source.removePrefix(TRADE_CHANGE_SOURCE)})
 }
 
 @Composable
@@ -35,7 +36,8 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                 state=db.tradingState()
                 mode=next;problem=""
             } catch (_:Exception) {
-                problem="Проверьте суммы, получателя, доступность платежа и актуальность документа."
+                problem=if(next=="opening") "Не удалось записать долг. Снова откройте закупки и сверьте остаток, номер и платежи."
+                    else "Проверьте суммы, получателя, доступность платежа и актуальность документа."
             } finally {busy=false}
         }
     }
@@ -75,10 +77,11 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                     {link->write("payments") {db.unlinkAdvance(link)}})
                 "opening" -> {
                     val contact=requireNotNull(party)
-                    key(s.book.wallets,s.book.balances) {
+                    key(s.book.wallets,s.book.balances,s.openingChanges) {
                         TradeOpeningPanel(s,contact,busy,
                             {customer,ref,day,amount->write("opening") {db.addTradeOpening(contact,customer,ref,day,amount)}},
-                            {row->write("opening") {db.journal().commit(row)}})
+                            {row->write("opening") {db.journal().commit(row)}},
+                            {review,reason->write("opening") {db.journal().correctTradeOpening(review,reason)}})
                     }
                 }
                 "contacts" -> {

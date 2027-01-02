@@ -227,7 +227,7 @@ suspend fun PilotDb.migrate(context:Context,raw:String,finance:Boolean,options:C
         val counts=if(finance || seen.isNotEmpty()) emptyMap() else sandbox.proposedCounts(key,archive)
         val loans=if(finance && seen.isEmpty() && (options.loans.isNotEmpty() || options.confirmedGaps.isNotEmpty())) {
             val ledger=sandbox.journal().ledger()
-            ledger.wallets.filter {it.isLoanSettlement}.map {LoanControl(it.id,it.name,ledger.balances.getValue(it.id))}
+            ledger.wallets.filter {it.isLoanSettlement && !it.isTradeOpening}.map {LoanControl(it.id,it.name,ledger.balances.getValue(it.id))}
         } else emptyList()
         return MigrationTrial(preview,archive,listOf("До переноса")+before+"После переноса"+after,controlDelta(before,after),valuations,workbookBytes,statements,if(seen.isEmpty()) options.day else "",massReadings.toMap(),counts,loans,reconciliation,
             if(counts.isEmpty()) emptyList() else sandbox.stockDao().places().filterNot {it.archived}.map {it.name}.sorted())

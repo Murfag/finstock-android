@@ -375,6 +375,27 @@ abstract class Journal {
     @Query("SELECT * FROM Category ORDER BY name") abstract suspend fun categories(): List<Category>
     @Upsert protected abstract suspend fun writeCategory(category: Category)
     @Update protected abstract suspend fun updateWallet(wallet: Wallet)
+
+    @Query("SELECT * FROM SourceRow WHERE source GLOB 'trade-opening/*' ORDER BY source,line")
+    abstract suspend fun tradeOpeningChanges():List<SourceRow>
+
+    @Insert protected abstract suspend fun appendTradeChange(row:SourceRow)
+
+    @Transaction
+    open suspend fun correctTradeOpening(seen:TradeOpeningChange,reason:String) {
+        val id=seen.original.id
+        val book=ledger()
+        val previous=tradeOpeningChanges().filter {it.source==TRADE_CHANGE_SOURCE+id}
+        val current=book.reviewTradeOpening(id,seen.amount,previous)
+        check(current==seen)
+        val row=current.record(reason)
+        updateWallet(current.updated)
+        appendTradeChange(row)
+        val after=ledger()
+        after.verifyLoans()
+        check(Math.abs(after.balances.getValue(id))==current.after)
+        tradeOpeningChanges().verifyTradeChanges(after.wallets.associateBy {it.id})
+    }
     @Transaction
     open suspend fun saveCategory(category: Category) {
         val value=category.copy(name=category.name.trim())
@@ -526,6 +547,7 @@ abstract class Journal {
     open suspend fun addWallet(row: Wallet) {
         require(row.name.isNotBlank() && row.name.length <= 80 && row.id.isNotBlank())
         require(row.type in walletTypes)
+        if(row.isTradeOpening) require(row.opening!=0L)
         require(row.openingRub==null || (row.openingRub>0 && row.currency!="RUB" && row.opening>0))
         require(row.opening in -99999999999999L..99999999999999L)
         require(java.util.Currency.getInstance(row.currency).defaultFractionDigits == 2)

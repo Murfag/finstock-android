@@ -7,7 +7,8 @@ import androidx.compose.ui.Modifier
 import java.time.LocalDate
 import java.math.RoundingMode
 
-data class TradeState(val data:Trading,val stock:Stock,val book:Ledger,val taxDocs:Set<String> = emptySet()) {
+data class TradeState(val data:Trading,val stock:Stock,val book:Ledger,val taxDocs:Set<String> = emptySet(),
+    val openingChanges:Map<String,List<SourceRow>> = emptyMap()) {
     val tender=book.wallets.filterNot {it.archived || it.isLoanSettlement}.sortedBy {it.currency!="RUB"}
     val accounts=tender.filter {it.currency=="RUB"}
     val suppliers=data.directory.filter { it.supplier }

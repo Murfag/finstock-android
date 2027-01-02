@@ -3529,4 +3529,43 @@ class JournalScreenTest {
         ui.onNodeWithText("Отчёт Excel").assertIsNotEnabled()
         ui.onNodeWithText("Выгрузить полную книгу").assertIsNotEnabled()
     }
+
+    @Test fun openingCorrectionRequiresNewConsentAfterChangeAndShowsHistory() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val contact=Party("opening","Покупатель",supplier=false,customer=true)
+            db.tradeDao().saveParty(contact)
+            val debt=db.addTradeOpening(contact,true,"А1","2026-03-31",30000L)
+            check(db.journal().commit(debt.tradePayment("card","2026-04-01",11000L)))
+        }
+        click("Настройки")
+        tapBatch("Закупки")
+        tapBatch("Контрагенты")
+        tapBatch("Долги до переноса")
+        tapBatch("Исправить сумму")
+        revealBatch("Уже погашено · 110,00 ₽")
+        fun enter(index:Int,value:String) {
+            ui.onAllNodes(hasSetTextAction())[index]
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {set->
+                    check(set(androidx.compose.ui.text.AnnotatedString(value)))
+                }
+        }
+        enter(0,"109")
+        revealBatch("Сумма меньше погашений. Сначала сверьте платежи в журнале.")
+        enter(0,"240")
+        enter(1,"Сверка с актом")
+        revealBatch("Остаток долга · 190,00 → 130,00 ₽")
+        toggleBatch(0)
+        ui.onNodeWithText("Сохранить исправление").assertIsEnabled()
+        enter(0,"250")
+        revealBatch("Остаток долга · 190,00 → 140,00 ₽")
+        ui.onNodeWithText("Сохранить исправление").assertIsNotEnabled()
+        toggleBatch(0)
+        tapBatch("Сохранить исправление")
+        tapBatch("Исправления · 1")
+        revealBatch("Сверка с актом")
+        revealBatch("31.03.2026 · 250,00 ₽ · осталось 140,00 ₽")
+        tapBatch("Назад")
+        tapBatch("Назад")
+    }
 }

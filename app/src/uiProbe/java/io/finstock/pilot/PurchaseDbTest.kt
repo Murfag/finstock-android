@@ -454,4 +454,101 @@ class PurchaseDbTest {
             }
         }
     }
+
+    private suspend fun Journal.review(entry:Wallet,value:Long):TradeOpeningChange =
+        ledger().reviewTradeOpening(entry.id,value,tradeOpeningChanges().filter {it.source==TRADE_CHANGE_SOURCE+entry.id})
+
+    @Test fun correctionOfPartlyPaidOpeningRebuildsReportsWithoutAnotherTransfer()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val j=db.journal()
+            val debt=db.addTradeOpening(both,true,"П-7",cutoff,30000L)
+            val other=db.addTradeOpening(both,false,"П-7",cutoff,46000L)
+            check(j.commit(debt.tradePayment("card",next,11000L)))
+            val before=j.ledger()
+            val preview=j.review(debt,25000L)
+            check(preview.paid==11000L && preview.before==19000L && preview.after==14000L)
+            check(j.ledger().balances==before.balances && j.tradeOpeningChanges().isEmpty())
+            j.correctTradeOpening(preview,"Уточнение суммы")
+            val after=j.ledger()
+            check(after.live==before.live && after.balances.getValue("card")==1011000L)
+            check(after.balances.getValue(other.id)==-46000L)
+            check(after.walletPeriods(cutoff..cutoff).tradeDues(true).single().value==25000L)
+            check(after.walletPeriods(next..next).tradeDues(true).single().value==14000L)
+            val report=db.analytics().sales.buyerStatement(next,next,both.id,both.name)
+            check(report.table("Отдельно · долги до переноса").rows.map {it[2]}==listOf("250.00","110.00","140.00"))
+            check("Уточнение суммы" !in report.toString() && "П-7" !in report.toString())
+            check(runCatching {j.correctTradeOpening(preview,"Повтор")}.isFailure)
+            check(j.tradeOpeningChanges().size==1)
+        }
+    }
+
+    @Test fun changedPaymentOrRevisionInvalidatesPriorOpeningReview()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val j=db.journal()
+            val debt=db.addTradeOpening(both,false,"Т-4",cutoff,30000L)
+            val stale=j.review(debt,16000L)
+            check(j.commit(debt.tradePayment("card",next,12000L)))
+            check(runCatching {j.correctTradeOpening(stale,"Старый расчёт")}.isFailure)
+            check(runCatching {j.review(debt,11999L)}.isFailure)
+            val seen=j.review(debt,16000L)
+            check(runCatching {j.correctTradeOpening(seen,"   ")}.isFailure)
+            check(j.tradeOpeningChanges().isEmpty())
+            j.correctTradeOpening(j.review(debt,12000L),"Закрыто")
+            check(j.ledger().balances.getValue(debt.id)==0L)
+            j.correctTradeOpening(j.review(debt,30000L),"Восстановлен долг")
+            check(runCatching {j.correctTradeOpening(seen,"Сумма снова совпала")}.isFailure)
+            val state=db.tradingState()
+            check(state.book.balances.getValue(debt.id)==-18000L && state.book.balances.getValue("card")==988000L)
+            check(state.openingChanges.getValue(debt.id).map {it.line}==listOf(1,2))
+        }
+    }
+
+    @Test fun zeroOpeningRequiresCancellationEvidenceAndCanBeReinstated()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val j=db.journal()
+            val debt=db.addTradeOpening(both,false,"Т-3",cutoff,30000L)
+            check(runCatching {j.review(legacyWallets.first(),10000L)}.isFailure)
+            j.correctTradeOpening(j.review(debt,0L),"Повторный ввод")
+            val canceled=j.ledger()
+            check(canceled.live.isEmpty() && canceled.walletPeriods(next..next).tradeDues(false).isEmpty())
+            check(runCatching {j.commit(debt.tradePayment("card",next,1L))}.isFailure)
+            val saved=db.exportAll()
+            val stripped=saved.copy(sheets=saved.sheets.map {if(it.name=="SourceRow") it.copy(rows=emptyList()) else it})
+            check(runCatching {db.inspect(stripped)}.exceptionOrNull() is ImportIssue)
+            check(db.inspect(Exchange.read(Exchange.write(saved))).same)
+            j.correctTradeOpening(j.review(debt,5000L),"Проверено повторно")
+            check(j.ledger().balances.getValue(debt.id)==-5000L)
+            check(j.ledger().live.isEmpty())
+        }
+    }
+
+    @Test fun amendedTradeOpeningRoundTripChecksContinuityAndLastAmount()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val j=db.journal()
+            val debt=db.addTradeOpening(both,true,"A1",cutoff,20000L)
+            j.correctTradeOpening(j.review(debt,31000L),"Получен акт")
+            j.correctTradeOpening(j.review(debt,29000L),"Исправлена опечатка")
+            val original=db.exportAll()
+            val key=JournalBackup.recoveryCode()
+            val snapshot=FullBackup.open(FullBackup.seal(Exchange.read(Exchange.write(original)),key),key)
+            openingDb().withDatabase {target->
+                target.replace(target.inspect(snapshot))
+                check(target.tradingState().openingChanges==db.tradingState().openingChanges)
+                for((field,value) in listOf("line" to "3","note" to "","source" to "trade-opening/unknown",
+                    "raw" to (cutoff+"|31001|29000"),"raw" to (cutoff+"|31000|29001"))) {
+                    val damaged=snapshot.copy(sheets=snapshot.sheets.map {t->
+                        if(t.name!="SourceRow") t else t.copy(rows=t.rows.mapIndexed {index,r->
+                            if(index==0) r else r.toMutableList().apply {set(t.columns.indexOf(field),value)}
+                        })
+                    })
+                    check(runCatching {target.inspect(damaged)}.exceptionOrNull() is ImportIssue)
+                    check(target.exportAll().sheets==original.sheets)
+                }
+            }
+        }
+    }
 }

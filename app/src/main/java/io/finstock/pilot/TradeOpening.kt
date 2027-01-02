@@ -40,7 +40,7 @@ internal fun tradeOpening(party:Party,customer:Boolean,reference:String,day:Stri
 internal fun Wallet.checkPrincipal():TradeKey {
     val key=TradeKey.parse(id)
     require(type=="Другое" && business && currency=="RUB" && openingRub==null)
-    require(if(key.customer) opening in 1..99999999999999L else opening in -99999999999999L..-1L)
+    require(if(key.customer) opening in 0L..99999999999999L else opening in -99999999999999L..0L)
     return key
 }
 
@@ -55,7 +55,7 @@ internal suspend fun PilotDb.addTradeOpening(party:Party,customer:Boolean,refere
 
 internal fun Wallet.tradePayment(money:String,day:String,amount:Long):Draft {
     val key=checkPrincipal()
-    require(!archived && day>since && LocalDate.parse(day).toString()==day && amount>0)
+    require(!archived && opening!=0L && day>since && LocalDate.parse(day).toString()==day && amount>0)
     return Draft(kind=2,day=day,wallet=if(key.customer) id else money,target=if(key.customer) money else id,
         amount=display(amount),business=true,title="Погашение · "+key.reference)
 }
