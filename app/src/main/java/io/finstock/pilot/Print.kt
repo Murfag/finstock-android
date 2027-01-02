@@ -236,11 +236,12 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         a.book.depositTable(last)?.let {sheets.add(it)}
         sheets.addAll(a.book.loanTables(last))
         val overview=a.book.cardOverview(last)
+        // Group both kinds of unassigned credits under the same PDF header.
+        overview.pendingTable(last)?.let {sheets.add(it)}
         val cards=overview.periods
         if(cards.isNotEmpty()) {
             sheets.add(cardTable(last,cards))
             cardDays(cards)?.let {sheets.add(it)}
-            overview.pendingTable(last)?.let {sheets.add(it)}
         }
     }
     if(work!=null && work.entries.isNotEmpty()) {
@@ -357,6 +358,7 @@ fun printReport(s:Snapshot):ByteArray {
             "Количество" -> "Показатель и единица измерения"
             "Сумма" -> "Карта, выписка и срок · суммы не складывать"
             "Зачислено" -> "Вклады и накопительные счета · полные периоды"
+            "Перевод" -> "Переводы без привязки · суммы не складывать"
             "Остаток долга" -> "Кредит и срок · основной долг на дату"
             "Основной долг" -> "Кредит и срок · платежи по графику"
             else -> "Статья и документ"
@@ -380,9 +382,12 @@ fun printReport(s:Snapshot):ByteArray {
     }
     try {
         for(table in s.sheets) {
-            if(units!=table.columns[2]) {
+            // Deposits and incoming transfers share the Excel column name
+            // "Зачислено" but represent different measurements on paper.
+            val heading=if(table.name==BANK_UNLINKED || table.name==CARD_UNLINKED) "Перевод" else table.columns[2]
+            if(units!=heading) {
                 finish()
-                units=table.columns[2]
+                units=heading
             }
             // The context row is already printed on every page.
             val rows=if(table.name=="Итоги") table.rows.drop(1) else table.rows

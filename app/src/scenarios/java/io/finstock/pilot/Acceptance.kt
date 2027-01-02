@@ -556,6 +556,10 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                         val pageText=page.textContents.joinToString("") {it.text}
                         text.append(pageText)
                         val body=pageText.filterNot {it.isWhitespace()}
+                        if(cards && ("Переводыбезвыписки" in body || "Переводывнеграфика" in body)) {
+                            check("Переводыбезвыписки" in body && "Переводывнеграфика" in body)
+                            check("Переводыбезпривязки" in body && "Вкладыинакопительныесчета" !in body)
+                        }
                         if(i>=financialPages) {
                             check("Журналработ" in body && "Минуты" in body && "Сумма,₽" !in body) {"PDF work units on page "+i}
                         } else check("Журналработ" !in body) {"PDF work rows in money table on page "+i}
