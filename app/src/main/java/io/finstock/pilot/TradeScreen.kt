@@ -20,6 +20,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
     val scope=journalScope()
     var state by remember { mutableStateOf<TradeState?>(null) }
     var mode by remember { mutableStateOf(if(initialBill.isNotBlank()) "invoice" else if(request==null) "list" else "new") }
+    val lookup=remember {PurchaseLookup()}
     var party by remember { mutableStateOf<Party?>(null) }
     var search by remember {mutableStateOf("")}
     var through by remember {mutableStateOf("")}
@@ -46,14 +47,18 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
     }
     DisposableEffect(Unit) {
         val job=scope.launch {
-            try { state=db.tradingState() }
+            try {
+                if(request!=null) db.catalogDao().seed()
+                state=db.tradingState()
+            }
             catch (_:Exception) {problem="Не удалось загрузить закупки."}
         }
         onDispose {job.cancel()}
     }
     fun back() {
-        if(busy) return
+        if(busy || lookup.busy) return
         problem=""
+        if(lookup.page!=null) {lookup.page=null;return}
         when(mode) {
             "list"->close()
             "invoice"->if(initialBill.isNotEmpty() && bill==initialBill) close()
@@ -111,7 +116,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                     }
                 }
                 "party" -> PartyEditor(requireNotNull(party),data.directory) {p->write("contacts") {db.tradeDao().saveParty(p)}}
-                "new" -> PurchaseEditor(s,request) {header,parts,payments->write("invoice") {
+                "new" -> PurchaseEditor(s,request,db,lookup,busy,{state=it;problem=""}) {header,parts,payments->write("invoice") {
                     purchases.receive(header,parts,payments);bill=header.id
                 }}
                 "payment" -> PaymentEditor(s,role,requireNotNull(invoice).amount(role)-data.paid(bill,role,s.book)) {
@@ -217,7 +222,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                 else -> {
                     Text("Закупки",style=MaterialTheme.typography.headlineSmall)
                     Button({mode="payments"}) {Text("Авансы и общие платежи")}
-                    Button({mode="new"}) {Text("Новая закупка")}
+                    Button({write("new") {db.catalogDao().seed()}},enabled=!busy) {Text("Новая закупка")}
                     TextButton({mode="contacts"}) {Text("Контрагенты")}
                     TextButton({mode="compare"}) {Text("Сравнить методы оценки")}
                     if(data.latest.isEmpty()) Text("Нет поступлений по закупкам")

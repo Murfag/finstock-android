@@ -735,4 +735,66 @@ class PurchaseDbTest {
             }
         }
     }
+
+    @Test fun purchaseLookupKeepsExistingBuyerAndRefusesStaleContact()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val original=Party("customer","Север",phone="123456",supplier=false,customer=true,note="Первый заказ")
+            db.tradeDao().saveParty(original)
+            val contact=PurchaseAddition.Contact(original,existing=true)
+            val state=db.addForPurchase(contact)
+            val promoted=original.copy(supplier=true)
+            check(state.suppliers.single {it.id==original.id}==promoted)
+            check(db.salesState().clients.single {it.id==original.id}==promoted)
+            db.tradeDao().saveParty(promoted.copy(note="Новая запись"))
+            check(runCatching {db.addForPurchase(contact)}.isFailure)
+            check(runCatching {db.addForPurchase(PurchaseAddition.Contact(promoted))}.isFailure)
+            check(db.tradeDao().parties().single {it.id==original.id}.note=="Новая запись")
+            check(db.journal().ledger().live.isEmpty())
+        }
+    }
+
+    @Test fun purchaseLookupRejectsArchivedLocationsAndServicesWithoutStockEffects()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val site=PurchaseAddition.Location("  Главный  ")
+            val state=db.addForPurchase(site)
+            check(state.places.single()==Place(site.id,"Главный",primary=true))
+            val old=Place("old","Запасной",archived=true)
+            db.stockDao().savePlace(old)
+            check(runCatching {db.addForPurchase(PurchaseAddition.Location(" запасной "))}.isFailure)
+            check(runCatching {db.addForPurchase(site.copy(name="Изменённый"))}.isFailure)
+            val service=Variant("work","water",1,"Чистка","","услуга")
+            check(runCatching {db.addForPurchase(PurchaseAddition.Product(service,emptyMap(),false))}.isFailure)
+            val loaded=db.tradingState()
+            check(loaded.places==state.places && loaded.catalog.variants.isEmpty())
+            check(loaded.stock.items.isEmpty() && loaded.data.purchases.isEmpty() && loaded.book.live.isEmpty())
+        }
+    }
+
+    @Test fun purchaseLookupValidatesTemplateAndDuplicateBeforeReceivingTwoRolls()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val site=PurchaseAddition.Location("Ангар")
+            db.addForPurchase(site)
+            val film=Variant("film1","film",1,"Плёнка","295","кг")
+            val values=mapOf("material" to "ПВД","width" to "20","gauge" to "80")
+            val input=PurchaseAddition.Product(film,values,false)
+            check(runCatching {db.addForPurchase(input.copy(fields=values-"width"))}.isFailure)
+            db.addForPurchase(input)
+            val copy=input.copy(row=film.copy(id="film2"),fields=values+("width" to "20,0"))
+            check(runCatching {db.addForPurchase(copy)}.exceptionOrNull() is MatchingVariant)
+            val saved=db.addForPurchase(copy.copy(duplicate=true))
+            check(saved.stock.items.isEmpty() && saved.catalog.variants.size==2)
+            val header=Purchase("first",1,both.id,null,site.id,cutoff,0L)
+            val parts=listOf(PurchasePart(copy.id,listOf("5","5"),180000L))
+            val p=Purchases(db)
+            check(runCatching {p.receive(header,parts,listOf(SettlementInput("Товар",cutoff,190000L,"card")))}.isFailure)
+            check(db.stockDao().items().isEmpty() && db.tradeDao().purchases().isEmpty())
+            p.receive(header,parts)
+            val finalState=db.tradingState()
+            check(finalState.stock.items.size==2 && finalState.stock.items.all {it.variant==copy.id})
+            check(finalState.data.latest.single()==header && finalState.book.live.isEmpty())
+        }
+    }
 }

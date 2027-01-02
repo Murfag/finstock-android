@@ -21,7 +21,8 @@ data class TradeState(val data:Trading,val stock:Stock,val book:Ledger,val taxDo
 }
 
 @Composable
-fun PartyEditor(start:Party,contacts:List<Party> = emptyList(),save:(Party)->Unit) {
+fun PartyEditor(start:Party,contacts:List<Party> = emptyList(),forPurchase:Boolean=false,
+    busy:Boolean=false,pick:((Party)->Unit)?=null,save:(Party)->Unit) {
     var p by remember { mutableStateOf(start) }
     Text("Контрагент",style=MaterialTheme.typography.titleLarge)
     Field(p.name,"Имя или организация") {p=p.copy(name=it)}
@@ -32,11 +33,17 @@ fun PartyEditor(start:Party,contacts:List<Party> = emptyList(),save:(Party)->Uni
     Field(p.address,"Адрес") {p=p.copy(address=it)}
     Field(p.channel,"Источник или площадка") {p=p.copy(channel=it)}
     Field(p.note,"Примечание") {p=p.copy(note=it)}
-    ToggleLabel("Поставщик или перевозчик",p.supplier) {p=p.copy(supplier=it)}
+    if(forPurchase) Text("Роль · поставщик или перевозчик")
+    else ToggleLabel("Поставщик или перевозчик",p.supplier) {p=p.copy(supplier=it)}
     ToggleLabel("Покупатель",p.customer) {p=p.copy(customer=it)}
     val similar=remember(contacts,p.id,p.name,p.phone) {p.possibleDuplicates(contacts)}
     if(similar.isNotEmpty()) Text("Возможный дубль · "+similar.joinToString {it.name},color=MaterialTheme.colorScheme.error)
-    Button({save(p)},enabled=p.name.isNotBlank() && (p.supplier || p.customer)) {Text("Сохранить контакт")}
+    if(pick!=null) for(match in similar) {
+        val label=listOf(match.name,match.organization,match.city,match.phone,match.address).filter {it.isNotBlank()}.joinToString(" · ")
+        val action=if(match.supplier) "Выбрать" else "Добавить роль поставщика"
+        TextButton({pick(match)},enabled=!busy) {Text(action+" · "+label)}
+    }
+    Button({save(p)},enabled=!busy && p.name.isNotBlank() && (p.supplier || p.customer)) {Text("Сохранить контакт")}
 }
 
 fun moneyOrZero(value:String)=if(value.isBlank() || value.matches(Regex("0([.,]0{1,2})?"))) 0L else minor(value)
@@ -49,20 +56,17 @@ internal fun TradeState.availablePayments(maximum:Long)=book.live.filter { row->
 }
 
 @Composable
-fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<PurchasePart>,List<SettlementInput>)->Unit) {
+internal fun PurchaseEditor(state:TradeState,request:SupplyRequest?,db:PilotDb,lookup:PurchaseLookup,
+    busy:Boolean,refresh:(TradeState)->Unit,save:(Purchase,List<PurchasePart>,List<SettlementInput>)->Unit) {
     val catalog=state.catalog
     val choices=catalog.variants.filter { !it.archived && catalog.typeOf(it).role!="Услуга" }
-    if(state.places.isEmpty() || choices.isEmpty() || state.suppliers.isEmpty()) {
-        Text("Для приёмки нужны склад, позиция в каталоге и поставщик. Создайте недостающие записи перед вводом.")
-        return
-    }
     val id=remember {uid()}
-    var supplier by remember { mutableStateOf(state.suppliers.first()) }
+    var supplierId by remember { mutableStateOf(state.suppliers.firstOrNull()?.id) }
     var carrier by remember { mutableStateOf<String?>(null) }
-    var place by remember {mutableStateOf(state.places.find {it.id==request?.place} ?: state.places.first())}
+    var placeId by remember {mutableStateOf(state.places.find {it.id==request?.place}?.id ?: state.places.firstOrNull()?.id)}
     var day by remember {mutableStateOf(dateLabel(LocalDate.now().toString()))}
     var lines by remember {mutableStateOf(listOf<PurchasePart>())}
-    var variant by remember {mutableStateOf(choices.find {it.id==request?.row?.rule?.variant} ?: choices.first())}
+    var variantId by remember {mutableStateOf(choices.find {it.id==request?.row?.rule?.variant}?.id ?: choices.firstOrNull()?.id)}
     var quantities by remember {mutableStateOf(request?.row?.purchase?.label().orEmpty())}
     var weight by remember {mutableStateOf("")}
     var batch by remember {mutableStateOf("")}
@@ -80,10 +84,33 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
     var trip by remember {mutableStateOf<Posted?>(null)}
     var search by remember {mutableStateOf("")}
     var error by remember {mutableStateOf("")}
+    val supplier=state.suppliers.find {it.id==supplierId}
+    val place=state.places.find {it.id==placeId}
+    val variant=choices.find {it.id==variantId}
+    var nextVariant by remember {mutableStateOf<String?>(null)}
+    val pending=variant!=null && listOf(quantities,weight,price,batch).any {it.isNotBlank()}
+    val page=lookup.page
+    if(page!=null) {
+        PurchaseLookupEditor(db,state,lookup,page,variant) {updated,chosen->
+            refresh(updated)
+            when(page) {
+                Lookup.SUPPLIER->supplierId=chosen
+                Lookup.CARRIER->carrier=chosen
+                Lookup.PLACE->placeId=chosen
+                Lookup.ITEM->if(pending) nextVariant=chosen else {variantId=chosen;nextVariant=null}
+            }
+        }
+        return
+    }
     Text("Приёмка",style=MaterialTheme.typography.titleLarge)
     if(request!=null) Text("По плану нужно докупить "+request.row.purchase.label()+" "+request.row.baseUnit+". Для поэкземплярного учёта укажите фактические веса раздельно.")
-    Choice("Поставщик",supplier,state.suppliers,{it.name}) {supplier=it}
-    Choice("Склад",place,state.places,{it.name}) {place=it}
+    if(supplier!=null) Choice("Поставщик",supplier,state.suppliers,{it.name}) {supplierId=it.id}
+    else if(state.suppliers.isNotEmpty()) Choice("Поставщик",supplierId,listOf(null)+state.suppliers.map {it.id},state::name) {supplierId=it}
+    else Text("Выберите или добавьте поставщика")
+    TextButton({lookup.page=Lookup.SUPPLIER},enabled=!busy) {Text("Добавить поставщика")}
+    if(place!=null) Choice("Склад",place,state.places,{it.name}) {placeId=it.id}
+    else Text("Для приёмки нужен склад")
+    TextButton({lookup.page=Lookup.PLACE},enabled=!busy) {Text("Добавить склад")}
     Field(day,"Дата получения") {day=it}
     Field(note,"Описание") {note=it}
     Field(order,"Заказ · номер или ссылка") {order=it}
@@ -93,27 +120,36 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
         TextButton({lines=lines.filterIndexed { i,_->i!=index }}) { Text("Убрать строку "+(index+1)) }
     }
     HorizontalDivider()
-    val type=catalog.typeOf(variant)
-    val unit=catalog.units.first {it.symbol==type.unit}
-    Choice("Позиция",variant,choices,{ it.name+" · "+state.stock.label(it) }) { variant=it;quantities="";weight="";price="" }
-    Field(batch,"Партия") {batch=it}
-    Field(quantities,"Количество в "+unit.symbol+if(type.individual) " · через ;" else "") {quantities=it}
-    ToggleLabel("Указать сумму строки",fixed) {fixed=it}
-    Field(price,if(fixed) "Сумма, ₽" else "Цена, ₽/"+unit.symbol) {price=it}
-    if(unit.dimension!="Масса") Field(weight,"Общая масса строки в кг · для доставки") {weight=it}
-    OutlinedButton({
-        try {
-            val parts=quantities.split(';').map {it.trim()}
-            require(type.individual || parts.size==1)
-            val qty=parts.map {unit.read(it).also { x->require(x.signum()>0) }}.reduce {a,b->a+b}
-            val amount=if(fixed) moneyOrZero(price) else (qty*number(price,6)).movePointRight(2).setScale(0,RoundingMode.HALF_UP).longValueExact()
-            require(amount>=0 && price.isNotBlank())
-            val kg=if(unit.dimension=="Масса") (qty*number(unit.factor,12)).label() else weight.trim()
-            if(kg.isNotBlank()) require(number(kg).signum()>0)
-            lines=lines+PurchasePart(variant.id,parts,amount,kg,batch)
-            price="";quantities="";batch="";weight="";error=""
-        } catch (_:Exception) {error="Проверьте количество, массу и цену строки."}
-    }) {Text("Добавить строку")}
+    TextButton({lookup.page=Lookup.ITEM},enabled=!busy) {Text("Создать позицию")}
+    nextVariant?.let {next->
+        Text("После добавления начатой строки будет выбрана позиция «"+state.item(next).name+"».")
+        TextButton({nextVariant=null}) {Text("Оставить текущую позицию")}
+    }
+    if(variant==null) Text("Создайте товар или материал для закупки")
+    else {
+        val type=catalog.typeOf(variant)
+        val unit=catalog.units.first {it.symbol==type.unit}
+        Choice("Позиция",variant,choices,{ it.name+" · "+state.stock.label(it) }) { variantId=it.id;nextVariant=null;quantities="";weight="";price="";batch="" }
+        Field(batch,"Партия") {batch=it}
+        Field(quantities,"Количество в "+unit.symbol+if(type.individual) " · через ;" else "") {quantities=it}
+        ToggleLabel("Указать сумму строки",fixed) {fixed=it}
+        Field(price,if(fixed) "Сумма, ₽" else "Цена, ₽/"+unit.symbol) {price=it}
+        if(unit.dimension!="Масса") Field(weight,"Общая масса строки в кг · для доставки") {weight=it}
+        OutlinedButton({
+            try {
+                val parts=quantities.split(';').map {it.trim()}
+                require(type.individual || parts.size==1)
+                val qty=parts.map {unit.read(it).also { x->require(x.signum()>0) }}.reduce {a,b->a+b}
+                val amount=if(fixed) moneyOrZero(price) else (qty*number(price,6)).movePointRight(2).setScale(0,RoundingMode.HALF_UP).longValueExact()
+                require(amount>=0 && price.isNotBlank())
+                val kg=if(unit.dimension=="Масса") (qty*number(unit.factor,12)).label() else weight.trim()
+                if(kg.isNotBlank()) require(number(kg).signum()>0)
+                lines=lines+PurchasePart(variant.id,parts,amount,kg,batch)
+                price="";quantities="";batch="";weight="";error=""
+                nextVariant?.let {variantId=it;nextVariant=null}
+            } catch (_:Exception) {error="Проверьте количество, массу и цену строки."}
+        }) {Text("Добавить строку")}
+    }
     Text("Товар · "+display(lines.sumOf { it.total })+" ₽")
     ToggleLabel("Включить ранее оплаченную поездку в стоимость закупки",ownTrip) {
         ownTrip=it
@@ -142,6 +178,7 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
         Field(freight,"Входящая доставка, ₽") {freight=it}
     }
     Choice(if(ownTrip) "Кому заплачено за поездку" else "Перевозчик",carrier,listOf(null)+state.suppliers.map {it.id},state::name) {carrier=it}
+    TextButton({lookup.page=Lookup.CARRIER},enabled=!busy) {Text(if(ownTrip) "Добавить получателя" else "Добавить перевозчика")}
     if(lines.any { it.weightKg.isBlank() } && freight.isNotBlank()) {
         Text("Нет веса у строк "+lines.indices.filter { lines[it].weightKg.isBlank() }.joinToString { (it+1).toString() }+
             ". Доставка останется нераспределённой.")
@@ -167,7 +204,13 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
         }
     }
     if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
-    if(quantities.isNotBlank() || price.isNotBlank()) Text("Добавьте незавершённую строку перед сохранением.")
+    if(pending) {
+        Text("Добавьте начатую строку перед сохранением.")
+        TextButton({
+            price="";quantities="";batch="";weight="";error=""
+            nextVariant?.let {variantId=it;nextVariant=null}
+        }) {Text("Очистить начатую строку")}
+    }
     Button({
         try {
             val date=parseDate(day)
@@ -185,9 +228,9 @@ fun PurchaseEditor(state:TradeState,request:SupplyRequest?,save:(Purchase,List<P
             val linked=if(chosen==null) payments else payments+SettlementInput("Доставка",
                 chosen.revision.day,-chosen.amount,chosen.wallet,chosen.revision.document)
             val description=if(ownTrip) "Своя поездка · "+note else note
-            save(Purchase(id,1,supplier.id,carrier,place.id,date,due,description,orderRef=order),lines,linked)
+            save(Purchase(id,1,requireNotNull(supplier).id,carrier,requireNotNull(place).id,date,due,description,orderRef=order),lines,linked)
         } catch (_:Exception) {error="Проверьте дату, суммы и получателя доставки."}
-    },enabled=lines.isNotEmpty() && quantities.isBlank() && price.isBlank() && (!ownTrip || (trip!=null && carrier!=null))) {Text("Принять на склад")}
+    },enabled=!busy && supplier!=null && place!=null && lines.isNotEmpty() && !pending && (!ownTrip || (trip!=null && carrier!=null))) {Text("Принять на склад")}
 }
 
 @Composable

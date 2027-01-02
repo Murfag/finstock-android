@@ -3703,4 +3703,100 @@ class JournalScreenTest {
         ui.onNode(hasText(search) and hasSetTextAction()).assertTextContains("Береговая")
         ui.onNodeWithText("Другой контакт").assertDoesNotExist()
     }
+
+    @Test fun firstPurchaseCreatesItsDirectoriesAndPostsOnlyAfterConfirmation() {
+        val db=(ui.activity.application as PilotApplication).db
+        fun field(label:String,value:String) {
+            ui.onNode(hasText(label) and hasSetTextAction()).performTextReplacement(value)
+        }
+        click("Настройки")
+        tapBatch("Закупки")
+        tapBatch("Новая закупка")
+        revealBatch("Приёмка")
+        field("Описание","Первая приёмка")
+        field("Заказ · номер или ссылка","Заказ А")
+        tapBatch("Добавить склад")
+        field("Название склада","Мастерская")
+        tapBatch("Сохранить склад")
+        revealBatch("Склад · Мастерская")
+        tapBatch("Добавить поставщика")
+        field("Имя или организация","Материалы")
+        tapBatch("Сохранить контакт")
+        revealBatch("Поставщик · Материалы")
+        tapBatch("Создать позицию")
+        tapBatch("Тип позиции · Плёнка")
+        tapBatch("Скотч")
+        revealBatch("Скотч · версия 1")
+        field("Название позиции","Лента")
+        tapBatch("Сохранить позицию")
+        revealBatch("Добавить строку")
+        field("Количество в шт","5")
+        field("Цена, ₽/шт","20")
+        field("Общая масса строки в кг · для доставки","2")
+        tapBatch("Добавить строку")
+        revealBatch("Лента · 5 · 100,00 ₽")
+        field("Входящая доставка, ₽","15")
+        field("Поставщику, ₽ · пусто для оплаты позже","40")
+        tapBatch("Добавить перевозчика")
+        field("Имя или организация","Транспорт")
+        tapBatch("Сохранить контакт")
+        revealBatch("Перевозчик · Транспорт")
+        revealBatch("Лента · 5 · 100,00 ₽")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val before=db.tradingState()
+            check(before.book.live.isEmpty() && before.stock.items.isEmpty() && before.data.latest.isEmpty())
+        }
+        tapBatch("Принять на склад")
+        revealBatch("Осталось оплатить 60,00 ₽")
+        revealBatch("Осталось оплатить 15,00 ₽")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val state=db.tradingState()
+            val h=state.data.latest.single()
+            check(h.note=="Первая приёмка" && h.orderRef=="Заказ А" && h.freight==1500L)
+            check(state.name(h.carrier)=="Транспорт" && state.name(h.supplier)=="Материалы")
+            check(state.stock.items.single().place==h.place && state.book.live.single().amount == -4000L)
+        }
+    }
+
+    @Test fun purchaseCanReuseBuyerAndKeepUnfinishedLineAcrossEditors() {
+        val db=(ui.activity.application as PilotApplication).db
+        val buyer=Party("buyer","Оптовик",customer=true,supplier=false,city="Город")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(buyer)
+            db.stockDao().savePlace(Place("wh","Основной"))
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Лента","","шт"),emptyMap())
+        }
+        fun field(label:String,value:String) {
+            ui.onNode(hasText(label) and hasSetTextAction()).performTextReplacement(value)
+        }
+        click("Настройки")
+        tapBatch("Закупки")
+        tapBatch("Новая закупка")
+        revealBatch("Приёмка")
+        field("Количество в шт","3")
+        field("Цена, ₽/шт","30")
+        tapBatch("Добавить склад")
+        field("Название склада","Отменённый склад")
+        tapBatch("Назад")
+        tapBatch("Добавить поставщика")
+        field("Имя или организация","Оптовик")
+        tapBatch("Добавить роль поставщика · Оптовик · Город")
+        revealBatch("Поставщик · Оптовик")
+        tapBatch("Создать позицию")
+        field("Название позиции","Лента новая")
+        tapBatch("Сохранить позицию")
+        revealBatch("После добавления начатой строки будет выбрана позиция «Лента новая».")
+        tapBatch("Добавить строку")
+        revealBatch("Лента · 3 · 90,00 ₽")
+        revealBatch("Позиция · Лента новая · Лента новая")
+        tapBatch("Назад")
+        revealBatch("Новая закупка")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val state=db.tradingState()
+            check(state.data.directory.single()==buyer.copy(supplier=true))
+            check(state.places.single().name=="Основной" && state.catalog.variants.size==2)
+            check(state.book.live.isEmpty() && state.stock.items.isEmpty() && state.data.latest.isEmpty())
+        }
+    }
 }

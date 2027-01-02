@@ -19,6 +19,29 @@ private fun CatalogPage(page:String,content:@Composable ()->Unit) {
 }
 
 @Composable
+internal fun VariantEditor(book:Catalog,current:ItemType,source:Variant?,saving:Boolean,
+    duplicate:Boolean,reset:()->Unit,save:(Variant,Map<String,String>,Boolean)->Unit) {
+    val t=book.template(current)
+    val original=remember(book,source,current) {
+        source?.let {CatalogFields(book,current.id).similar(it)}
+    }
+    var name by remember { mutableStateOf(source?.name ?: current.name) }
+    var price by remember { mutableStateOf(source?.price.orEmpty()) }
+    var unit by remember { mutableStateOf(source?.priceUnit ?: current.unit) }
+    val id=remember { uid() }
+    var data by remember { mutableStateOf(original?.data.orEmpty()) }
+    Text(current.name+" · версия "+current.version,style=MaterialTheme.typography.titleLarge)
+    Field(name,"Название позиции") {name=it}
+    original?.notices?.forEach {Text(it,color=MaterialTheme.colorScheme.primary)}
+    ValueFields(t,book.units,data) {data=it;reset()}
+    Field(price,"Цена продажи, ₽ · необязательно") {price=it}
+    Choice("За единицу",unit,book.units.map { it.symbol },{it}) {unit=it}
+    if(duplicate) Text("Есть позиция с такими свойствами. Сохранить ещё одну?",color=MaterialTheme.colorScheme.error)
+    Button({save(Variant(id,current.id,current.version,name.trim(),price.trim(),unit),data,duplicate)},
+        enabled=!saving) {Text(if(duplicate) "Создать ещё одну" else "Сохранить позицию")}
+}
+
+@Composable
 fun CatalogScreen(db:PilotDb,close:()->Unit) {
     val dao=db.catalogDao()
     val scope=journalScope()
@@ -99,29 +122,11 @@ fun CatalogScreen(db:PilotDb,close:()->Unit) {
                     write {dao.saveTemplate(t);selected=t.type.id;archived=false;filters=emptyMap();sort=""}
                 }
                 "unit" -> UnitEditor(book.units) {write { dao.addUnit(it) }}
-                "variant" -> {
-                    val current=requireNotNull(active)
-                    val t=book.template(current)
-                    val source=base
-                    val original=remember(book,source,current) {
-                        source?.let {CatalogFields(book,current.id).similar(it)}
+                "variant" -> VariantEditor(book,requireNotNull(active),base,saving,duplicate,{duplicate=false}) {row,data,allow->
+                    write {
+                        dao.createVariant(row,data,allow)
+                        selected=row.type;query="";filters=emptyMap();old=false
                     }
-                    var name by remember { mutableStateOf(source?.name ?: current.name) }
-                    var price by remember { mutableStateOf(source?.price.orEmpty()) }
-                    var unit by remember { mutableStateOf(source?.priceUnit ?: current.unit) }
-                    val id=remember { uid() }
-                    var data by remember { mutableStateOf(original?.data.orEmpty()) }
-                    Text(current.name+" · версия "+current.version,style=MaterialTheme.typography.titleLarge)
-                    Field(name,"Название позиции") {name=it}
-                    original?.notices?.forEach {Text(it,color=MaterialTheme.colorScheme.primary)}
-                    ValueFields(t,book.units,data) {data=it;duplicate=false}
-                    Field(price,"Цена продажи, ₽ · необязательно") {price=it}
-                    Choice("За единицу",unit,book.units.map { it.symbol },{it}) {unit=it}
-                    if(duplicate) Text("Есть позиция с такими свойствами. Сохранить ещё одну?",color=MaterialTheme.colorScheme.error)
-                    Button({write {
-                        dao.createVariant(Variant(id,current.id,current.version,name.trim(),price.trim(),unit),data,duplicate)
-                        selected=current.id;query="";filters=emptyMap();old=false
-                    }},enabled=!saving) {Text(if(duplicate) "Создать ещё одну" else "Сохранить позицию")}
                 }
                 "details" -> {
                     val row=requireNotNull(base)
