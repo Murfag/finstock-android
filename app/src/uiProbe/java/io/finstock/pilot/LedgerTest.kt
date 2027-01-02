@@ -1319,6 +1319,70 @@ class LedgerTest {
         }
     }
 
+    @Test fun pendingCardCreditAppearsOnceAcrossStatementsAndTracksReassignment()=runBlocking {
+        open("pending-periods").use {db->
+            val dao=db.journal()
+            val jan=Contract("cc",1,CREDIT,"bank","2024-01-01","2024-01-31",minimumDue=50000,
+                due="2024-02-05",graceAmount=80000,graceDate="2024-02-20")
+            val feb=jan.copy(version=2,start="2024-02-01",end="2024-02-29",due="2024-03-05",graceDate="2024-03-20")
+            dao.setup(Profile(),Wallet("cc","Первая","RUB",-100000,"2023-12-01",type=CREDIT),
+                Wallet("bank","Вторая","RUB",100000,"2023-12-01",type=CREDIT))
+            dao.saveContract(jan)
+            dao.saveContract(feb)
+            val day="2024-02-06"
+            val tx=Draft(kind=2,wallet="bank",target="cc",day=day,amount="300",fee="2,50")
+            check(dao.commit(tx))
+            val initial=dao.ledger()
+            val view=initial.cardOverview(day)
+            check(view.periods.size==2 && view.periods.all {it.credited==0L})
+            val card=view.pending.single()
+            check(card.start==jan.start && card.total=="300,00" && card.entries.single().entry.fee==250L)
+            check(initial.cardOverview(jan.due).pending.isEmpty())
+            dao.matchCardTransfer(dao.cardTransfers(jan).single(),"Платёж за январь")
+            val old=dao.ledger().cardOverview(day)
+            check(old.pending.isEmpty() && old.periods.single {it.terms==jan}.mandatory.gap==50000L)
+            check(old.periods.single {it.terms==jan}.mandatory.remaining==20000L)
+            check(old.periods.single {it.terms==feb}.credited==0L)
+            dao.matchCardTransfer(dao.cardTransfers(jan).single())
+            check(dao.ledger().cardOverview(day).pending==view.pending)
+            dao.matchCardTransfer(dao.cardTransfers(feb).single(),"Платёж за февраль")
+            val saved=dao.ledger()
+            val assigned=saved.cardOverview(day)
+            check(assigned.pending.isEmpty() && assigned.periods.single {it.terms==feb}.credited==30000L)
+            check(assigned.periods.single {it.terms==jan}.credited==0L)
+            check(initial.balances==saved.balances && initial.rows==saved.rows)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun pendingCardWindowKeepsEqualPaymentsDistinctAndDropsVoidedOrMovedTransfers()=runBlocking {
+        open("pending-duplicates").use {db->
+            val dao=db.journal()
+            val c=Contract("cc",1,CREDIT,"bank","2024-01-01","2024-01-31",minimumDue=50000,due="2024-02-05")
+            dao.setup(Profile(),Wallet("cc","Карта","RUB",-100000,"2023-12-01",type=CREDIT),
+                Wallet("bank","Источник","RUB",200000,"2023-12-01"))
+            dao.saveContract(c)
+            fun payment(day:String)=Draft(kind=2,wallet="bank",target="cc",day=day,amount="125,25",fee="1")
+            val a=payment(c.start)
+            val b=payment(c.start)
+            for(tx in listOf(a,b,payment("2023-12-31"),payment("2024-02-06"),
+                Draft(kind=2,wallet="cc",target="bank",day=c.start,amount="20"))) check(dao.commit(tx))
+            val both=dao.ledger().cardOverview(c.due)
+            check(both.pending.single().total=="250,50")
+            check(both.pending.single().entries.map {it.entry.revision.document}==listOf(a.document,b.document).sorted())
+            check(dao.commit(dao.history(b.document).first().edit().copy(day="2024-02-07",fee="1,50")))
+            check(dao.ledger().cardOverview(c.due).pending.single().entries.single().entry.revision.document==a.document)
+            check(dao.commit(dao.history(a.document).first().edit(),cancel=true))
+            val updated=dao.ledger()
+            check(updated.cardOverview(c.due).pending.isEmpty())
+            val later=updated.cardOverview("2024-02-07").pending.single()
+            check(later.total=="250,50" && later.entries.first().entry.revision.version==2)
+            check(later.entries.first().entry.fee==150L)
+            check(updated.copy(wallets=updated.wallets.map {if(it.id=="cc") it.copy(archived=true) else it})
+                .cardOverview(c.due).periods.isEmpty())
+        }
+    }
+
     @Test fun linkExistingTransferToOneStatementAndUndoWithoutMovingMoney()=runBlocking {
         val jan=Contract("card",1,CREDIT,"bank","2024-01-01","2024-01-31",
             minimumDue=50000,due="2024-02-05",graceAmount=80000,graceDate="2024-02-20")

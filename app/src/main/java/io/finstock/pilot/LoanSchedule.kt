@@ -68,31 +68,7 @@ internal data class LoanCutoffRow(
     val gapAtDue:Long?,val completed:String?
 )
 
-// A transfer to the loan account changes its balance even when no instalment
-// was selected. Show it separately, without assuming it was a repayment.
-// The credit and fee can be in different currencies.
-internal data class UnlinkedLoanTransfer(val entry:Posted,val source:Wallet) {
-    val credit=requireNotNull(entry.received)
-}
-
-private fun Ledger.unlinkedLoanTransfers(through:String,loans:List<Contract>):Map<String,List<UnlinkedLoanTransfer>> {
-    val starts=loans.associate {it.wallet to it.start}
-    val first=starts.values.minOrNull() ?: return emptyMap()
-    val sources=wallets.associateBy {it.id}
-    val linked=settlements.mapTo(hashSetOf()) {it.document}
-    val rows=mutableMapOf<String,MutableList<UnlinkedLoanTransfer>>()
-    for(entry in inPeriod(first..through)) {
-        val target=entry.target ?: continue
-        val start=starts[target] ?: continue
-        val rev=entry.revision
-        if(rev.kind!=2 || rev.day<start || rev.document in linked) continue
-        rows.getOrPut(target) {mutableListOf()}.add(UnlinkedLoanTransfer(entry,sources.getValue(entry.wallet)))
-    }
-    val order=compareByDescending<UnlinkedLoanTransfer> {it.entry.revision.day}.thenBy {it.entry.revision.document}
-    return rows.mapValues {it.value.sortedWith(order)}
-}
-
-internal class LoanCutoff(val through:String,val rows:List<LoanCutoffRow>,val unlinked:List<UnlinkedLoanTransfer>) {
+internal class LoanCutoff(val through:String,val rows:List<LoanCutoffRow>,val unlinked:List<UnlinkedCredit>) {
     val outstanding=rows.sumOf {it.outstanding}
     val overdue=rows.filter {it.plan.date<through}.sumOf {it.outstanding}
     val dueToday=rows.filter {it.plan.date==through}.sumOf {it.outstanding}
@@ -109,10 +85,10 @@ internal class LoanCutoff(val through:String,val rows:List<LoanCutoffRow>,val un
 
 internal fun Contract.loanCutoff(book:Ledger,through:String):LoanCutoff {
     require(java.time.LocalDate.parse(through).toString()==through && through>=start)
-    return loanSchedule(book).asOf(through,book.unlinkedLoanTransfers(through,listOf(this))[wallet].orEmpty())
+    return loanSchedule(book).asOf(through,book.unlinkedCredits(through,listOf(this))[wallet].orEmpty())
 }
 
-private fun List<InstallmentReview>.asOf(through:String,unlinked:List<UnlinkedLoanTransfer>):LoanCutoff {
+private fun List<InstallmentReview>.asOf(through:String,unlinked:List<UnlinkedCredit>):LoanCutoff {
     return LoanCutoff(through,map {row->
         val entries=row.payments.takeWhile {it.revision.day<=through}
         val principal=row.plan.principal.toBigInteger()
@@ -131,7 +107,7 @@ private fun List<InstallmentReview>.asOf(through:String,unlinked:List<UnlinkedLo
 }
 
 internal data class BankLoan(val wallet:Wallet,val contract:Contract,val cutoff:LoanCutoff?,
-                             val unlinked:List<UnlinkedLoanTransfer>)
+                             val unlinked:List<UnlinkedCredit>)
 
 // Use the latest version even for a past date, just as in the contract screen.
 // Index the entire journal only once for all active loan accounts.
@@ -143,7 +119,7 @@ internal fun Ledger.bankLoans(through:String):List<BankLoan> {
     if(active.isEmpty()) return emptyList()
     val receipts=live.associateBy {it.revision.document}
     val links=settlements.groupBy {it.wallet}
-    val unmatched=unlinkedLoanTransfers(through,active)
+    val unmatched=unlinkedCredits(through,active)
     return active.map {c->
         val pending=unmatched[c.wallet].orEmpty()
         val report=if(c.terms.isBlank()) null else c.loanSchedule(receipts,links[c.wallet].orEmpty()).asOf(through,pending)

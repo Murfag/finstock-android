@@ -146,7 +146,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
     // filter, section or snapshot changes, not on the back gesture.
     val taxRows=remember(model,mode,applied) {ReportLoad<List<TaxClosing>>()}
     val bankLoanRows=remember(model,mode,applied) {ReportLoad<List<BankLoan>>()}
-    val cardRows=remember(model,mode,applied) {ReportLoad<List<StatementReview>>()}
+    val cardRows=remember(model,mode,applied) {ReportLoad<CardOverview>()}
     val accountRows=remember(model,mode,applied) {ReportLoad<List<WalletPeriod>>()}
     var cashFilter by remember {mutableStateOf((resume as? CashExport)?.filter ?: CashSelection())}
     val cashRows=remember(model,mode,applied,cashFilter,group) {ReportLoad<CashView>()}
@@ -218,11 +218,16 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                 return@Sheet
             }
             val card=statement
-            val purchasePayment=creditEntry
-            if(card==null && purchasePayment!=null) {
-                Text("Платёж от "+dateLabel(purchasePayment.revision.day))
-                Text("Показана вся операция. Доля этой закупки указана в накладной.")
-                CashDocumentDetails(a.book,purchasePayment)
+            val transferDetail=creditEntry
+            if(card==null && transferDetail!=null) {
+                if(doc==null) {
+                    Text("Перевод без выписки от "+dateLabel(transferDetail.revision.day))
+                    Text("Обязательный платёж и сумма для льготы не изменились.")
+                } else {
+                    Text("Платёж от "+dateLabel(transferDetail.revision.day))
+                    Text("Показана вся операция. Доля этой закупки указана в накладной.")
+                }
+                CashDocumentDetails(a.book,transferDetail)
                 return@Sheet
             }
             if(card!=null) {
@@ -758,14 +763,16 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                     if(client.isBlank() && a.book.contracts.any {it.type==CREDIT}) {
                         val cutoff=range.endInclusive
                         val statements by cardRows.read(cutoff) {
-                            withContext(Dispatchers.Default) {a.book.cardCalendar(cutoff)}
+                            withContext(Dispatchers.Default) {a.book.cardOverview(cutoff)}
                         }
-                        val periods=statements
-                        if(periods==null) LinearProgressIndicator()
-                        else if(periods.isNotEmpty()) {
+                        val overview=statements
+                        if(overview==null) LinearProgressIndicator()
+                        else if(overview.periods.isNotEmpty()) {
+                            val periods=overview.periods
                             Text("Кредитные карты на "+last,style=MaterialTheme.typography.titleMedium)
                             Text("Выписки с начала каждого периода по выбранный день. Остатки обязательного платежа и суммы для льготы не складываются.")
                             key(cutoff) {
+                                PendingCardCredits(overview.pending,cutoff) {creditEntry=it}
                                 ReportPage(periods) {row->
                                     TextButton({statement=row}) {
                                         Text(row.wallet.name+" · выписка "+dateLabel(row.terms.end))

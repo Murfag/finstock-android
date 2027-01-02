@@ -42,12 +42,14 @@ internal fun StatementCalendar(book:Ledger,open:(Contract)->Unit) {
         if(it) onlyOpen=false
     }
     key(through) {
-        val loaded by rememberLoad<List<StatementReview>>(book,through) {
-            withContext(Dispatchers.Default) {book.cardCalendar(through)}
+        val loaded by rememberLoad<CardOverview>(book,through) {
+            withContext(Dispatchers.Default) {book.cardOverview(through)}
         }
-        val rows=loaded
-        if(rows==null) LinearProgressIndicator()
+        val overview=loaded
+        if(overview==null) LinearProgressIndicator()
         else {
+            val rows=overview.periods
+            PendingCardCredits(overview.pending,through)
             val visible=when {
                 onlyMissed -> rows.filter {it.missedDeadline}
                 onlyOpen -> rows.filter {it.needsReview}
@@ -118,5 +120,31 @@ private fun Deadline(title:String,t:StatementTarget,currency:String,met:String?)
         if(gap==0L) Text("К "+dateLabel(t.due)+" сумма внесена")
         else Text("На "+dateLabel(t.due)+" не хватало "+display(gap)+" "+currency,
             color=MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable
+internal fun PendingCardCredits(groups:List<CardCredits>,through:String,open:((Posted)->Unit)?=null) {
+    if(groups.isEmpty()) return
+    Text("Переводы без выписки",style=MaterialTheme.typography.titleMedium)
+    Text("Баланс карты уже изменился. Эти зачисления не уменьшают суммы по выпискам. Перед повторной оплатой сверьте их с банком.")
+    Text("Чтобы привязать подходящий перевод, откройте выписку в банковских продуктах и выберите «Переводы из журнала».")
+    ReportPage(groups) {group->
+        val account=group.wallet
+        var show by rememberSaveable(through,account.id) {mutableStateOf(false)}
+        TextButton({show=!show}) {
+            Text(account.name+" · без выписки "+group.total+" "+account.currency+" · переводов "+group.entries.size)
+        }
+        if(show) {
+            Text("С "+dateLabel(group.start)+" по "+dateLabel(through)+" включительно")
+            key(account.id,through) {
+                ReportPage(group.entries) {item->
+                    val tx=item.entry
+                    val label=dateLabel(tx.revision.day)+" · без выписки "+display(item.credit)+" "+account.currency
+                    if(open==null) Text(label) else TextButton({open(tx)}) {Text(label)}
+                    Text(item.source.name+" · комиссия "+display(tx.fee)+" "+item.source.currency+" · "+tx.revision.document.take(8))
+                }
+            }
+        }
     }
 }

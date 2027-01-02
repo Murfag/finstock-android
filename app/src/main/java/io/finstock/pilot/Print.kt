@@ -235,10 +235,12 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     if(client.isEmpty()) {
         a.book.depositTable(last)?.let {sheets.add(it)}
         sheets.addAll(a.book.loanTables(last))
-        val cards=a.book.cardCalendar(last)
+        val overview=a.book.cardOverview(last)
+        val cards=overview.periods
         if(cards.isNotEmpty()) {
             sheets.add(cardTable(last,cards))
             cardDays(cards)?.let {sheets.add(it)}
+            overview.pendingTable(last)?.let {sheets.add(it)}
         }
     }
     if(work!=null && work.entries.isNotEmpty()) {
@@ -388,7 +390,7 @@ fun printReport(s:Snapshot):ByteArray {
             for((i,line) in rows.withIndex()) {
                 val label=if(table.name==STOCK_PIECES) physicalStockLabel(line)
                 else if(table.name==INTEREST_SHEET) interestPrintLabel(line) {body.measureText(it)<=317f}
-                else if(table.name==BANK_SCHEDULE || table.name==BANK_PAYMENTS || table.name==BANK_UNLINKED) loanPrintLabel(table.name,line) {body.measureText(it)<=317f}
+                else if(table.name==BANK_SCHEDULE || table.name==BANK_PAYMENTS || table.name==BANK_UNLINKED || table.name==CARD_UNLINKED) loanPrintLabel(table.name,line) {body.measureText(it)<=317f}
                 else if(table.name==CARD_DAYS) {
                     listOfNotNull(line[4],line[3],"выписка "+line[5],"с начала выписки "+line[6],
                         line[8]?.let {"обязательный платёж · "+it},
@@ -399,7 +401,7 @@ fun printReport(s:Snapshot):ByteArray {
                 } else listOf(line[1],line[3],line.getOrNull(4)).filterNot {it.isNullOrBlank()}.joinToString("  ").replace('\n',' ')
                 var pos=0
                 val parts=mutableListOf<IntRange>()
-                val grouped=table.name==INTEREST_SHEET || table.name==BANK_SCHEDULE || table.name==BANK_PAYMENTS || table.name==BANK_UNLINKED
+                val grouped=table.name==INTEREST_SHEET || table.name==BANK_SCHEDULE || table.name==BANK_PAYMENTS || table.name==BANK_UNLINKED || table.name==CARD_UNLINKED
                 do {
                     val limit=if(grouped) label.indexOf('\n',pos).let {if(it<0) label.length else it} else label.length
                     val end=body.nextLine(label,pos,317f,limit)

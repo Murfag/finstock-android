@@ -928,6 +928,43 @@ class ReportDbTest {
         }
     }
 
+    @Test fun unassignedCardTransfersStayOutOfDeadlinesAndHaveTheirOwnReportCells()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val dao=db.journal()
+            val c=Contract("cc",1,CREDIT,"bank","2024-01-01","2024-01-31",minimumDue=50000,
+                due="2024-02-05",graceAmount=80000,graceDate="2024-02-20")
+            dao.setup(Profile(),Wallet("cc","Карта","RUB",-100000,c.start,type=CREDIT),
+                Wallet("bank","Счёт","RUB",100000,c.start))
+            dao.saveContract(c)
+            db.catalogDao().seed()
+            db.tradeDao().saveParty(Party("buyer","Клиент",supplier=false,customer=true))
+            val tx=Draft(kind=2,wallet="bank",target="cc",day=c.end,amount="46,25",fee="1,75")
+            check(dao.commit(tx))
+            val a=db.analytics()
+            val report=statementRows(a,c.graceDate,c.graceDate,methods.first())
+            val outside=report.table(CARD_UNLINKED)
+            val row=outside.rows.single()
+            check(row.take(8)==listOf(c.end,"Вне выписок","46.25","RUB","Карта","Счёт","1.75","RUB"))
+            check(row.drop(8)==listOf(tx.document,"1",c.start,"cc","bank",c.graceDate))
+            check(report.sheets.none {it.name==CARD_DAYS || it.name==BANK_UNLINKED})
+            check(report.table("Кредитные карты на дату").rows.map {it[2]}==
+                listOf("0.00","500.00","500.00","500.00","800.00","800.00","800.00"))
+            check(statementRows(a,c.start,c.graceDate,methods.first(),"buyer").sheets.none {it.name==CARD_UNLINKED})
+            check(loanPrintLabel(CARD_UNLINKED,row).contains("комиссия 1.75 RUB"))
+            check(Exchange.reportNumber(outside,2,"46.25")=="46.25" && Exchange.reportNumber(outside,6,"1.75")=="1.75")
+            Exchange.checkReport(Exchange.write(report,true),report)
+            val changed=report.copy(sheets=report.sheets.map {sheet->
+                if(sheet.name!=CARD_UNLINKED) sheet else sheet.copy(rows=listOf(row.mapIndexed {i,value->if(i==6) "2.00" else value}))
+            })
+            val issue=runCatching {Exchange.checkReport(Exchange.write(changed,true),report)}.exceptionOrNull()
+            check(issue is ImportIssue && "$CARD_UNLINKED · G2" in issue.detail)
+            dao.matchCardTransfer(dao.cardTransfers(c).single(),"Часть")
+            val assigned=statementRows(db.analytics(),c.graceDate,c.graceDate,methods.first())
+            check(assigned.sheets.none {it.name==CARD_UNLINKED})
+            check(assigned.table(CARD_DAYS).rows.single()[2]=="46.25")
+        }
+    }
+
     @Test fun cardReportPreservesCutoffAndOmitsBankDataWhenFilteringCustomers()=runBlocking {
         Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
             val dao=db.journal()

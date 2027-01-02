@@ -1755,6 +1755,38 @@ class JournalScreenTest {
         ui.onNodeWithText("Банковские кредиты на 02.03.2024").assertDoesNotExist()
     }
 
+    @Test fun pendingCardCreditOpensJournalAndKeepsTheSelectedReportDay() {
+        val db=(ui.activity.application as PilotApplication).db
+        val c=Contract("cc",1,CREDIT,"card","2024-01-01","2024-01-31",minimumDue=35000,
+            due="2024-02-01",graceAmount=90000,graceDate="2024-02-20")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val dao=db.journal()
+            dao.addWallet(Wallet("cc","Резерв","RUB",-90000,c.start,type=CREDIT))
+            dao.saveContract(c)
+            check(dao.commit(Draft(kind=2,wallet="card",target="cc",day=c.due,amount="46,25",fee="1,75")))
+            check(dao.commit(Draft(kind=2,wallet="card",target="cc",day=c.graceDate,amount="800")))
+        }
+        click("Настройки")
+        tapBatch("Отчёты")
+        tapBatch("Раздел · Бизнес")
+        tapBatch("Долги")
+        revealBatch("Покупатель на дату · Все")
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("02.02.2024")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("05.02.2024")
+        tapBatch("Рассчитать")
+        tapBatch("Резерв · без выписки 46,25 RUB · переводов 1")
+        ui.onNodeWithText("20.02.2024 · без выписки 800,00 RUB").assertDoesNotExist()
+        tapBatch("01.02.2024 · без выписки 46,25 RUB")
+        revealBatch("Перевод без выписки от 01.02.2024")
+        revealBatch("Комиссия · 1,75 RUB")
+        tapBatch("Назад")
+        revealBatch("Кредитные карты на 05.02.2024")
+        revealBatch("Остаток обязательного платежа · 350,00 RUB")
+        revealBatch("До суммы для льготы · 900,00 RUB")
+        tapBatch("Резерв · выписка 31.01.2024")
+        revealBatch("На эту дату зачислений нет.")
+    }
+
     @Test fun cardDebtReportOpensOnlyCreditsThroughClosingAndRetainsDate() {
         val db=(ui.activity.application as PilotApplication).db
         val c=Contract("cc",1,CREDIT,"card","2024-01-01","2024-01-31",minimumDue=35000,

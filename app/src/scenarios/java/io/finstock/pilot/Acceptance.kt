@@ -567,6 +567,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                 val expected=if(cards) listOf("Кредитныекартынадату","Зачисленияповыпискам","сначалавыписки900.00",
                     "позжесрокана19дн.","вденьсрока","RUB","USD","250.00","12.25","Нетданных",
                     "суммынескладывать","срокнеуказан","Графиккредитов","Платежипокредитам",
+                    "Переводыбезвыписки","Вневыписок","комиссия1.75RUB","46.25",
                     "Переводывнеграфика","Безпривязки","комиссия2.75RUB","125.25",
                     "пландолга1500.00","планпроцентов50.00","нехваталовсрок900.00",
                     "процентыикомиссии30.00","Процентыпопериодам","планвыплаты180.00",
@@ -657,6 +658,9 @@ private suspend fun verifyCardDates(context:Context) {
         dao.addWallet(Wallet("cash","Наличные","USD",0,c.start))
         dao.saveContract(c.copy(wallet="usd",other="cash",minimumDue=1225,due="",
             graceAmount=null,graceDate=""))
+        val cardCredit=Draft(kind=2,wallet="source",target=c.wallet,day="2024-02-18",amount="46,25",fee="1,75")
+        check(dao.commit(cardCredit))
+        check(dao.commit(Draft(kind=2,wallet="source",target=c.wallet,day="2024-02-21",amount="3")))
         val loan=Contract("loan",1,LOAN,"bank",c.start,"2024-03-31",
             "10.02.2024 1500 50\n31.03.2024 500 10")
         dao.addWallet(Wallet("loan","Учебный кредит","RUB",-200000,c.start,type=LOAN))
@@ -689,6 +693,9 @@ private suspend fun verifyCardDates(context:Context) {
         check(earned.size==3 && earned.map {it[7]}==listOf("20.00","180.00","40.00"))
         check(earned.map {it[2]}==listOf("19.80",null,null) && earned.first()[8]=="-0.20")
         check(earned.drop(1).all {it[9]==null && it[11]==null && it[12]==null})
+        val pending=full.table(CARD_UNLINKED).rows.single()
+        check(pending.take(8)==listOf("2024-02-18","Вне выписок","46.25","RUB","Карта","Счёт","1.75","RUB"))
+        check(pending.drop(8)==listOf(cardCredit.document,"1",c.start,c.wallet,"source",c.graceDate))
         val separate=full.table(BANK_UNLINKED).rows.single()
         check(separate.take(8)==listOf("2024-02-19","Без привязки","125.25","RUB","Учебный кредит","Погашения","2.75","RUB"))
         check(separate[8]==unmatched.document && separate[13]==c.graceDate)

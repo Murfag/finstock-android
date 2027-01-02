@@ -106,7 +106,7 @@ internal fun BankLoanSummary(loan:BankLoan,open:()->Unit) {
 }
 
 @Composable
-internal fun UnlinkedLoanPanel(account:Wallet,rows:List<UnlinkedLoanTransfer>,open:((Posted)->Unit)?) {
+internal fun UnlinkedLoanPanel(account:Wallet,rows:List<UnlinkedCredit>,open:((Posted)->Unit)?) {
     if(rows.isEmpty()) return
     val total=remember(rows) {rows.sumOf {it.credit.toBigInteger()}.toBigDecimal(2).toPlainString().replace('.',',')}
     Text("Зачислено вне графика · "+total+" "+account.currency,style=MaterialTheme.typography.titleMedium)

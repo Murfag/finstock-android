@@ -209,6 +209,20 @@ def verify_cards(path, allow_legacy=False):
                                total, "c", mandatory, grace), "Daily credit timing or total")
             require(row[2].data_type == row[6].data_type == "n", "Daily credits must remain numeric")
             checked[("day", date)] = values
+        pending = "Переводы без выписки"
+        if allow_legacy and pending not in book.sheetnames:
+            print("SKIP unassigned card credits absent in legacy desktop sample")
+        else:
+            credits = list(book[pending].rows)
+            require(len(credits) == 2 and len(credits[0]) == 14, "Wrong count of unassigned credits")
+            row = credits[1]
+            values = tuple(cell.value for cell in row)
+            require(values[:8] == ("2024-02-18", "Вне выписок", 46.25, "RUB", "Карта", "Счёт", 1.75, "RUB"),
+                    "Wrong card credit or fee")
+            require(values[8] and values[9:] == ("1", "2024-01-01", "c", "source", "2024-02-20"),
+                    "Wrong card credit window")
+            require(row[2].data_type == row[6].data_type == "n", "Unassigned credits must remain numeric")
+            checked[("pending", values[0])] = values
         schedule, payments = "График кредитов", "Платежи по кредитам"
         if allow_legacy and not {schedule, payments}.intersection(book.sheetnames):
             print("SKIP loan reports absent in legacy desktop sample")
@@ -604,6 +618,8 @@ def main(folder, excel=None):
             if ("unlinked", "2024-02-19") in statements:
                 print(f"PASS Android XLSX and {editor} unlinked loan credit 125.25 fee 2.75 future excluded")
             print(f"PASS Android XLSX and {editor} loan schedule 900 gap, 500 remaining, 30 charges, 2 of 3 payments")
+        if ("pending", "2024-02-18") in statements:
+            print(f"PASS Android XLSX and {editor} unassigned card credit 46.25 fee 1.75 future excluded")
         print(f"PASS Android XLSX and {editor} cards.xlsx 12 metrics, RUB, USD, missing amounts, deadlines and gaps")
         require(verify_balances(result / cutoff.name) == verified, f"{editor} changed balances or document links")
         sections = len(verified)

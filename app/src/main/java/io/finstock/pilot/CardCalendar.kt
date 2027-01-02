@@ -90,3 +90,20 @@ internal fun Ledger.cardCalendar(through:String):List<StatementReview> {
         .thenBy {it.firstOpenDate==null}.thenBy {it.firstOpenDate}
         .thenBy {it.wallet.name}.thenByDescending {it.terms.end}.thenBy {it.wallet.id})
 }
+
+internal data class CardCredits(val wallet:Wallet,val start:String,val entries:List<UnlinkedCredit>) {
+    val total=entries.sumOf {it.credit.toBigInteger()}.toBigDecimal(2).toPlainString().replace('.',',')
+}
+
+internal data class CardOverview(val periods:List<StatementReview>,val pending:List<CardCredits>)
+
+internal fun Ledger.cardOverview(through:String):CardOverview {
+    val periods=cardCalendar(through)
+    if(periods.isEmpty()) return CardOverview(periods,emptyList())
+    val credits=unlinkedCredits(through,periods.map {it.terms})
+    val pending=periods.groupBy {it.wallet.id}.mapNotNull {(id,rows)->
+        val entries=credits[id] ?: return@mapNotNull null
+        CardCredits(rows.first().wallet,rows.minOf {it.terms.start},entries)
+    }.sortedWith(compareBy<CardCredits> {it.wallet.name}.thenBy {it.wallet.id})
+    return CardOverview(periods,pending)
+}

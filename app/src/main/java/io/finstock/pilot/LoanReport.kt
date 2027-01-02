@@ -67,11 +67,12 @@ internal fun loanPrintLabel(table:String,line:List<String?>,fits:(String)->Boole
     val fields=buildList<String> {
         add(requireNotNull(line[4])+" · "+line[3])
         add(requireNotNull(line[1]))
-        if(table==BANK_UNLINKED) {
+        val separate=table==BANK_UNLINKED || table==CARD_UNLINKED
+        if(separate) {
             add("откуда "+line[5])
             add("комиссия "+line[6]+" "+line[7])
             add("документ "+line[8]+" · версия "+line[9])
-            add("версия договора "+line[10])
+            if(table==CARD_UNLINKED) add("с "+line[10]) else add("версия договора "+line[10])
             add("сверка по "+line[13])
         } else line[5]?.let {add("срок "+it)}
         if(table==BANK_SCHEDULE) {
@@ -85,7 +86,7 @@ internal fun loanPrintLabel(table:String,line:List<String?>,fits:(String)->Boole
                 if(line[12]!="0.00") add("сверх графика "+line[12])
             }
             add("версия договора "+line[13])
-        } else if(table!=BANK_UNLINKED) {
+        } else if(!separate) {
             require(table==BANK_PAYMENTS)
             add("проценты и комиссии "+line[6])
             add("документ "+line[7]+" · версия "+line[8])
