@@ -604,8 +604,8 @@ class PurchaseDbTest {
             val full=statementRows(a,next,next,methods.first())
             for(label in listOf("Клиент","Город","Канал")) {
                 val rows=full.table("Сводка · "+label).rows
-                check(rows.single {it[1].endsWith("Долг до переноса на дату")}[2]=="199.99")
-                check(rows.single {it[1].endsWith("Признанная выручка")}[2]=="0.00")
+                check(rows.single {it[1].orEmpty().endsWith("Долг до переноса на дату")}[2]=="199.99")
+                check(rows.single {it[1].orEmpty().endsWith("Признанная выручка")}[2]=="0.00")
             }
             val scoped=statementRows(a,cutoff,cutoff,methods.first(),both.id)
             check(scoped.table("Сводка · Клиент").rows.last()[2]=="300.01")
