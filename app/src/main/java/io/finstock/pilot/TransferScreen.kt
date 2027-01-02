@@ -246,7 +246,15 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                 TextButton({mailing=false}) {Text("Назад")}
                 SelectionContainer {Text(status)}
             }
-            MailScreen(app,key,saved,visible) {f->copy=f;operation="weekly";output.launch(f.name)}
+            val choose:((String)->Unit)?=if(busy || preview!=null || form.retry || verifiedDigest.isNotEmpty()) null
+                else { digest->
+                    typed=""
+                    enteredDigest=digest
+                    compareDigest=true
+                    status="Сумма недели подставлена. Введите исходный ключ и нажмите «Проверить вложение без замены»."
+                    mailing=false
+                }
+            MailScreen(app,key,saved,visible,choose) {f->copy=f;operation="weekly";output.launch(f.name)}
         }
         return
     }

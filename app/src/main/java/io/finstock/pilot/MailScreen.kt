@@ -12,7 +12,8 @@ import kotlinx.coroutines.*
 import java.io.File
 
 @Composable
-fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,export:(File)->Unit) {
+fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,
+               selectDigest:((String)->Unit)?=null,export:(File)->Unit) {
     val plan=remember {MailPlan(app)}
     val scope=journalScope()
     val activity=LocalContext.current as Activity
@@ -26,18 +27,36 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
     var busy by remember {mutableStateOf(false)}
     var test by remember(visible,online,email,repeat,sender) {mutableStateOf<MailTarget?>(null)}
     var testResult by remember(visible,online,email,repeat,sender) {mutableStateOf("")}
-    fun snapshot()=plan.files().map {it to plan.label(it)}
-    var files by remember {mutableStateOf(snapshot())}
+    var files by remember {mutableStateOf(emptyList<WeeklyRecord>())}
+    var historyEpoch by remember {mutableIntStateOf(0)}
+    var verifyFiles by remember(visible) {mutableStateOf(false)}
+    var loading by remember {mutableStateOf(true)}
+    var unavailable by remember {mutableStateOf(false)}
+    var rehearsal by remember(visible) {mutableStateOf<Pair<File,String>?>(null)}
+    LaunchedEffect(plan,visible,historyEpoch,verifyFiles) {
+        if(!visible) return@LaunchedEffect
+        loading=true
+        unavailable=false
+        val verify=verifyFiles
+        try {
+            files=withContext(Dispatchers.IO) {plan.inventory(verify)}
+            rehearsal=rehearsal?.takeIf {result->files.any {it.file==result.first && it.local.usable}}
+        } catch(e:CancellationException) {throw e}
+          catch(_:Exception) {
+              files=emptyList()
+              unavailable=true
+          } finally {loading=false}
+    }
     DisposableEffect(plan,visible) {
         val change=android.content.SharedPreferences.OnSharedPreferenceChangeListener {_,_->
             active=plan.active
             status=plan.summary
-            files=snapshot()
+            historyEpoch++
         }
         if(visible) {
             plan.observe(change)
             active=plan.active
-            files=snapshot()
+            historyEpoch++
             status=plan.summary
         }
         onDispose {plan.forget(change)}
@@ -70,7 +89,7 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
             catch(e:CancellationException){throw e}
             catch(e:ImportIssue){status=e.detail}
             catch(e:Exception){status=e.storageMessage("Проверьте доступ, размер копии и свободное место")}
-            finally {busy=false;active=plan.active;files=snapshot()}
+            finally {busy=false;active=plan.active;historyEpoch++}
         }
     }
     if(!visible) return
@@ -155,18 +174,54 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,e
         }
     }
     Text("Одна копия за календарную неделю. Повторное включение не заменяет файл той же недели.")
-    var recovery by remember {mutableStateOf("")}
-    var rehearsal by remember {mutableStateOf<Pair<File,String>?>(null)}
-    if(files.isNotEmpty()) {
+    var recovery by remember(visible) {mutableStateOf("")}
+    HorizontalDivider()
+    Text("История недельных копий",style=MaterialTheme.typography.titleMedium)
+    Text("Сведения о неделях хранятся на этом устройстве. Проверка файлов не отправляет письма.")
+    OutlinedButton({
+        rehearsal=null
+        verifyFiles=true
+        historyEpoch++
+    },enabled=!busy && !loading) {Text("Проверить файлы на устройстве")}
+    if(loading) {
+        Text("Проверка локальных файлов…")
+        return
+    }
+    if(unavailable) {
+        Text("Не удалось открыть историю. Проверьте доступ к папке и повторите проверку.")
+        return
+    }
+    if(files.isEmpty()) Text("На этом устройстве ещё нет записей о копиях.")
+    if(verifyFiles && files.isNotEmpty()) {
+        Text("Всего недель · "+files.size+" · SHA-256 совпала · "+files.count {it.local==LocalCopy.VERIFIED}+
+            " · без исходной суммы · "+files.count {it.local==LocalCopy.LEGACY}+
+            " · требуют внимания · "+files.count {!it.local.usable})
+    }
+    if(files.any {it.local.usable}) {
         Text("Пробное восстановление проходит в памяти. Оставьте поле пустым для ключа текущего расписания или проверьте свой сохранённый ключ.")
         OutlinedTextField(recovery,{if(it.length<=60) recovery=it},enabled=!busy,singleLine=true,
             label={Text("Исходный ключ недельной копии")},
             visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation())
     }
-    for((f,label) in files) {
+    for(item in files) {
+        val f=item.file
         HorizontalDivider()
-        TextButton({export(f)},enabled=!busy) {Text("Выгрузить "+f.name+" · "+f.length()+" байт")}
-        Text(label)
+        Text("Неделя с "+dateLabel(f.nameWithoutExtension),style=MaterialTheme.typography.titleSmall)
+        Text(item.delivery)
+        Text(item.local.detail)
+        item.digest?.let {digest->
+            var expanded by remember(f,digest) {mutableStateOf(false)}
+            TextButton({expanded=!expanded}) {Text(if(expanded) "Скрыть SHA-256" else "Показать SHA-256 при создании")}
+            if(expanded) androidx.compose.foundation.text.selection.SelectionContainer {Text(digest)}
+            if(selectDigest!=null) {
+                TextButton({selectDigest(digest)},enabled=!busy) {Text("Сверить вложение за эту неделю")}
+            }
+        }
+        if(!item.local.usable) {
+            Text("Поищите "+f.name+" в письмах или на другом носителе. Для восстановления нужен исходный ключ.")
+            continue
+        }
+        TextButton({export(f)},enabled=!busy) {Text("Выгрузить "+f.name+" · "+item.size+" байт")}
         OutlinedButton({
             if(!busy) {
                 busy=true

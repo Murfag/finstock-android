@@ -62,4 +62,67 @@ class MailTest {
         check("отдельно" in mailLabel("paused","c"))
         check(weeksToPause(listOf("gone","tried"),"tried","c",states::get).isEmpty())
     }
+
+    private fun historyFixture(block:(java.io.File)->Unit) {
+        val dir=java.nio.file.Files.createTempDirectory("weekly").toFile()
+        try {block(dir)} finally {dir.deleteRecursively()}
+    }
+
+    private fun recorded(bytes:ByteArray)=Base64.getEncoder().encodeToString(
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    @Test fun acceptedWeekSurvivesFileLossWithoutExposingMailMetadata()=historyFixture {dir->
+        val original=ByteArray(33001) {it.toByte()}
+        val saved=mapOf("copy_2026-01-05" to "sent:hidden-id","digest_2026-01-05" to recorded(original),
+            "sender" to "hidden-account","secret" to "hidden-key","copy_2025-12-22" to "local")
+        val weeks=weeklyHistory(dir,saved,true)
+        check(weeks.map {it.file.name}==listOf("2026-01-05.fsb","2025-12-22.fsb"))
+        check(weeks.all {it.local==LocalCopy.MISSING && !it.local.usable})
+        check(weeks.first().digest==backupDigest(original))
+        check("Принято сервером" in weeks.first().delivery && "доставка не проверена" in weeks.first().delivery)
+        check("Только на устройстве" !in weeks.last().delivery)
+        check("hidden-" !in weeks.toString() && dir.listFiles()!!.isEmpty())
+    }
+
+    @Test fun historyUsesOnlyScheduledWeeksAndPreservesLegacyCopies()=historyFixture {dir->
+        val old=dir.resolve("2025-12-29.fsb")
+        old.writeText("legacy")
+        dir.resolve("2025-12-30.fsb").writeText("Tuesday")
+        dir.resolve("2025-12-22.fsb.tmp").writeText("incomplete")
+        dir.resolve("2025-12-15.fsb").mkdir()
+        val saved=mapOf("copy_../escape" to "local","copy_2025-02-31" to "local",
+            "owner_2025-12-08" to "c","digest_2025-12-07" to "bad","digest_2026-01-05" to recorded(byteArrayOf(3)))
+        val rows=weeklyHistory(dir,saved,true)
+        check(rows.size==2 && rows.first().local==LocalCopy.MISSING)
+        check(rows.last().file==old && rows.last().local==LocalCopy.LEGACY && rows.last().local.usable)
+        check(rows.last().digest==null && old.readText()=="legacy")
+    }
+
+    @Test fun weeklyAuditSpotsSameSizeReplacementAndNeverRewritesFiles()=historyFixture {dir->
+        val original=ByteArray(33001) {it.toByte()}
+        val file=dir.resolve("2025-12-29.fsb")
+        val saved=mapOf("copy_2025-12-29" to "queue:former","digest_2025-12-29" to recorded(original),
+            "enabled" to true,"config" to "new")
+        file.writeBytes(original)
+        check(weeklyHistory(dir,saved,false).single().local==LocalCopy.PRESENT)
+        val verified=weeklyHistory(dir,saved,true).single()
+        check(verified.local==LocalCopy.VERIFIED && "отключена" in verified.delivery)
+        val replacement=original.clone().also {it[it.lastIndex]=99}
+        file.writeBytes(replacement)
+        val row=weeklyHistory(dir,saved,true).single()
+        check(row.local==LocalCopy.CHANGED && !row.local.usable && row.digest==backupDigest(original))
+        check(file.readBytes().contentEquals(replacement))
+        file.writeBytes(byteArrayOf())
+        check(weeklyHistory(dir,saved,false).single().local==LocalCopy.INVALID_SIZE)
+    }
+
+    @Test fun damagedReferencesCannotBecomeVerifiedOrLeakSettings()=historyFixture {dir->
+        dir.resolve("2026-01-05.fsb").writeText("data")
+        for(bad in listOf("","not-a-reference","A".repeat(44),false)) {
+            val row=weeklyHistory(dir,mapOf("digest_2026-01-05" to bad,"copy_2026-01-05" to "queue:c",
+                "enabled" to true,"config" to "c"),true).single()
+            check(row.local==LocalCopy.BAD_REFERENCE && !row.local.usable)
+            check(row.digest==null && "В очереди" !in row.delivery && "not-a-reference" !in row.toString())
+        }
+    }
 }

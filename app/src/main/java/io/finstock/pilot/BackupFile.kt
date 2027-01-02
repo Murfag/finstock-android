@@ -9,10 +9,13 @@ import kotlinx.coroutines.CancellationException
 
 // The file identity is independent of the key, filename and current journal.
 // A second export of identical sheets is a different encrypted file.
-internal fun backupDigest(bytes:ByteArray):String {
+internal fun backupDigest(bytes:ByteArray)=digestHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+internal fun digestHex(hash:ByteArray):String {
+    require(hash.size==32)
     val digits="0123456789abcdef"
     return buildString(64) {
-        for(b in MessageDigest.getInstance("SHA-256").digest(bytes)) {
+        for(b in hash) {
             append(digits[(b.toInt() ushr 4) and 15])
             append(digits[b.toInt() and 15])
         }

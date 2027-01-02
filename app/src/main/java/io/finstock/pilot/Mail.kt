@@ -327,6 +327,7 @@ class MailPlan(val app:PilotApplication) {
         check(prefs.edit().remove(SECRET).remove(ACCOUNT).remove(RECIPIENT).remove("config")
             .putBoolean(ENABLED,false).putString(STATUS,"Расписание выключено").commit())
     }
+    internal fun inventory(verify:Boolean=false)=weeklyHistory(dir,prefs.all,verify)
     fun files()=dir.listFiles().orEmpty().filter {it.extension=="fsb"}.sortedByDescending {it.name}
     suspend fun create() {
         mutex.lock()
