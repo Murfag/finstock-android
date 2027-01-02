@@ -333,7 +333,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
     if(id!=null) {
         var versions by remember(id) { mutableStateOf<List<Posted>>(emptyList()) }
         var links by remember(id) { mutableStateOf<List<Dependency>>(emptyList()) }
-        val taxLoad=rememberJournalTaxes(dao,id,ledger.rows.firstOrNull {it.revision.document==id})
+        val taxLoad=rememberJournalTaxes(dao,id)
         val taxLinks=taxLoad?.review
         LaunchedEffect(id) { versions=dao.history(id);links=dao.links(id) }
         BackHandler { details=null }
@@ -476,7 +476,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
         // Transfers cannot be a TaxBasis or TaxPayment. Their confirmation
         // should appear immediately, even when the database is busy.
         val taxLoad=if(row.revision.kind==2) TaxJournalLoad(JournalTaxReview(row.revision.document,emptyList()))
-            else rememberJournalTaxes(dao,row.revision.document,row)
+            else rememberJournalTaxes(dao,row.revision.document)
         val taxes=taxLoad?.review
         val changes=remember(row,taxes) {
             when {

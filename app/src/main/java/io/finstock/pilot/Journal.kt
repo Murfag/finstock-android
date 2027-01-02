@@ -451,15 +451,31 @@ abstract class Journal {
         val old=if(row.base==0) null else history(row.document).firstOrNull()
         if(row.base>0 && (old==null || old.revision.voided || old.revision.version!=row.base))
             throw TaxJournalChanged()
-        val bills=confirmedPeriods(old?.revision?.day.orEmpty(),if(cancel) "" else row.day)
+        return withPeriods(review,old,if(cancel) null else row)
+    }
+
+    // The history sheet only reads the stored document. Do not create a
+    // draft, acquire a writer or run a cancellation from a composition.
+    // commitSourceChange rechecks this snapshot inside the write transaction.
+    open suspend fun postedTaxes(document:String):JournalTaxReview {
+        val review=journalTaxes(document)
+        if(review.locked) return review
+        val row=history(document).firstOrNull() ?: throw TaxJournalChanged()
+        if(row.revision.voided || row.revision.kind !in 0..1) return review
+        return withPeriods(review,row,null)
+    }
+
+    private suspend fun withPeriods(review:JournalTaxReview,old:Posted?,next:Draft?):JournalTaxReview {
+        val bills=confirmedPeriods(old?.revision?.day.orEmpty(),next?.day.orEmpty())
         if(bills.isEmpty()) return review
         val rub=wallets().filter {it.currency=="RUB"}.map {it.id}.toSet()
         val from=old?.takeIf {it.wallet in rub && it.revision.kind in 0..1}?.let {
             PeriodSource(it.revision.day,it.revision.business,it.revision.kind,kotlin.math.abs(it.amount),
                 it.wallet,it.revision.version)
         }
-        val to=if(cancel || row.wallet !in rub) null else
-            PeriodSource(row.day,row.business,row.kind,MoneyExpression.evaluate(row.amount),row.wallet,row.base+1)
+        val to=next?.takeIf {it.wallet in rub}?.let {
+            PeriodSource(it.day,it.business,it.kind,MoneyExpression.evaluate(it.amount),it.wallet,it.base+1)
+        }
         val linked=review.links.mapTo(mutableSetOf()) {it.bill.id}
         val periods=bills.mapNotNull {bill->
             if(bill.id in linked) return@mapNotNull null

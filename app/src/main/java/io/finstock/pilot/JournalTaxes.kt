@@ -98,13 +98,9 @@ internal class TaxJournalChanged:IllegalStateException()
 internal data class TaxJournalLoad(val review:JournalTaxReview?)
 
 @Composable
-internal fun rememberJournalTaxes(dao:Journal,document:String,current:Posted?=null):TaxJournalLoad? {
-    val result by rememberLoad<TaxJournalLoad>(dao,document,current) {
-        try {
-            val review=if(current!=null && !current.revision.voided && current.revision.kind in 0..1)
-                dao.reviewSourceChange(current.edit(),true) else dao.journalTaxes(document)
-            TaxJournalLoad(review)
-        }
+internal fun rememberJournalTaxes(dao:Journal,document:String):TaxJournalLoad? {
+    val result by rememberLoad<TaxJournalLoad>(dao,document) {
+        try {TaxJournalLoad(dao.postedTaxes(document))}
         catch(e:CancellationException) {throw e}
         catch(_:Exception) {TaxJournalLoad(null)}
     }
