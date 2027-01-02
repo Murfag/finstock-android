@@ -1297,4 +1297,117 @@ class TaxDbTest {
             check(state.stale(a) && !state.stale(b))
         }
     }
+
+    private val currencyDay="2026-02-10"
+    private fun currencyBill()=TaxBill("fx-tax",1,true,regimes.first(),"Учебное начисление",
+        "2026-02-01","2026-02-28","2026-03-10","Торговля",12000L,source="Пример",confirmed=true)
+    private fun currencyDb()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+
+    @Test fun foreignReviewSeparatesProfilesCurrenciesAndOriginalAmounts()=runBlocking {
+        currencyDb().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets.first(),legacyWallets.last())
+            j.addWallet(Wallet("eur","Второй","EUR",0L,"2026-01-01",business=true))
+            val bill=currencyBill()
+            val income=Draft(kind=1,wallet="cash",day=bill.start,business=true,amount="14.25",incomeRub="1500",label="Оплата")
+            val cost=Draft(kind=0,wallet="cash",day=bill.end,business=true,amount="2.05",label="Упаковка")
+            val personal=Draft(kind=1,wallet="eur",day=currencyDay,business=false,amount="90",label="Личное")
+            for(row in listOf(income,cost,personal,
+                Draft(kind=1,wallet="eur",day=currencyDay,business=true,amount="8.1",label="Другое"),
+                Draft(kind=1,wallet="eur",day="2026-03-01",business=true,amount="123",label="Позже"),
+                Draft(kind=2,wallet="card",target="cash",day=currencyDay,business=true,amount="200",received="2"),
+                Draft(kind=1,wallet="card",day=currencyDay,business=true,amount="71",label="Рубли"))) check(j.commit(row))
+            val state=db.taxes()
+            val groups=state.foreignTaxGroups(bill)
+            check(groups.map {it.caption()}==listOf("EUR · доходы 8,10 · расходы 0,00","USD · доходы 14,25 · расходы 2,05"))
+            check(groups.last().rows.map {it.payment.revision.document}.toSet()==setOf(income.document,cost.document))
+            check(state.foreignTaxRows(bill.copy(business=false)).single().payment.revision.document==personal.document)
+            check(state.sourceRows(bill.start,bill.end).single().amount==7100L)
+            val selected=TaxBasis(bill.id,1,income.document,1,1425L,true,"Сверка")
+            check(runCatching {TaxBook(db).record(bill,listOf(selected))}.isFailure)
+            TaxBook(db).record(bill,emptyList())
+            check(db.taxes().summary(bill).income==0L && db.taxes().due(bill)==12000L)
+        }
+    }
+
+    @Test fun confirmedBillRechecksCurrencyRevisionsEvenWhenTotalsMatch()=runBlocking {
+        currencyDb().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets.first(),legacyWallets.last())
+            val bill=currencyBill()
+            val tax=TaxBook(db)
+            val initial=db.taxes().revisionReview(bill,emptyList())
+            val late=Draft(kind=1,wallet="cash",day=currencyDay,business=true,amount="10",label="Поступление")
+            check(j.commit(late))
+            check(runCatching {tax.recordReviewed(bill,emptyList(),null,null,initial)}.exceptionOrNull() is AdjustmentChanged)
+            val prior=db.taxes()
+            val seen=prior.revisionReview(bill,emptyList())
+            check(seen.foreignVersions==mapOf(late.document to 1) && seen.unselectedVersions.isEmpty())
+            check(j.commit(j.history(late.document).first().edit().copy(title="Исправлено описание")))
+            val changed=db.taxes()
+            check(prior.foreignTaxGroups(bill).single().caption()==changed.foreignTaxGroups(bill).single().caption())
+            check(runCatching {tax.recordReviewed(bill,emptyList(),null,null,seen)}.exceptionOrNull() is AdjustmentChanged)
+            val accepted=changed.revisionReview(bill,emptyList())
+            check(accepted.foreignVersions==mapOf(late.document to 2))
+            check(changed.revisionReview(bill.copy(confirmed=false),emptyList()).foreignVersions.isEmpty())
+            tax.recordReviewed(bill,emptyList(),null,null,accepted)
+            check(db.taxes().latest.single()==bill)
+        }
+    }
+
+    @Test fun foreignPeriodNoticesFollowCurrencySwitchAndCancellation()=runBlocking {
+        currencyDb().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets.first(),legacyWallets.last())
+            val bill=currencyBill()
+            TaxBook(db).record(bill,emptyList())
+            val row=Draft(kind=0,wallet="cash",day=currencyDay,business=true,amount="4+1.25",label="Тара")
+            val start=j.reviewSourceChange(row,false)
+            check(start.periods.isEmpty() && start.foreignPeriods.single().after?.currency=="USD")
+            check(start.impact(row,false,j.ledger()).any {"5,25 USD" in it})
+            check(j.reviewSourceChange(row.copy(business=false),false).foreignPeriods.isEmpty())
+            check(j.commitSourceChange(row,false,start))
+            val posted=j.postedTaxes(row.document)
+            check(posted.foreignPeriods.single().before?.amount==525L)
+            check(posted.details(1,false).any {"Валютные операции" in it})
+            val rub=j.history(row.document).first().edit().copy(wallet="card")
+            val change=j.reviewSourceChange(rub,false)
+            check(change.periods.single().after?.currency=="RUB" && change.foreignPeriods.single().after==null)
+            check(j.commitSourceChange(rub,false,change))
+            check(db.taxes().foreignTaxRows(bill).isEmpty())
+            val back=j.history(row.document).first().edit().copy(wallet="cash")
+            val returning=j.reviewSourceChange(back,false)
+            check(returning.periods.single().after==null && returning.foreignPeriods.single().before==null)
+            check(j.commitSourceChange(back,false,returning))
+            val cancel=j.history(row.document).first().edit()
+            val removal=j.reviewSourceChange(cancel,true)
+            check(removal.impact(cancel,true,j.ledger()).any {"Уйдёт из валютной сверки" in it})
+            check(j.commitSourceChange(cancel,true,removal))
+            check(db.taxes().foreignTaxRows(bill).isEmpty() && db.taxes().due(bill)==12000L)
+        }
+    }
+
+    @Test fun foreignRowsReopenAcrossPortableCopyAndStalePeriodIsRejected()=runBlocking {
+        currencyDb().withDatabase {db->
+            val j=db.journal()
+            j.setup(Profile(),legacyWallets.first(),legacyWallets.last())
+            val bill=currencyBill()
+            val tx=Draft(kind=1,day=currencyDay,wallet="cash",business=true,amount="19.43",incomeRub="500",label="Оплата")
+            val stale=j.reviewSourceChange(tx,false)
+            TaxBook(db).record(bill,emptyList())
+            check(runCatching {j.commitSourceChange(tx,false,stale)}.exceptionOrNull() is TaxJournalChanged)
+            check(j.ledger().live.isEmpty())
+            check(j.commitSourceChange(tx,false,j.reviewSourceChange(tx,false)))
+            val source=db.exportAll()
+            val key=JournalBackup.recoveryCode()
+            val copy=FullBackup.open(FullBackup.seal(Exchange.read(Exchange.write(source)),key),key)
+            currencyDb().withDatabase {dest->
+                dest.replace(dest.inspect(copy))
+                val state=dest.taxes()
+                check(state.foreignTaxGroups(bill).single().caption()=="USD · доходы 19,43 · расходы 0,00")
+                check(state.sources(bill).isEmpty() && state.paid(bill.id)==0L)
+                check(dest.journal().postedTaxes(tx.document).foreignPeriods.single().bill==bill)
+            }
+        }
+    }
 }

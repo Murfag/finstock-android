@@ -489,23 +489,26 @@ abstract class Journal {
     private suspend fun withPeriods(review:JournalTaxReview,old:Posted?,next:Draft?):JournalTaxReview {
         val bills=confirmedPeriods(old?.revision?.day.orEmpty(),next?.day.orEmpty())
         if(bills.isEmpty()) return review
-        val rub=wallets().filter {it.currency=="RUB"}.map {it.id}.toSet()
-        val from=old?.takeIf {it.wallet in rub && it.revision.kind in 0..1}?.let {
+        val currencies=wallets().associate {it.id to it.currency}
+        val from=old?.takeIf {it.revision.kind in 0..1}?.let {
             PeriodSource(it.revision.day,it.revision.business,it.revision.kind,kotlin.math.abs(it.amount),
-                it.wallet,it.revision.version)
+                it.wallet,it.revision.version,currencies.getValue(it.wallet))
         }
-        val to=next?.takeIf {it.wallet in rub}?.let {
-            PeriodSource(it.day,it.business,it.kind,MoneyExpression.evaluate(it.amount),it.wallet,it.base+1)
+        val to=next?.let {
+            PeriodSource(it.day,it.business,it.kind,MoneyExpression.evaluate(it.amount),it.wallet,it.base+1,
+                currencies.getValue(it.wallet))
         }
         val linked=review.links.mapTo(mutableSetOf()) {it.bill.id}
-        val periods=bills.mapNotNull {bill->
+        fun affected(foreign:Boolean)=bills.mapNotNull {bill->
             if(bill.id in linked) return@mapNotNull null
-            fun relevant(source:PeriodSource?)=source?.takeIf {it.day in bill.start..bill.end && it.business==bill.business}
+            fun relevant(source:PeriodSource?)=source?.takeIf {
+                (it.currency!="RUB")==foreign && it.day in bill.start..bill.end && it.business==bill.business
+            }
             val before=relevant(from)
             val after=relevant(to)
             if(before==null && after==null) null else JournalPeriod(bill,before,after)
         }
-        return review.copy(periods=periods)
+        return review.copy(periods=affected(false),foreignPeriods=affected(true))
     }
 
     @Transaction

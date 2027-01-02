@@ -348,7 +348,7 @@ fun BookScreen(dao: Journal, writer: DraftWriter, ledger: Ledger, addWallet: () 
                     Button({begin(row.edit())}) { Text("Исправить") }
                 if(active && taxLinks?.locked==false) OutlinedButton({begin(row.edit().copy(base=0,document=UUID.randomUUID().toString(),
                     day=java.time.LocalDate.now().toString()))}) { Text("Повторить") }
-                if(taxLinks!=null && (taxLinks.links.isNotEmpty() || taxLinks.periods.isNotEmpty())) {
+                if(taxLinks!=null && (taxLinks.links.isNotEmpty() || taxLinks.periods.isNotEmpty() || taxLinks.foreignPeriods.isNotEmpty())) {
                     HorizontalDivider()
                     Text("Связи с налогами",style=MaterialTheme.typography.titleMedium)
                     for(line in taxLinks.details(row.revision.version,row.revision.voided)) Text(line)

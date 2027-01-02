@@ -68,6 +68,7 @@ private fun TaxEditor(dao:TaxDao,state:Taxes,old:TaxBill?,busy:Boolean,
             state.preview(draft,chosen.values)
         }.getOrNull()
     }
+    if(validPeriod) ForeignTaxPanel(state,draft)
     val decision=approvedRules.decide(selected,draft,current?.takeIf {chosen.isNotEmpty()},now)
     val quote=decision.quote
     var automatic by remember(quote,selected,chosen,draft) {mutableStateOf(false)}
@@ -394,6 +395,7 @@ fun TaxScreen(db:PilotDb,close:()->Unit) {
                             " · доходы "+omitted.income.calendarMoney()+" · расходы "+omitted.expenses.calendarMoney())
                         Text("Чтобы проверить остальные рублёвые операции за период, откройте уточнение и покажите исходные операции. Эти суммы не меняют начисление.")
                     }
+                    ForeignTaxPanel(s,h)
                     val partial=remember(s,h) {s.partialEvidence(h,s.sources(h))}
                     TaxPortionsPanel(h,partial)
                     SharedEvidencePanel(s,h,s.sources(h))

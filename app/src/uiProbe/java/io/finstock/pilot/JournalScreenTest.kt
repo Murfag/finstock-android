@@ -3568,4 +3568,37 @@ class JournalScreenTest {
         tapBatch("Назад")
         tapBatch("Назад")
     }
+
+    @Test fun taxDetailAndEditorKeepForeignOperationsOutOfRubleSelection() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day="2024-03-01"
+        val h=TaxBill("fx",1,true,regimes.first(),"Валютная сверка",day,day,"2024-03-31","Торговля",1000L,source="Пример")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val j=db.journal()
+            check(j.commit(Draft(kind=1,wallet="cash",day=day,business=true,amount="20.25",incomeRub="2000",label="Оплата")))
+            check(j.commit(Draft(kind=0,wallet="cash",day=day,business=true,amount="5",label="Пакеты")))
+            check(j.commit(Draft(kind=0,wallet="cash",day=day,business=false,amount="7",label="Личное")))
+            TaxBook(db).record(h,emptyList())
+        }
+        click("Настройки")
+        tapBatch("Налоги")
+        tapBatch("31.03.2024 · ИП · Валютная сверка · Осталось 10,00 ₽")
+        revealBatch("Валютные операции · ИП · 2")
+        revealBatch("USD · доходы 20,25 · расходы 5,00")
+        tapBatch("Показать операции USD")
+        revealBatch("01.03.2024 · Доход · 20,25 USD")
+        revealBatch("01.03.2024 · Расход · 5,00 USD")
+        ui.onNodeWithText("01.03.2024 · Расход · 7,00 USD").assertDoesNotExist()
+        tapBatch("Скрыть операции USD")
+        tapBatch("Уточнить начисление")
+        revealBatch("Валютные операции · ИП · 2")
+        tapBatch("Показать операции USD")
+        revealBatch("01.03.2024 · Доход · 20,25 USD")
+        toggleBatch(0)
+        revealBatch("Не выбрано · ИП · 0")
+        ui.onNodeWithText("Включено в расчёт").assertDoesNotExist()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.taxes().sources(h).isEmpty() && db.taxes().due(h)==1000L)
+        }
+    }
 }

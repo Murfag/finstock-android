@@ -48,7 +48,7 @@ internal data class TaxRevisionReview(
     val original:TaxBill?,val proposal:TaxBill,
     val allocations:Map<String,Long>,val sourceRevisions:Map<String,Int?>,
     val documents:Map<String,TaxBasis>,val shared:List<SharedEvidence>,
-    val unselectedVersions:Map<String,Int>
+    val unselectedVersions:Map<String,Int>,val foreignVersions:Map<String,Int> = emptyMap()
 )
 
 internal fun Taxes.revisionReview(next:TaxBill,items:List<TaxBasis>):TaxRevisionReview {
@@ -63,6 +63,9 @@ internal fun Taxes.revisionReview(next:TaxBill,items:List<TaxBasis>):TaxRevision
             .filter {it.business==next.business && it.document !in documents}
             .associate {it.document to it.version}
     else emptyMap()
+    val foreign=if(next.confirmed || next.rule!=MANUAL_RULE)
+        foreignTaxRows(next).associate {it.payment.revision.document to it.payment.revision.version}
+    else emptyMap()
     return TaxRevisionReview(prior,next,payments.filter {it.bill==next.id}.associate {it.document to it.amount},
-        keys.associateWith {cash[it]?.revision?.version},documents,sharedEvidence(next,items),unselected)
+        keys.associateWith {cash[it]?.revision?.version},documents,sharedEvidence(next,items),unselected,foreign)
 }
