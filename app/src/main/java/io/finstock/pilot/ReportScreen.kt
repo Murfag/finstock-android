@@ -289,7 +289,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
             Field(first,"С") {first=it}
             Field(last,"По") {last=it}
             Choice("Оценка",method,methods,{it}) {method=it}
-            Choice(if(mode=="Долги") "Покупатель на дату" else "Клиент для прибыли",client,listOf("")+s.clients.map {it.id},{if(it=="") "Все" else s.trade.name(it)}) {client=it}
+            Choice(if(mode=="Долги") "Покупатель на дату" else "Клиент для прибыли",client,listOf("")+s.historyClients.map {it.id},{if(it=="") "Все" else s.trade.name(it)}) {client=it}
             Row {
                 Button({focus.clearFocus();refresh()},Modifier.weight(1f,fill=false),enabled=!busy) {Text("Рассчитать")}
                 Box(Modifier.weight(1f,fill=false)) {

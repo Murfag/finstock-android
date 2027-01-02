@@ -295,7 +295,7 @@ internal fun Analytics.clientActivity(range:ClosedRange<String>,client:String,re
 internal fun SalesState.customerActivity(range:ClosedRange<String>,client:String,revenue:List<Figure>,
                                         closing:CustomerClosing=closingFor(range.endInclusive,client)):List<CustomerActivity> {
     val sales=this
-    val accounts=sales.clients.filter {client.isBlank() || it.id==client}
+    val accounts=sales.historyClients.filter {client.isBlank() || it.id==client}
     val details=accounts.associateBy {it.id}
     val deals=sales.data.deals.filter {it.customer in details}.associateBy {it.id}
     val parts=sales.data.delivered.groupBy {it.delivery}

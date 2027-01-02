@@ -5,7 +5,7 @@ import java.time.LocalDate
 // Deliberately build this statement from amounts and dates. Internal report
 // titles may include a contact, service notes, margins or a wallet name.
 internal fun SalesState.buyerStatement(first:String,last:String,buyer:String,expectedName:String):Snapshot {
-    if(buyer.isBlank() || expectedName.isBlank() || clients.none {it.id==buyer && it.name==expectedName})
+    if(buyer.isBlank() || expectedName.isBlank() || historyClients.none {it.id==buyer && it.name==expectedName})
         throw ImportIssue("Покупатель изменился или недоступен. Выберите его заново.")
     val start=LocalDate.parse(first)
     if(start>LocalDate.parse(last)) throw ImportIssue("Дата начала позже даты окончания.")

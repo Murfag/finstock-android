@@ -5,7 +5,7 @@ import android.graphics.pdf.PdfDocument
 import java.io.ByteArrayOutputStream
 
 fun statementRows(a:Analytics,first:String,last:String,method:String,client:String=""):Snapshot {
-    require(client.isEmpty() || a.sales.clients.any {it.id==client})
+    require(client.isEmpty() || a.sales.historyClients.any {it.id==client})
     val r=a.report(first,last,method,client)
     val context=first+" — "+last+" · "+method+" · "+if(client=="") "Все" else a.sales.trade.name(client)
     val dataDay=java.time.LocalDate.now().toString()

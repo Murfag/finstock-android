@@ -124,7 +124,9 @@ fun ReceiptForm(s:SalesState,client:String,current:String,done:(SettlementInput?
             Field(amount,"Поступило, ₽") {amount=it}
         }
     }
-    Text("Распределите сумму. Остаток сохранится как аванс клиента.")
+    val needsFullAllocation=kind!="Из аванса" && s.clients.none {it.id==client}
+    if(needsFullAllocation) Text("Распределите весь платёж по прежним сделкам. Чтобы оставить новый аванс, верните роль покупателя в карточке.")
+    else Text("Распределите сумму. Остаток сохранится как аванс клиента.")
     for(d in dues) {
         Text(d.caption()+" · долг "+display(s.result(d).due)+" ₽")
         Field(allocations[d.id].orEmpty(),"Зачесть, ₽") {allocations=allocations+(d.id to it)}
@@ -132,6 +134,10 @@ fun ReceiptForm(s:SalesState,client:String,current:String,done:(SettlementInput?
     Button({
         try {
             val split=allocations.filterValues {it.isNotBlank()}.mapValues {minor(it.value)}
+            if(needsFullAllocation) {
+                val incoming=if(kind=="Из журнала") requireNotNull(existing).amount else minor(amount)
+                require(split.values.fold(0L,Math::addExact)==incoming)
+            }
             when(kind) {
                 "Из аванса"->{require(split.isNotEmpty());done(null,advance,split)}
                 "Из журнала"->requireNotNull(existing).let {done(SettlementInput(CLIENT_PAYMENT,it.revision.day,it.amount,it.wallet,it.revision.document),null,split)}
@@ -139,7 +145,7 @@ fun ReceiptForm(s:SalesState,client:String,current:String,done:(SettlementInput?
             }
         } catch(_:Exception) {error=true}
     }) {Text("Подтвердить оплату")}
-    if(error) Text("Проверьте дату и положительные суммы")
+    if(error) Text(if(needsFullAllocation) "Проверьте дату и распределите всю сумму платежа" else "Проверьте дату и положительные суммы")
 }
 
 fun Deal.caption()=dateLabel(day)+" · "+service.ifBlank {"Продажа"}+" · "+id.take(6)

@@ -136,7 +136,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
             if(request!=null) return@withContext request.snapshot(db.analytics())
             if(limited) return@withContext db.salesState().buyerStatement(parseDate(start),parseDate(end),selected,name)
             val model=db.analytics()
-            if(selected.isNotEmpty() && model.sales.clients.none {it.id==selected && it.name==name})
+            if(selected.isNotEmpty() && model.sales.historyClients.none {it.id==selected && it.name==name})
                 throw ImportIssue("Покупатель изменился или недоступен. Выберите его заново.")
             statementRows(model,parseDate(start),parseDate(end),valuation,selected)
         }
@@ -526,7 +526,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         Field(to,"По") {to=it;consent=false}
         if(!amountsOnly) Choice("Оценка",method,methods,{it}) {method=it;consent=false}
         val clients by rememberLoad<Map<String,String>>(db,visible,trial) {
-            if(visible) db.tradeDao().parties().filter {it.customer}.associate {it.id to it.name} else emptyMap()
+            if(visible) db.reportBuyers() else emptyMap()
         }
         val names=clients.orEmpty()
         val duplicates=remember(names) {names.values.groupingBy {it.trim().lowercase()}.eachCount()}

@@ -17,7 +17,7 @@ internal data class RevenueExport(
     override val sorting="В каждом разделе сначала ранние даты"
     override val contents="В файл попадут имена покупателей, суммы, даты и номера платежей и сделок. В прежних оплатах показана только доля выручки этого периода."
     override fun snapshot(a:Analytics):Snapshot {
-        if(returnClient.isNotEmpty() && a.sales.clients.none {it.id==returnClient && it.name==clientName})
+        if(returnClient.isNotEmpty() && a.sales.historyClients.none {it.id==returnClient && it.name==clientName})
             throw ImportIssue("Покупатель изменился или недоступен. Выберите его заново.")
         val revenue=a.report(first,last,method,returnClient).revenue
         val check=a.sales.revenueCheck(first..last,returnClient,revenue)
@@ -54,7 +54,7 @@ internal data class RevenueExport(
         table("Вне выручки",check.deferred)
         // The screen can show the original amount of an old payment. In an
         // exported period omit its other portions, even from descriptive text.
-        val names=a.sales.clients.associate {it.id to it.name}
+        val names=a.sales.historyClients.associate {it.id to it.name}
         table("Из прежних оплат",check.earlier.map {row->
             val party=a.sales.receipts.getValue(row.document).party
             row.copy(title=names.getValue(party)+" · учтённая часть")

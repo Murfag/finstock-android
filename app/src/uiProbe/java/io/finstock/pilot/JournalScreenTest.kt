@@ -3799,4 +3799,35 @@ class JournalScreenTest {
             check(state.book.live.isEmpty() && state.stock.items.isEmpty() && state.data.latest.isEmpty())
         }
     }
+
+    @Test fun disablingBuyerKeepsHistoryAndExplicitReactivationInCard() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val p=Party("buyer","Партнёр",city="Город",customer=true)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(p)
+            Sales(db).create(Deal("old",p.id,day,service="Работа"),listOf(Sold("old","svc","1","100","услуга")))
+        }
+        click("Настройки")
+        tapBatch("Продажи и услуги")
+        tapBatch("Партнёр · Город")
+        tapBatch("Изменить контакт")
+        revealBatch("Покупатель")
+        toggleBatch(1)
+        revealBatch("История и долги сохранятся. Для новых документов снова включите нужную роль.")
+        tapBatch("Сохранить контакт")
+        revealBatch("Погасить долг по сделкам")
+        revealBatch("Долг покупателя за всё время 100,00 ₽")
+        ui.onNodeWithText("Прямая продажа").assertDoesNotExist()
+        tapBatch("Назад")
+        tapBatch("Партнёр · История покупателя · Город")
+        tapBatch("Вернуть роль покупателя")
+        tapBatch("Сохранить контакт")
+        revealBatch("Прямая продажа")
+        revealBatch("Долг покупателя за всё время 100,00 ₽")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            check(db.tradeDao().parties().single()==p)
+            check(db.journal().ledger().live.isEmpty() && db.salesDao().deals().single().id=="old")
+        }
+    }
 }

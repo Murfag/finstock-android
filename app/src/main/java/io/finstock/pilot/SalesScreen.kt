@@ -102,14 +102,22 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                     Field(query,"Имя, телефон, город, площадка") {query=it}
                     Button({edit=Party(uid(),query,supplier=false,customer=true);go("party")}) {Text("Добавить клиента")}
                     for(p in s.trade.data.directory.filter {it.matches(query)}) {
+                        val recorded=p.id in s.customerHistoryIds
+                        val details=listOf(p.city,p.phone,p.organization).filter {it.isNotBlank()}.joinToString(" · ")
+                        val suffix=when {
+                            p.customer->details
+                            recorded->listOf("История покупателя",details).filter {it.isNotBlank()}.joinToString(" · ")
+                            else->"Добавить роль покупателя"
+                        }
                         TextButton({
-                            if(p.customer) {client=p.id;go("client")}
+                            if(p.customer || recorded) {client=p.id;go("client")}
                             else {edit=p.copy(customer=true);go("party")}
-                        }) {Text(p.name+" · "+if(p.customer) listOf(p.city,p.phone,p.organization).filter {it.isNotBlank()}.joinToString(" · ") else "Добавить роль покупателя")}
+                        }) {Text(p.name+" · "+suffix)}
                     }
                 }
                 "party"->PartyEditor(requireNotNull(edit),s.trade.data.directory) {row->
-                    write(if(row.customer) "client" else "list") { db.tradeDao().saveParty(row);client=if(row.customer) row.id else "" }
+                    val showCard=row.customer || row.id in s.customerHistoryIds
+                    write(if(showCard) "client" else "list") {db.tradeDao().saveParty(row);client=if(showCard) row.id else ""}
                 }
                 "notice"->ReminderForm(deal,s.data.notices.find {it.deal==deal}) {n->write("deal") {sales.setNotice(n)}}
                 "freight"->FreightForm(s,requireNotNull(d)) {input->write("deal") {sales.payFreight(deal,input)}}
@@ -131,7 +139,7 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                     val deals=history.filter {it.orderId==order}
                     val jobs=s.shop.batches.filter {it.orderRef==order}
                     val made=s.shop.stages.filter {stage->jobs.any {it.id==stage.batch}}.map {it.id}.toSet()
-                    if(positions.any {s.outstanding(it).signum()>0}) Button({go("goods")}) {Text("Выделить продажу")}
+                    if(c?.customer==true && positions.any {s.outstanding(it).signum()>0}) Button({go("goods")}) {Text("Выделить продажу")}
                     val availableByProduct=remember(s) {s.stock.active().groupBy {it.item.variant}}
                     val sentByProduct=deals.flatMap {s.shipments(it.id)}.groupBy {it.variant}
                     val madeByProduct=s.stock.moves.filter {it.reason=="Выпуск" && it.reference in made}.groupBy {s.items.getValue(it.item).variant}
@@ -171,11 +179,17 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                 "client"->if(c!=null) {
                     Text(listOf(c.organization,c.phone,c.address,c.city,c.source,c.channel,c.note).filter {it.isNotBlank()}.joinToString(" · "))
                     TextButton({edit=c;go("party")}) {Text("Изменить контакт")}
-                    Button({order="";go("ordering")}) {Text("Новый заказ")}
-                    Button({order="";go("goods")}) {Text("Прямая продажа")}
-                    Button({go("service")}) {Text("Новая услуга")}
-                    OutlinedButton({deal="";go("receipt")}) {Text("Платёж или аванс")}
                     val debt=history.fold(0L) {a,h->Math.addExact(a,s.result(h).due)}
+                    if(c.customer) {
+                        Button({order="";go("ordering")}) {Text("Новый заказ")}
+                        Button({order="";go("goods")}) {Text("Прямая продажа")}
+                        Button({go("service")}) {Text("Новая услуга")}
+                        OutlinedButton({deal="";go("receipt")}) {Text("Платёж или аванс")}
+                    } else {
+                        Text("Роль покупателя выключена. Здесь доступны история и расчёты по прежним сделкам.")
+                        TextButton({edit=c.copy(customer=true);go("party")}) {Text("Вернуть роль покупателя")}
+                        if(debt>0L) OutlinedButton({deal="";go("receipt")}) {Text("Погасить долг по сделкам")}
+                    }
                     val carried=remember(s,client) {s.trade.book.carriedDebt(client)}
                     val total=Math.addExact(debt,carried?.buyer ?: 0L)
                     Text("Долг покупателя за всё время "+display(total)+" ₽",style=MaterialTheme.typography.titleMedium)
@@ -183,7 +197,7 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                         Text("По сделкам · "+rubles(debt)+" · до переноса · "+rubles(carried.buyer))
                         if(carried.buyer>0L) Text("Для погашения старого долга откройте «Долги до переноса». Новый платёж по сделке его не уменьшит.")
                     }
-                    if(c.supplier) {
+                    if(c.supplier || client in s.trade.supplierHistoryIds) {
                         val t=s.trade.data
                         val owed=t.latest.sumOf {h->
                             val invoice=t.invoice(h)

@@ -108,7 +108,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                         TextButton({party=p;mode="opening"}) {Text("Долги до переноса")}
                         Text(listOf(p.city,p.phone,p.channel).filter { it.isNotBlank() }.joinToString(" · "))
                         val bills=byParty[p.id].orEmpty()
-                        if(p.supplier || bills.isNotEmpty()) TextButton({
+                        if(p.supplier || p.id in s.supplierHistoryIds) TextButton({
                             party=p;fromHistory=true;mode="supplier"
                         }) {Text("Расчёты по закупкам")}
                         for(order in bills)

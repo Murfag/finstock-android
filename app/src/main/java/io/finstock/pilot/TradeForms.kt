@@ -12,6 +12,17 @@ data class TradeState(val data:Trading,val stock:Stock,val book:Ledger,val taxDo
     val tender=book.wallets.filterNot {it.archived || it.isLoanSettlement}.sortedBy {it.currency!="RUB"}
     val accounts=tender.filter {it.currency=="RUB"}
     val suppliers=data.directory.filter { it.supplier }
+    internal val priorKeys by lazy {book.wallets.filter {it.isTradeOpening}.map {it.checkPrincipal()}}
+    internal val supplierHistoryIds by lazy {
+        buildSet<String> {
+            for(h in data.latest) {
+                add(h.supplier)
+                h.carrier?.let {add(it)}
+            }
+            data.links.filter {it.role==SUPPLIER_CASH}.mapTo(this) {it.party}
+            priorKeys.filterNot {it.customer}.mapTo(this) {it.party}
+        }
+    }
     val places=stock.places.filterNot { it.archived }
     val catalog=stock.catalog
     private val byParty by lazy {data.directory.associateBy {it.id}}
@@ -36,6 +47,8 @@ fun PartyEditor(start:Party,contacts:List<Party> = emptyList(),forPurchase:Boole
     if(forPurchase) Text("Роль · поставщик или перевозчик")
     else ToggleLabel("Поставщик или перевозчик",p.supplier) {p=p.copy(supplier=it)}
     ToggleLabel("Покупатель",p.customer) {p=p.copy(customer=it)}
+    if((start.customer && !p.customer) || (start.supplier && !p.supplier))
+        Text("История и долги сохранятся. Для новых документов снова включите нужную роль.")
     val similar=remember(contacts,p.id,p.name,p.phone) {p.possibleDuplicates(contacts)}
     if(similar.isNotEmpty()) Text("Возможный дубль · "+similar.joinToString {it.name},color=MaterialTheme.colorScheme.error)
     if(pick!=null) for(match in similar) {

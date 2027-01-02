@@ -583,4 +583,101 @@ class SalesDbTest {
             }
         }
     }
+
+    @Test fun formerBuyerKeepsSalesReportsAndCanSettleWithoutNewBusiness()=runBlocking {
+        receiptExample {db,sales,a,b->
+            val first=SettlementInput("",a.day,4000L,"card")
+            sales.receipt("p",first,mapOf(a.id to 4000L))
+            val old=db.tradeDao().parties().single()
+            db.tradeDao().saveParty(old.copy(customer=false))
+            val report=db.analytics()
+            val data=report.sales
+            check(data.clients.isEmpty() && data.historyClients.single().id==old.id)
+            val rows=report.clientsFor(a.day..a.day,"","Клиент",emptyList()).single()
+            check(rows.open.sumKnown()==16000L && rows.received.sumKnown()==4000L)
+            check(rows.delivered.sumKnown()==20000L)
+            val printed=statementRows(report,a.day,a.day,methods.first(),"p")
+            check(printed.table("Сводка · Клиент").rows.single {it[1].orEmpty().endsWith("Осталось по сделкам на дату")}[2]=="160.00")
+            val buyer=data.buyerStatement(a.day,a.day,old.id,old.name)
+            check(buyer.table("На конец").rows.size==2)
+            check(runCatching {sales.create(a.copy(id="new"),listOf(Sold("new","svc","1","30","услуга")))}.isFailure)
+            check(runCatching {sales.receipt("p",first,emptyMap())}.isFailure)
+            check(runCatching {sales.receipt("p",first,mapOf(a.id to 1000L))}.isFailure)
+            check(db.journal().ledger().live.size==1)
+            sales.receipt("p",first.copy(amount=16000L),mapOf(a.id to 6000L,b.id to 10000L))
+            val settled=db.salesState()
+            check(settled.historyFor("p",a.day..a.day).figures.open.isEmpty())
+            check(settled.cash.size==2 && settled.data.deals.all {settled.result(it).recognized==a.day})
+        }
+    }
+
+    @Test fun formerBuyerPickerDistinguishesOrdersAdvancesAndBothOpeningRoles()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val day="2026-03-31"
+            db.journal().setup(Profile(),legacyWallets[0])
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Лента","","шт"),emptyMap())
+            val people=listOf("order","cash","old","other","none","active").map {Party(it,"Контакт",customer=true)}
+            for(p in people) db.tradeDao().saveParty(p)
+            val sales=Sales(db)
+            sales.order(CustomerOrder("order1","order",day,"",""),listOf(Ordered("order1","v","1","80","шт")))
+            sales.receipt("cash",SettlementInput("",day,2500L,"card"),emptyMap())
+            db.addTradeOpening(people[2],true,"1",day,12000L)
+            db.addTradeOpening(people[3],false,"1",day,4000L)
+            for(p in people.dropLast(1)) db.tradeDao().saveParty(p.copy(customer=false))
+            val state=db.salesState()
+            val expected=setOf("order","cash","old","active")
+            check(db.reportBuyers().keys==expected && state.historyClients.map {it.id}.toSet()==expected)
+            check(state.clients.single().id=="active")
+            check(state.historyFor("order",day..day).orders.single().id=="order1")
+            check(state.historyFor("cash",day..day).figures.advances.sumKnown()==2500L)
+            check(state.historyFor("old",day..day).figures.carried.sumKnown()==12000L)
+            check(runCatching {state.buyerStatement(day,day,"other","Контакт")}.isFailure)
+            check(runCatching {sales.order(CustomerOrder("second","order",day,"",""),listOf(Ordered("second","v","1","80","шт")))}.isFailure)
+        }
+    }
+
+    @Test fun disabledRolesRetainPriorAndUnappliedSupplierAmounts()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val day="2026-04-01"
+            db.journal().setup(Profile(),legacyWallets[0])
+            val first=Party("old","Одно имя",customer=true)
+            val second=first.copy(id="prepaid")
+            val third=first.copy(id="unrelated")
+            for(p in listOf(first,second,third)) db.tradeDao().saveParty(p)
+            db.addTradeOpening(first,false,"A",day,45000L)
+            val input=SettlementInput(SUPPLIER_CASH,day,21000L,"card")
+            db.supplierAdvance(second.id,input)
+            for(p in listOf(first,second,third)) db.tradeDao().saveParty(p.copy(supplier=false))
+            val state=db.tradingState()
+            check(state.suppliers.isEmpty() && state.supplierHistoryIds==setOf(first.id,second.id))
+            check(state.supplierHistory(first.id,day).total==45000L)
+            check(state.supplierHistory(second.id,day).advances==21000L)
+            check(runCatching {db.supplierAdvance(second.id,input)}.isFailure)
+            check(db.journal().ledger().live.size==1)
+        }
+    }
+
+    @Test fun formerBuyerHistorySurvivesWorkbookAndProtectedBackup()=runBlocking {
+        receiptExample {db,sales,a,_->
+            val old=db.tradeDao().parties().single()
+            db.catalogDao().seed()
+            db.addTradeOpening(old,true,"A",a.day,3500L)
+            sales.receipt(old.id,SettlementInput("",a.day,2000L,"card"),mapOf(a.id to 2000L))
+            db.tradeDao().saveParty(old.copy(customer=false))
+            val original=db.exportAll()
+            val code=JournalBackup.recoveryCode()
+            for(copy in listOf(Exchange.read(Exchange.write(original)),FullBackup.open(FullBackup.seal(original,code),code))) {
+                Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {target->
+                    target.replace(target.inspect(copy))
+                    val state=target.salesState()
+                    check(state.clients.isEmpty() && target.reportBuyers()==mapOf(old.id to old.name))
+                    val f=state.historyFor(old.id,a.day..a.day).figures
+                    check((f.open+f.carried).sumKnown()==21500L && f.received.sumKnown()==2000L)
+                    check(state.buyerStatement(a.day,a.day,old.id,old.name).table("Отдельно · долги до переноса").rows.last()[2]=="35.00")
+                    check(target.exportAll().sheets==original.sheets)
+                }
+            }
+        }
+    }
 }

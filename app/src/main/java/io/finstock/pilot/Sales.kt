@@ -43,7 +43,20 @@ data class DealResult(val total:Long,val paid:Long,val fulfilled:String?,val rec
 data class ClientData(val orders:List<CustomerOrder>,val ordered:List<Ordered>,val deals:List<Deal>,val lines:List<Sold>,
     val transfers:List<Handover>,val delivered:List<Delivered>,val credits:List<Credit>,val notices:List<DueNotice>)
 data class SalesState(val trade:TradeState,val data:ClientData,val shop:ShopData) {
+    // The flag controls new business. Historical reports must also cover parties
+    // that only have an order, a free advance or an imported balance.
     val clients=trade.data.directory.filter {it.customer}
+    internal val customerHistoryIds by lazy {
+        buildSet<String> {
+            data.orders.mapTo(this) {it.customer}
+            data.deals.mapTo(this) {it.customer}
+            receipts.values.mapTo(this) {it.party}
+            trade.priorKeys.filter {it.customer}.mapTo(this) {it.party}
+        }
+    }
+    internal val historyClients by lazy {
+        trade.data.directory.filter {it.customer || it.id in customerHistoryIds}
+    }
     val stock=trade.stock
     val receipts=trade.data.links.filter {it.role==CLIENT_PAYMENT}.associateBy {it.document}
     val cash=trade.book.live.associateBy {it.revision.document}
@@ -114,6 +127,10 @@ data class SalesState(val trade:TradeState,val data:ClientData,val shop:ShopData
 
 @Dao
 abstract class SalesDao {
+    @Query("""SELECT customer FROM CustomerOrder UNION SELECT customer FROM Deal
+        UNION SELECT party FROM TradeLink WHERE role=:payment""")
+    abstract suspend fun customerIds(payment:String):List<String>
+
     @Query("""SELECT s.price AS amount,d.day AS day FROM Sold s JOIN Deal d ON d.id=s.deal
         WHERE d.customer=:client AND d.currency='RUB' AND d.day<=:day AND s.variant=:variant
         AND s.unit=:unit AND d.service='' ORDER BY d.day DESC,d.rowid DESC LIMIT 1""")
@@ -138,6 +155,16 @@ abstract class SalesDao {
     suspend fun state()=ClientData(orders(),ordered(),deals(),lines(),transfers(),delivered(),credits(),notices())
 }
 suspend fun PilotDb.salesState()=withTransaction {SalesState(tradingState(),salesDao().state(),workshopDao().data())}
+
+// Keep the report picker lightweight even with a large stock and sales journal.
+internal suspend fun PilotDb.reportBuyers():Map<String,String> = withTransaction {
+    val used=salesDao().customerIds(CLIENT_PAYMENT).toMutableSet()
+    for(w in journal().wallets()) if(w.isTradeOpening) {
+        val key=w.checkPrincipal()
+        if(key.customer) used.add(key.party)
+    }
+    tradeDao().parties().filter {it.customer || it.id in used}.associate {it.id to it.name}
+}
 
 // Only for lookup and warnings. Never rewrite a contact or merge two records.
 private fun String.contactNumber():String {
@@ -226,7 +253,8 @@ class Sales(private val db:PilotDb) {
     }
     suspend fun receipt(client:String,input:SettlementInput,parts:Map<String,Long>):String=db.withTransaction {
         val s=db.salesState()
-        val who=s.clients.first {it.id==client}
+        val who=s.historyClients.first {it.id==client}
+        if(!who.customer) require(parts.values.fold(0L,Math::addExact)==input.amount)
         require(input.amount>0 && s.trade.accounts.any {it.id==input.wallet})
         val journal=db.journal()
         val doc=if(input.existing==null) {
