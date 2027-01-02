@@ -24,8 +24,19 @@ private val asking=Regex("""($NUM)\s*(?:р\.?|₽|\.(?=/кг))(?:\s*[/\.]?\s*к�
 private val reel=Regex("""($NUM)\s*(?:кг)?\s*(?:\(\s*($NUM)\s*м\s*\))?""",RegexOption.IGNORE_CASE)
 private val heading=Regex("""(?iu)(?:пнд|пвд|рукав|полурукав|полотно|пакет)""")
 private val dateMark=Regex("""([0-9]{1,2})[.]([0-9]{1,2})(?:[.]([0-9]{4}))?""")
-// Never let an ambiguous date silently reuse the preceding day's context.
+// Before the first date, keep the existing boundary for old stock lists.
 private val uncertainDate=Regex("""(?:\d{1,2}[.]\d{1,2}[.]\d{0,3}|\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?|\d{4}[-/]\d{1,2}[-/]\d{1,2})""")
+// Only plain D.M and D.M.YYYY are authoritative. A calendar-like
+// heading can stop inheritance, but can never supply a date on its own.
+// Match the entire line so decimals with material units stay quantities.
+private val headingSpaces=Regex("""[\s\u00A0\u202F]+""")
+private val calendarHeading=Regex(
+    """(?iu)(?:дата *:? *)?(?:\d{1,2} *[./-] *\d{1,2}(?: *[./-] *\d{0,4}| +\d{4})?""" +
+    """|\d{4} *[./-] *\d{1,2} *[./-] *\d{1,2})(?: *г\.?)?""" +
+    """(?: *[:;]| +\d{1,2}:\d{2}(?::\d{2})?| *[-–—]? *\(?смена *№? *\d+\)?)?"""
+)
+internal fun notebookDateBoundary(text:String)=
+    dateMark.matches(text) || calendarHeading.matches(headingSpaces.replace(text," ").trim())
 const val PRESENT="Остатки"
 const val ARCHIVE="История выпуска"
 internal const val MASS_ARCHIVE="Расход без данных о выпуске"
@@ -364,7 +375,8 @@ private fun brokenSize(value:String,spec:MatchResult?):Boolean {
         sizeMarker.containsMatchIn(prefix.drop(spec.range.last+1))
 }
 
-fun notebook(raw:String,year:Int?,ignored:Set<Int> = emptySet()):List<NoteRow> {
+fun notebook(raw:String,year:Int?,ignored:Set<Int> = emptySet(),
+             editedDates:Set<Int> = emptySet()):List<NoteRow> {
     require(raw.length<=500000 && year?.let {it in 1900..2200}!=false)
     val result=mutableListOf<NoteRow>()
     var group=""
@@ -381,11 +393,12 @@ fun notebook(raw:String,year:Int?,ignored:Set<Int> = emptySet()):List<NoteRow> {
             result.add(NoteRow(i+1,source,GUIDE,issue="Продолжение строки с количеством пакетов"))
             continue
         }
-        if(t.isBlank()) continue
+        if(t.isBlank() && i+1 !in editedDates) continue
         val date=dateMark.matchEntire(t)
         val spec=dimensions.find(t)
         val pos=i+1
-        if(date==null && uncertainDate.matches(t)) {
+        if(date==null && (pos in editedDates || uncertainDate.matches(t) ||
+                (history && notebookDateBoundary(t)))) {
             history=true
             day=""
             product=""
@@ -556,7 +569,7 @@ internal fun notebookDates(rows:List<SourceRow>,edits:Map<Int,String>,ignored:Se
         val current=cleanNote(edits[row.line] ?: row.raw)
         val mark=dateMark.matchEntire(current)
         if(mark==null) {
-            if(uncertainDate.matches(current) || dateMark.matches(original)) finish(row.line)
+            if(notebookDateBoundary(current) || notebookDateBoundary(original)) finish(row.line)
             continue
         }
         if(row.line in edits || row.line in ignored || mark.groupValues[3].isNotEmpty() ||

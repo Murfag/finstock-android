@@ -44,7 +44,11 @@ private suspend fun PilotDb.notes(text:String,key:String,options:Cutover,massRea
     val original=text.lines()
     if(options.edits.any {(line,value)->line !in 1..original.size || value.any {it=='\n' || it=='\r'}})
         throw ImportIssue("Исправление должно относиться к одной строке исходного файла")
-    val parsed=notebook(original.mapIndexed {i,line->options.edits[i+1] ?: line}.joinToString("\n"),options.year,options.ignored)
+    // Replacing a date by a comment must not attach its production to
+    // yesterday. Retain the original boundary across edits and exclusions.
+    val editedDates=options.edits.keys.filterTo(mutableSetOf()) {notebookDateBoundary(cleanNote(original[it-1]))}
+    val parsed=notebook(original.mapIndexed {i,line->options.edits[i+1] ?: line}.joinToString("\n"),
+        options.year,options.ignored,editedDates)
     val stock=stockDao()
     val catalog=catalogDao()
     fun ignored(r:NoteRow)=r.line in options.ignored || r.bag?.continuation?.let {it in options.ignored}==true

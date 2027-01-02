@@ -3041,4 +3041,48 @@ class MigrationDbTest {
             check(db.stockDao().places().isEmpty())
         } finally {db.close()}
     }
+
+    @Test fun correctedShiftSeparatesMonthlyUsageAndRequiresNewMassConfirmation()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val before=db.exportAll()
+            val raw="30.06\n16см55мк 1кг(10шт.20см)\n01.07 08:30\n16см55мк 3кг+2кг\n2кг(40шт.20см)"
+            val trial=db.migrate(context,raw,false,opts)
+            check(trial.archive.filter {it.line>=3}.all {it.type==REVIEW && it.day.isBlank()})
+            check(trial.massReadings.isEmpty() && historyTotals(trial.archive).single().startsWith("2026-06"))
+            val fix=opts.copy(edits=mapOf(3 to "01.07.2026"))
+            val pending=db.migrate(context,raw,false,fix)
+            val agree=fix.copy(confirmedMass=pending.massReadings)
+            val checked=db.migrate(context,raw,false,agree)
+            check(checked.archive.single {it.line==3}.raw=="01.07 08:30")
+            check(historyTotals(checked.archive).map {it.take(7)}==listOf("2026-06","2026-07"))
+            check(archivedMassTotals(checked.archive).single().startsWith("2026-07 · 2 экз. · 5 кг"))
+            val moved=db.migrate(context,raw,false,agree.copy(edits=mapOf(3 to "30.06.2026")))
+            check(moved.massReadings.getValue(4).date=="2026-06-30")
+            check(moved.archive.single {it.line==4}.type==REVIEW && archivedMassTotals(moved.archive).isEmpty())
+            check(db.exportAll().sheets==before.sheets)
+            db.replace(checked.trial)
+            val restored=db.exportAll()
+            check(restored.sheets.filter {it.name!="SourceRow"}==before.sheets.filter {it.name!="SourceRow"})
+            check(db.inspect(Exchange.read(Exchange.write(restored))).same)
+            check(db.migrate(context,raw,false,agree).trial.same)
+        }
+    }
+
+    @Test fun replacingADateWithTextCannotReuseEarlierProductionOrApproval()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="03.08\n14см60мк\n04.08\n14см60мк 1кг+2кг\n3кг(45шт.30см)\n05.08\n14см60мк 2кг(25шт.30см)"
+            val first=db.migrate(context,raw,false,opts)
+            check(first.massChoices==setOf(4))
+            for(marker in listOf("уточнить дату"," ","04.08 смена 2")) {
+                val attempt=opts.copy(edits=mapOf(3 to marker),confirmedMass=first.massReadings)
+                val trial=db.migrate(context,raw,false,attempt)
+                check(trial.archive.single {it.line==3}.raw=="04.08")
+                check(trial.archive.filter {it.line in 3..5}.all {it.type==REVIEW && it.day.isEmpty()})
+                check(trial.massChoices.isEmpty() && trial.archive.single {it.type==ARCHIVE}.day=="2026-08-05")
+            }
+            check(db.stockDao().places().isEmpty() && db.sourceDao().rows().isEmpty())
+        }
+    }
 }

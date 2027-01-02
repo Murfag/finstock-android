@@ -267,4 +267,38 @@ class NotebookTest {
             check(rows[4].reading("note-a","2026-06-05")==null)
         }
     }
+
+    @Test fun shiftHeadingsNeverMoveRunsToThePreviousDay() {
+        val run="14см60мк 2кг(50шт.30см)"
+        for(mark in listOf("08 . 09","8.9 17:30","08.09.2026 03:02:01","8.09. 2026",
+            "09.09.2026 г.","2026.09.08","Дата: 08/09/2026","08.09 — смена 2",
+            "08.09 (смена №1)","08.09:","08.\u00a009.\u202f2026")) {
+            val rows=notebook("07.09\n$run\n$mark\n3кг(60шт.30см)\n$run\n10.09\n$run",2026)
+            check(rows.size==7 && rows[1].type==ARCHIVE)
+            check(rows[2].raw==mark && rows[2].type==REVIEW && rows[2].day.isEmpty()) {mark}
+            check(rows[3].product.isEmpty() && rows.subList(3,5).all {it.day.isEmpty() && it.type==REVIEW}) {mark}
+            check(rows.last().day=="2026-09-10" && rows.last().type==ARCHIVE)
+        }
+    }
+
+    @Test fun decimalWeightsAndWidthsKeepTheCurrentDate() {
+        val raw="01.09\n12.5см60мк\n3.25 кг (10шт.20см)\n4.5кг+2.75кг\n1.2кг(15шт.25см)"
+        val rows=notebook(raw,2026)
+        check(rows.all {it.day=="2026-09-01"})
+        check(rows[2].type==ARCHIVE && rows[4].type==ARCHIVE)
+        check(rows[3].reading("note-test","2026-12-01")?.weights==listOf("4,5","2,75"))
+        check(materialSize(rows.last().product)==MaterialSize("12,5","60"))
+        // A note before the first calendar date must not invalidate an
+        // existing multi-site receipt when an older backup is reopened.
+        val prior="ПВД прозрачная\n08.09 12:00\n14см60мк 320р/кг 3кг;4кг"
+        check(notebook(prior,null).last().rolls.size==2)
+    }
+
+    @Test fun yearSelectionStopsBeforeAmbiguousEditedAndIgnoredDates() {
+        val raw="01.09\n02.09\n03.09 08:15\n04.09\n05.09\n06.09.2026 г.\n07.09\n08.09"
+        val rows=notebook(raw,null).map {SourceRow("note-test",it.line,it.day,it.type,it.raw,it.issue)}
+        val groups=notebookDates(rows,mapOf(6 to "проверить дату"),setOf(3))
+        check(groups.map {it.untilLine}==listOf(3,6,9))
+        check(groups.map {it.corrected(2026,"2026-12-01").keys}==listOf(setOf(1,2),setOf(4,5),setOf(7,8)))
+    }
 }
