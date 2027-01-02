@@ -8,7 +8,10 @@ import java.time.LocalDate
 internal fun OpeningEditor(db:PilotDb,state:TradeState,contact:Party,busy:Boolean,save:(suspend ()->Unit)->Unit) {
     key(state.book.wallets,state.book.balances,state.openingChanges) {
         TradeOpeningPanel(state,contact,busy,
-            {customer,ref,day,amount->save {db.addTradeOpening(contact,customer,ref,day,amount)}},
+            {entry->save {
+                val key=entry.checkPrincipal()
+                db.addTradeOpening(contact,key.customer,key.reference,entry.since,Math.abs(entry.opening),entry)
+            }},
             {row->save {db.journal().commit(row)}},
             {review,reason->save {db.journal().correctTradeOpening(review,reason)}})
     }
@@ -16,7 +19,7 @@ internal fun OpeningEditor(db:PilotDb,state:TradeState,contact:Party,busy:Boolea
 
 @Composable
 private fun TradeOpeningPanel(state:TradeState,party:Party,busy:Boolean,
-    open:(Boolean,String,String,Long)->Unit,pay:(Draft)->Unit,
+    open:(Wallet)->Unit,pay:(Draft)->Unit,
     correct:(TradeOpeningChange,String)->Unit) {
     Text(party.name,style=MaterialTheme.typography.titleLarge)
     Text("Долги до переноса",style=MaterialTheme.typography.titleMedium)
@@ -92,15 +95,15 @@ private fun TradeOpeningPanel(state:TradeState,party:Party,busy:Boolean,
     Field(ref,"Номер документа с годом · до 32 знаков") {ref=it}
     Field(cutoff,"На конец дня · ДД.ММ.ГГГГ") {cutoff=it}
     Field(value,"Остаток, ₽") {value=it}
-    val proposed=runCatching {tradeOpening(party,customer,ref,parseDate(cutoff),minor(value))}.getOrNull()
+    val proposed=runCatching {tradeOpening(party,customer,ref,parseDate(cutoff),minor(value),book.wallets)}.getOrNull()
     if(proposed==null) return
-    if(book.wallets.any {it.id==proposed.id || it.name.equals(proposed.name,true)}) {
-        Text("Такой долг или название счёта уже есть. Сверьте номер документа.",color=MaterialTheme.colorScheme.error)
+    if(book.wallets.any {it.id==proposed.id}) {
+        Text("Такой долг в этой карточке уже есть. Сверьте номер документа.",color=MaterialTheme.colorScheme.error)
         return
     }
     var checked by remember(proposed) {mutableStateOf(false)}
     ToggleLabel("Сверено с документом. Этот долг ещё не учтён. "+proposed.name+" · "+display(Math.abs(proposed.opening))+" ₽",checked) {checked=it}
-    Button({open(customer,ref,proposed.since,Math.abs(proposed.opening))},enabled=checked && !busy) {Text("Записать остаток")}
+    Button({open(proposed)},enabled=checked && !busy) {Text("Записать остаток")}
 }
 
 @Composable

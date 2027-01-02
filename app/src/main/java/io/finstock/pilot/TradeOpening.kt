@@ -29,11 +29,23 @@ internal data class TradeKey(val party:String,val customer:Boolean,val reference
     }
 }
 
-internal fun tradeOpening(party:Party,customer:Boolean,reference:String,day:String,amount:Long):Wallet {
+internal fun tradeOpening(party:Party,customer:Boolean,reference:String,day:String,amount:Long,
+                          existing:List<Wallet> = emptyList()):Wallet {
     require(if(customer) party.customer else party.supplier)
     require(amount in 1..99999999999999L && LocalDate.parse(day).toString()==day)
     val key=TradeKey(party.id,customer,TradeKey.normalize(reference))
-    val label=(if(customer) "Мне · " else "Я · ")+party.name.take(32)+" · "+key.reference
+    // The ledger requires unique labels across every wallet. The business key
+    // stays the same even when another contact has the same name and invoice.
+    val prefix=if(customer) "Мне · " else "Я · "
+    val names=java.util.TreeSet(String.CASE_INSENSITIVE_ORDER)
+    for(w in existing) names.add(w.name)
+    var index=1
+    var label:String
+    do {
+        val tail=" · "+key.reference+if(index==1) "" else " · №"+index
+        label=prefix+party.name.take(minOf(32,80-prefix.length-tail.length))+tail
+        index++
+    } while(label in names)
     return Wallet(key.id,label,"RUB",if(customer) amount else -amount,day,business=true,type="Другое")
 }
 
@@ -44,11 +56,12 @@ internal fun Wallet.checkPrincipal():TradeKey {
     return key
 }
 
-internal suspend fun PilotDb.addTradeOpening(party:Party,customer:Boolean,reference:String,day:String,amount:Long)=withTransaction {
+internal suspend fun PilotDb.addTradeOpening(party:Party,customer:Boolean,reference:String,day:String,amount:Long,expected:Wallet?=null)=withTransaction {
     check(tradeDao().parties().single {it.id==party.id}==party)
-    val entry=tradeOpening(party,customer,reference,day,amount)
     val journal=journal()
-    check(journal.wallets().none {it.id==entry.id})
+    val wallets=journal.wallets()
+    val entry=tradeOpening(party,customer,reference,day,amount,wallets)
+    check(wallets.none {it.id==entry.id} && (expected==null || entry==expected))
     journal.addWallet(entry)
     entry
 }
