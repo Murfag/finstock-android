@@ -77,12 +77,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                     {link->write("payments") {db.unlinkAdvance(link)}})
                 "opening" -> {
                     val contact=requireNotNull(party)
-                    key(s.book.wallets,s.book.balances,s.openingChanges) {
-                        TradeOpeningPanel(s,contact,busy,
-                            {customer,ref,day,amount->write("opening") {db.addTradeOpening(contact,customer,ref,day,amount)}},
-                            {row->write("opening") {db.journal().commit(row)}},
-                            {review,reason->write("opening") {db.journal().correctTradeOpening(review,reason)}})
-                    }
+                    OpeningEditor(db,s,contact,busy) {action->write("opening",action)}
                 }
                 "contacts" -> {
                     Text("Контрагенты",style=MaterialTheme.typography.titleLarge)

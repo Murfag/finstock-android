@@ -551,4 +551,85 @@ class PurchaseDbTest {
             }
         }
     }
+
+    @Test fun cardKeepsPriorDebtDistinctFromNewDealsAndAdvances()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val old=db.addTradeOpening(both,true,"1",cutoff,30000L)
+            db.addTradeOpening(both,false,"1",cutoff,70000L)
+            check(db.journal().commit(old.tradePayment("card",next,11000L)))
+            val sales=Sales(db)
+            sales.create(Deal("current",both.id,cutoff,service="Замер"),
+                listOf(Sold("current","visit","1","100","услуга")))
+            sales.receipt(both.id,SettlementInput("",next,3000L,"card"),emptyMap())
+            val state=db.salesState()
+            check(state.trade.book.carriedDebt(both.id)==CarriedDebt(19000L,70000L))
+            fun on(day:String)=state.historyFor(both.id,day..day).figures
+            check(on("2026-03-30").carried.isEmpty())
+            check(on(cutoff).carried.single().value==30000L)
+            val summary=on(next)
+            check(summary.open.single().value==10000L && summary.carried.single().settlement==old.id)
+            check((summary.open+summary.carried).sumKnown()==29000L)
+            check(summary.received.sumKnown()==3000L && summary.advances.sumKnown()==3000L)
+            check(summary.delivered.isEmpty() && summary.recognized.isEmpty())
+        }
+    }
+
+    @Test fun carriedDebtsGroupByPartyIdentityCityAndChannel()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val a=both.copy(city="Город",channel="Магазин")
+            val b=a.copy(id="b",channel="Сайт")
+            val c=b.copy(id="c",city="Другой")
+            for(p in listOf(a,b,c)) db.tradeDao().saveParty(p)
+            for((i,p) in listOf(a,b,c).withIndex()) db.addTradeOpening(p,true,"1",cutoff,(i+1)*10000L)
+            db.addTradeOpening(b,false,"2",cutoff,70000L)
+            val report=db.analytics()
+            fun group(label:String,who:String="")=report.clientsFor(next..next,who,label,emptyList())
+            check(group("Клиент",b.id).single().carried.single().value==20000L)
+            check(group("Город").single {it.name=="Город"}.carried.sumKnown()==30000L)
+            val site=group("Канал").single {it.name=="Сайт"}
+            check(site.carried.sumKnown()==50000L)
+            check(site.carried.map {TradeKey.parse(it.settlement).party}.toSet()==setOf(b.id,c.id))
+            check(site.open.isEmpty() && site.received.isEmpty())
+        }
+    }
+
+    @Test fun customerSummaryExportsPriorOnlyContactWithExactCents()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val w=db.addTradeOpening(both,true,"1",cutoff,30001L)
+            check(db.journal().commit(w.tradePayment("card",next,10002L)))
+            val a=db.analytics()
+            val full=statementRows(a,next,next,methods.first())
+            for(label in listOf("Клиент","Город","Канал")) {
+                val rows=full.table("Сводка · "+label).rows
+                check(rows.single {it[1].endsWith("Долг до переноса на дату")}[2]=="199.99")
+                check(rows.single {it[1].endsWith("Признанная выручка")}[2]=="0.00")
+            }
+            val scoped=statementRows(a,cutoff,cutoff,methods.first(),both.id)
+            check(scoped.table("Сводка · Клиент").rows.last()[2]=="300.01")
+            check(scoped.table("До переноса · мне должны").rows.single()[2]=="300.01")
+        }
+    }
+
+    @Test fun customerCardRebuildsAfterOpeningCorrectionAndFinalPayment()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val j=db.journal()
+            val w=db.addTradeOpening(both,true,"1",cutoff,30000L)
+            check(j.commit(w.tradePayment("card",next,11000L)))
+            j.correctTradeOpening(j.review(w,25000L),"Акт")
+            val corrected=db.salesState()
+            check(corrected.trade.book.carriedDebt(both.id)==CarriedDebt(14000L,0L))
+            check(corrected.historyFor(both.id,cutoff..cutoff).figures.carried.single().value==25000L)
+            val later="2026-04-02"
+            check(j.commit(w.tradePayment("card",later,14000L)))
+            val closed=db.salesState()
+            check(closed.trade.book.carriedDebt(both.id)==CarriedDebt(0L,0L))
+            check(closed.historyFor(both.id,next..next).figures.carried.single().value==14000L)
+            check(closed.historyFor(both.id,next..later).figures.carried.isEmpty())
+            check(closed.receipts.isEmpty() && closed.data.deals.isEmpty())
+        }
+    }
 }

@@ -48,7 +48,8 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
             } catch(_:ReceiptChanged) {
                 problem="Платёж, зачёты или напоминания изменились. Заново откройте продажи и проверьте данные."
             } catch(_:Exception) {
-                problem="Проверьте данные, единицы, доступность товара и суммы. Зачёт не может превышать долг или свободный аванс."
+                problem=if(next=="opening") "Не удалось записать долг. Заново откройте продажи и сверьте номер, сумму и погашения."
+                    else "Проверьте данные, единицы, доступность товара и суммы. Зачёт не может превышать долг или свободный аванс."
             } finally {busy=false}
         }
     }
@@ -90,7 +91,7 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
             val history=s.data.deals.filter {it.customer==client}
             fun caption(id:String)=s.data.deals.first {it.id==id}.caption()
             fun create(h:Deal,lines:List<Sold>)=write("deal") {sales.create(h,lines);deal=h.id}
-            if(c!=null && page!="party") Text(c.name,style=MaterialTheme.typography.titleLarge)
+            if(c!=null && page!="party" && page!="opening") Text(c.name,style=MaterialTheme.typography.titleLarge)
             when(page) {
                 "list"-> {
                     Text("Продажи и услуги",style=MaterialTheme.typography.headlineSmall)
@@ -164,6 +165,9 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                     picks=picks.filterNot {it.id in used}
                 }}
                 "time"->TimeForm(deal,s.shop.times) {write("deal") {db.workshopDao().record(it)}}
+                "opening"->if(c!=null) {
+                    OpeningEditor(db,s.trade,c,busy) {action->write("opening",action)}
+                }
                 "client"->if(c!=null) {
                     Text(listOf(c.organization,c.phone,c.address,c.city,c.source,c.channel,c.note).filter {it.isNotBlank()}.joinToString(" · "))
                     TextButton({edit=c;go("party")}) {Text("Изменить контакт")}
@@ -172,7 +176,13 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                     Button({go("service")}) {Text("Новая услуга")}
                     OutlinedButton({deal="";go("receipt")}) {Text("Платёж или аванс")}
                     val debt=history.fold(0L) {a,h->Math.addExact(a,s.result(h).due)}
-                    Text("Долг покупателя за всё время "+display(debt)+" ₽",style=MaterialTheme.typography.titleMedium)
+                    val carried=remember(s,client) {s.trade.book.carriedDebt(client)}
+                    val total=Math.addExact(debt,carried?.buyer ?: 0L)
+                    Text("Долг покупателя за всё время "+display(total)+" ₽",style=MaterialTheme.typography.titleMedium)
+                    if(carried!=null) {
+                        Text("По сделкам · "+rubles(debt)+" · до переноса · "+rubles(carried.buyer))
+                        if(carried.buyer>0L) Text("Для погашения старого долга откройте «Долги до переноса». Новый платёж по сделке его не уменьшит.")
+                    }
                     if(c.supplier) {
                         val t=s.trade.data
                         val owed=t.latest.sumOf {h->
@@ -180,8 +190,10 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                             (if(h.supplier==client) invoice.amount("Товар")-t.paid(h.id,"Товар",s.trade.book) else 0L)+
                                 (if(h.carrier==client) h.freight-t.paid(h.id,"Доставка",s.trade.book) else 0L)
                         }
-                        Text("Наш долг поставщику "+display(owed)+" ₽")
+                        Text("Наш долг поставщику "+display(Math.addExact(owed,carried?.supplier ?: 0L))+" ₽")
+                        if(carried!=null) Text("По закупкам · "+rubles(owed)+" · до переноса · "+rubles(carried.supplier))
                     }
+                    OutlinedButton({go("opening")}) {Text("Долги до переноса")}
                     ToggleLabel("Произвольный период истории",customPeriod) {customPeriod=it}
                     if(customPeriod) {
                         Field(from,"С · ДД.ММ.ГГГГ") {from=it}
@@ -195,7 +207,11 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
                     val summary=review.figures
                     Text("Исполнено за период · "+rubles(summary.delivered.sumKnown()))
                     Text("Поступило за период · "+rubles(summary.received.sumKnown()))
-                    Text("На конец периода · долг "+rubles(summary.open.sumKnown())+" · аванс "+rubles(summary.advances.sumKnown()))
+                    val dueAtEnd=(summary.open+summary.carried).sumKnown()
+                    Text("На конец периода · долг "+rubles(dueAtEnd)+" · аванс "+rubles(summary.advances.sumKnown()))
+                    for(row in summary.carried) {
+                        Text("До переноса · "+TradeKey.parse(row.settlement).reference+" · на конец периода "+rubles(row.value))
+                    }
                     for(row in summary.open) TextButton({deal=row.document;go("deal")}) {
                         Text("Осталось · "+caption(row.document)+" · "+rubles(row.value))
                     }

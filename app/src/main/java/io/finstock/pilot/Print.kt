@@ -78,7 +78,7 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
     for(group in if(client.isBlank()) listOf("Клиент","Город","Канал") else listOf("Клиент")) {
         val byGroup=customers.summarizeCustomers(group)
         val rows=byGroup.flatMap {g->
-            if(g.delivered.isEmpty() && g.received.isEmpty() && g.recognized.isEmpty() && g.open.isEmpty() && g.advances.isEmpty()) emptyList()
+            if(g.delivered.isEmpty() && g.received.isEmpty() && g.recognized.isEmpty() && g.open.isEmpty() && g.advances.isEmpty() && g.carried.isEmpty()) emptyList()
             else {
                 val units=g.quantities.toSortedMap().map {it.value.label()+" "+it.key}.joinToString(" · ")
                 val shipment=listOf(g.name,"Передано за период",units).filter {it.isNotBlank()}.joinToString(" · ")
@@ -86,13 +86,15 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
                     Figure(last,g.name+" · Поступило с авансами",g.received.sumKnown()),
                     Figure(last,g.name+" · Признанная выручка",g.recognized.sumKnown()),
                     Figure(last,g.name+" · Осталось по сделкам на дату",g.open.sumKnown()),
-                    Figure(last,g.name+" · Свободные авансы на дату",g.advances.sumKnown()))
+                    Figure(last,g.name+" · Свободные авансы на дату",g.advances.sumKnown()))+
+                    if(g.carried.isEmpty()) emptyList()
+                    else listOf(Figure(last,g.name+" · Долг до переноса на дату",g.carried.sumKnown()))
             }
         }
         if(rows.isNotEmpty()) table("Сводка · "+group,rows)
     }
     if(client.isNotEmpty() && a.book.wallets.any {it.isTradeOpening}) {
-        val prior=a.book.walletPeriods(last..last).tradeDues(true,client)
+        val prior=customers.flatMap {it.figures.carried}
         if(prior.isNotEmpty()) table("До переноса · мне должны",prior)
     }
     if(client=="") {

@@ -278,7 +278,8 @@ suspend fun PilotDb.analytics()=withTransaction {
 }
 
 data class ClientFigures(val name:String,val quantities:Map<String,BigDecimal>,val delivered:List<Figure>,
-    val received:List<Figure>,val open:List<Figure>,val recognized:List<Figure>,val advances:List<Figure>)
+    val received:List<Figure>,val open:List<Figure>,val recognized:List<Figure>,val advances:List<Figure>,
+    val carried:List<Figure> = emptyList())
 
 internal data class CustomerActivity(val party:Party,val figures:ClientFigures)
 
@@ -304,6 +305,13 @@ internal fun SalesState.customerActivity(range:ClosedRange<String>,client:String
     val counts=mutableMapOf<String,MutableMap<String,BigDecimal>>()
     val income=mutableMapOf<String,MutableList<Figure>>()
     // Group by immutable identifiers. Deal and cash document IDs belong to different tables.
+    // Keep opening balances out of deals and revenue. Resolve once per report, including
+    // customers without a current sale. Only the closing quantity is needed, not cash lines.
+    val end=range.endInclusive
+    val carried=if(trade.book.wallets.any {it.isTradeOpening && it.since<=end})
+        trade.book.walletPeriods(end..end,emptyList()).tradeDues(true,client)
+            .groupBy {TradeKey.parse(it.settlement).party}
+        else emptyMap()
     val debt=closing.due.groupBy {deals.getValue(it.document).customer}
     val credit=closing.advances.groupBy {sales.receipts.getValue(it.document).party}
     val recognized=revenue.groupBy {deals[it.document]?.customer}
@@ -339,7 +347,7 @@ internal fun SalesState.customerActivity(range:ClosedRange<String>,client:String
     return accounts.map {p->
         val name=listOf(p.name,p.city,p.channel).filter {it.isNotBlank()}.joinToString(" · ")
         CustomerActivity(p,ClientFigures(name,counts[p.id].orEmpty(),dispatch[p.id].orEmpty(),income[p.id].orEmpty(),
-            debt[p.id].orEmpty(),recognized[p.id].orEmpty(),credit[p.id].orEmpty()))
+            debt[p.id].orEmpty(),recognized[p.id].orEmpty(),credit[p.id].orEmpty(),carried[p.id].orEmpty()))
     }
 }
 
@@ -355,7 +363,8 @@ internal fun List<CustomerActivity>.summarizeCustomers(group:String):List<Client
         for(m in members) for((unit,q) in m.figures.quantities)
             unitTotals[unit]=(unitTotals[unit] ?: BigDecimal.ZERO)+q
         ClientFigures(key,unitTotals,members.flatMap {it.figures.delivered},members.flatMap {it.figures.received},
-            members.flatMap {it.figures.open},members.flatMap {it.figures.recognized},members.flatMap {it.figures.advances})
+            members.flatMap {it.figures.open},members.flatMap {it.figures.recognized},members.flatMap {it.figures.advances},
+            members.flatMap {it.figures.carried})
     }
 }
 

@@ -682,6 +682,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                         metric("Признанная выручка",g.recognized)
                         metric("Поступило с авансами",g.received)
                         metric("Осталось по сделкам на дату",g.open)
+                        if(g.carried.isNotEmpty()) metric("Долг до переноса на дату",g.carried)
                         metric("Свободные авансы на дату",g.advances)
                     }
                 }

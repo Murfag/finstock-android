@@ -5,7 +5,17 @@ import androidx.compose.runtime.*
 import java.time.LocalDate
 
 @Composable
-internal fun TradeOpeningPanel(state:TradeState,party:Party,busy:Boolean,
+internal fun OpeningEditor(db:PilotDb,state:TradeState,contact:Party,busy:Boolean,save:(suspend ()->Unit)->Unit) {
+    key(state.book.wallets,state.book.balances,state.openingChanges) {
+        TradeOpeningPanel(state,contact,busy,
+            {customer,ref,day,amount->save {db.addTradeOpening(contact,customer,ref,day,amount)}},
+            {row->save {db.journal().commit(row)}},
+            {review,reason->save {db.journal().correctTradeOpening(review,reason)}})
+    }
+}
+
+@Composable
+private fun TradeOpeningPanel(state:TradeState,party:Party,busy:Boolean,
     open:(Boolean,String,String,Long)->Unit,pay:(Draft)->Unit,
     correct:(TradeOpeningChange,String)->Unit) {
     Text(party.name,style=MaterialTheme.typography.titleLarge)

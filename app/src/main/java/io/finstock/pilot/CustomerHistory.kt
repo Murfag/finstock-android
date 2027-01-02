@@ -30,3 +30,23 @@ internal fun SalesState.historyFor(client:String,period:ClosedRange<String>):Cus
         data.credits.filter {it.deal in visible && cash.getValue(it.document).revision.day in period}
             .groupBy {it.document})
 }
+
+internal data class CarriedDebt(val buyer:Long,val supplier:Long)
+
+// Use the same all-dates snapshot as the headline in the customer card.
+// Period history uses ClientFigures instead and excludes subsequent payments.
+internal fun Ledger.carriedDebt(party:String):CarriedDebt? {
+    var buyer=0L
+    var supplier=0L
+    var found=false
+    for(w in wallets) {
+        if(!w.isTradeOpening) continue
+        val key=w.checkPrincipal()
+        if(key.party!=party) continue
+        found=true
+        val balance=balances.getValue(w.id)
+        if(key.customer) buyer=Math.addExact(buyer,balance)
+        else supplier=Math.subtractExact(supplier,balance)
+    }
+    return if(found) CarriedDebt(buyer,supplier) else null
+}

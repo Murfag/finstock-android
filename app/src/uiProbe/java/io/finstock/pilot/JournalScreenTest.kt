@@ -3641,4 +3641,30 @@ class JournalScreenTest {
             check(snapshot().sheets==before.sheets)
         } finally {file.delete()}
     }
+
+    @Test fun clientCardCanSettlePriorBalanceWithoutCreatingAnAdvance() {
+        val db=(ui.activity.application as PilotApplication).db
+        val cutoff=java.time.LocalDate.now().minusDays(2).toString()
+        val p=Party("prior","Сверка",city="Город",customer=true,supplier=false)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(p)
+            db.addTradeOpening(p,true,"А1",cutoff,30000L)
+        }
+        click("Настройки")
+        tapBatch("Продажи и услуги")
+        tapBatch("Сверка · Город")
+        revealBatch("Долг покупателя за всё время 300,00 ₽")
+        revealBatch("До переноса · А1 · на конец периода 300,00 ₽")
+        tapBatch("Долги до переноса")
+        tapBatch("Внести погашение")
+        tapBatch("Записать получение")
+        revealBatch(dateLabel(cutoff)+" · 300,00 ₽ · осталось 0,00 ₽")
+        tapBatch("Назад")
+        revealBatch("Долг покупателя за всё время 0,00 ₽")
+        revealBatch("На конец периода · долг 0,00 ₽ · аванс 0,00 ₽")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val state=db.salesState()
+            check(state.receipts.isEmpty() && state.trade.book.live.size==1)
+        }
+    }
 }
