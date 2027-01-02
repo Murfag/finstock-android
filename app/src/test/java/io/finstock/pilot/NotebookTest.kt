@@ -301,4 +301,34 @@ class NotebookTest {
         check(groups.map {it.untilLine}==listOf(3,6,9))
         check(groups.map {it.corrected(2026,"2026-12-01").keys}==listOf(setOf(1,2),setOf(4,5),setOf(7,8)))
     }
+
+    @Test fun damagedCountsDoNotBecomeWholeBags() {
+        for(output in listOf("(.5шт.25см)","(,5шт.25см)","(10шт.20см; ,5шт.30см)",
+            "(10шт.20см)(.5шт.30см)","(10шт.20см; . 5шт.30см)")) {
+            val row=notebook("15.05\n16см45мк 3кг "+output,2026).last()
+            check(row.type==REVIEW && row.day=="2026-05-15") {output}
+            val old=SourceRow("note-test",2,row.day,ARCHIVE,row.raw)
+            check(recordedRun(old)==null && "не разобрано 1" in historyTotals(listOf(old)).single())
+            val tail=old.copy(type=REVIEW,note="Сверьте расход и остаток отдельно")
+            check(remainderChoices(tail,"3кг "+output+" ост.1кг").isEmpty())
+        }
+    }
+
+    @Test fun completeOutputsKeepCommasAndFractionalLengths() {
+        for(text in listOf("3кг (10шт.20,5см,5шт.30см)","3кг (10шт.20.5см)(5шт.30см)",
+            "3кг, 10шт.20,5см, 5шт.30см","3кг(10шт.20,5см5шт.30см)")) {
+            val row=notebook("15.05\n16см45мк\n"+text,2026).last()
+            check(row.type==ARCHIVE && "15 шт" in row.issue && "3,55 м" in row.issue) {text}
+        }
+    }
+
+    @Test fun correctedOutputKeepsOrClearsDimensionsAtItsOwnBoundary() {
+        val raw="15.05\n14см45мк\n1кг(4шт.30см)\n2кг(10шт.25см)\n3кг(5шт.25см)"
+        val changed=mapOf(3 to "1кг(1шт.30см)",4 to "16см70мк 2кг(3шт.25см)")
+        val rows=notebook(raw,2026,editedSources=changed)
+        check(rows[2].type==ARCHIVE && rows[2].product=="14см45мк")
+        check(rows.takeLast(2).all {it.type==REVIEW && it.product.isBlank()})
+        val fixed=notebook(raw.replace("2кг","18см60мк 2кг"),2026,editedSources=changed)
+        check(fixed.takeLast(2).all {it.type==ARCHIVE && it.product=="18см60мк"})
+    }
 }

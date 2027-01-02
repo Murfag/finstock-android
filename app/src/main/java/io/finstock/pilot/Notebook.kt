@@ -75,7 +75,13 @@ private fun pastRun(value:String):PastRun {
     val products=made.findAll(body).toList()
     require(kg.signum()>0 && products.isNotEmpty() && m.range.first<products.first().range.first)
     require(separators.replace(mass.replace(made.replace(body,""),""),"").isEmpty())
+    // A decimal mark immediately before a count in parentheses (or after
+    // a semicolon) cannot be dropped. Preserve commas between full terms.
+    var end=m.range.last+1
     val sizes=products.map {part->
+        val gap=body.substring(end,part.range.first).trim()
+        require(gap=="," || (!gap.endsWith('.') && !gap.endsWith(',')))
+        end=part.range.last+1
         val count=part.groupValues[1].toInt()
         val cm=number(part.groupValues[2])
         require(count>0 && cm.signum()>0)
@@ -376,7 +382,7 @@ private fun brokenSize(value:String,spec:MatchResult?):Boolean {
 }
 
 fun notebook(raw:String,year:Int?,ignored:Set<Int> = emptySet(),
-             editedDates:Set<Int> = emptySet()):List<NoteRow> {
+             editedDates:Set<Int> = emptySet(),editedSources:Map<Int,String> = emptyMap()):List<NoteRow> {
     require(raw.length<=500000 && year?.let {it in 1900..2200}!=false)
     val result=mutableListOf<NoteRow>()
     var group=""
@@ -393,10 +399,25 @@ fun notebook(raw:String,year:Int?,ignored:Set<Int> = emptySet(),
             result.add(NoteRow(i+1,source,GUIDE,issue="Продолжение строки с количеством пакетов"))
             continue
         }
-        if(t.isBlank() && i+1 !in editedDates) continue
+        val pos=i+1
+        // Editing a heading can change its meaning entirely. Keep the
+        // boundary even when the new line is blank or just a comment.
+        val prior=editedSources[pos]
+        val wasGroup=prior!=null && heading.containsMatchIn(prior) && prior.none(Char::isDigit)
+        val wasSize=history && prior!=null &&
+            (dimensions.containsMatchIn(prior) || brokenSize(prior,null))
+        if(wasGroup || wasSize) {
+            group=""
+            product=""
+            if(t.isBlank() && pos !in editedDates) {
+                val message=if(history) "Уточните размеры материала" else "Уточните группу товара"
+                result.add(NoteRow(pos,source,REVIEW,day,issue=message+" · исходный заголовок удалён"))
+                continue
+            }
+        }
+        if(t.isBlank() && pos !in editedDates) continue
         val date=dateMark.matchEntire(t)
         val spec=dimensions.find(t)
-        val pos=i+1
         if(date==null && (pos in editedDates || uncertainDate.matches(t) ||
                 (history && notebookDateBoundary(t)))) {
             history=true

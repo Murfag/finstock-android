@@ -3085,4 +3085,50 @@ class MigrationDbTest {
             check(db.stockDao().places().isEmpty() && db.sourceDao().rows().isEmpty())
         }
     }
+
+    @Test fun erasedMaterialDoesNotBookRollsInThePreviousGroup()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="ПВД Белая\n14см45мк 280р/кг 4кг\nПНД\n14см45мк 280р/кг 5кг;6кг\nПВД Зелёная\n16см60мк 290р/кг 7кг"
+            val before=db.exportAll()
+            val first=db.migrate(context,raw,false,opts)
+            check(first.counts.keys==setOf(2,4,6))
+            val form=MigrationForm()
+            form.result=first
+            form.countLine(4,first.counts.getValue(4),"5;6")
+            for(text in listOf("уточнить материал"," ")) {
+                val trial=db.migrate(context,raw,false,opts.copy(edits=mapOf(3 to text)))
+                check(trial.counts.keys==setOf(2,6))
+                check(trial.archive.single {it.line==3}.raw=="ПНД")
+                check(trial.archive.single {it.line==4}.type==REVIEW)
+                form.result=trial
+                check(4 in form.countProblems() && !form.readyToApply())
+            }
+            val fixed=opts.copy(edits=mapOf(3 to "ПНД прозрачная"))
+            val result=db.migrate(context,raw,false,fixed)
+            check(result.counts.keys==first.counts.keys && "ПНД" in result.counts.getValue(4).productName)
+            check(db.exportAll().sheets==before.sheets)
+            db.replace(result.trial)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+            check(db.migrate(context,raw,false,fixed).trial.same)
+        }
+    }
+
+    @Test fun erasedSizeBlocksUsageEvenWhenTheOldSizeMatchesThePreviousOne()=runBlocking {
+        Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            val raw="03.08\n14см60мк\n14см60мк\n1кг+2кг\n3кг(45шт.30см)\n16см55мк\n2кг(20шт.30см)"
+            val first=db.migrate(context,raw,false,opts)
+            check(first.massChoices==setOf(4))
+            for(text in listOf("проверить размер"," ")) {
+                val change=opts.copy(edits=mapOf(3 to text),confirmedMass=first.massReadings)
+                val result=db.migrate(context,raw,false,change)
+                check(result.archive.single {it.line==3}.raw=="14см60мк")
+                check(result.archive.filter {it.line in 3..5}.all {it.type==REVIEW && it.day=="2026-08-03"})
+                check(result.massReadings.isEmpty() && archivedMassTotals(result.archive).isEmpty())
+                check(result.archive.single {it.type==ARCHIVE}.line==7)
+            }
+            check(db.stockDao().places().isEmpty() && db.sourceDao().rows().isEmpty())
+        }
+    }
 }
