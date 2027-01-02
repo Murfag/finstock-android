@@ -610,13 +610,16 @@ internal data class SupplierClosing(val due:List<Figure>,val advances:List<Figur
 
 // A direct payment can precede the invoice. A shared payment can cover both
 // goods and freight on several invoices, each received on a different day.
-internal fun Analytics.supplierClosing(end:String):SupplierClosing {
-    val trade=sales.trade.data
+internal fun Analytics.supplierClosing(end:String):SupplierClosing =
+    sales.trade.supplierClosing(end,sales.cash)
+
+internal fun TradeState.supplierClosing(end:String,cash:Map<String,Posted>):SupplierClosing {
+    val trade=data
     val names=trade.directory.associate {it.id to it.name}
     val headers=trade.latest.filter {it.day<=end}.associateBy {it.id}
     val links=trade.links.filter {link->
         (link.role==SUPPLIER_CASH || link.role=="Товар" || link.role=="Доставка") &&
-            sales.cash.getValue(link.document).revision.day<=end
+            cash.getValue(link.document).revision.day<=end
     }.associateBy {it.document}
     val paid=mutableMapOf<Pair<String,String>,Long>()
     val used=mutableMapOf<String,Long>()
@@ -625,7 +628,7 @@ internal fun Analytics.supplierClosing(end:String):SupplierClosing {
         if(bill !in headers || document !in links) return
         if(role=="Доставка") {
             val link=links.getValue(document)
-            val payment=sales.cash.getValue(document)
+            val payment=cash.getValue(document)
             val label=if(link.role==SUPPLIER_CASH) "Из аванса" else payment.revision.label
             freightPayments.add(Figure(payment.revision.day,
                 names.getValue(link.party)+" · "+label+" · накладная "+bill,amount,document))
@@ -635,7 +638,7 @@ internal fun Analytics.supplierClosing(end:String):SupplierClosing {
         used[document]=Math.addExact(used[document] ?: 0L,amount)
     }
     for(link in links.values) if(link.role!=SUPPLIER_CASH) {
-        applyPart(link.document,link.bill,link.role,link.creditRub(sales.cash.getValue(link.document)))
+        applyPart(link.document,link.bill,link.role,link.creditRub(cash.getValue(link.document)))
     }
     for(part in trade.shares) applyPart(part.document,part.bill,part.role,part.amount)
     val due=headers.values.flatMap {h->
@@ -649,7 +652,7 @@ internal fun Analytics.supplierClosing(end:String):SupplierClosing {
         }
     }
     val advances=links.values.mapNotNull {link->
-        val debit=sales.cash.getValue(link.document)
+        val debit=cash.getValue(link.document)
         val total=link.creditRub(debit)
         val applied=used[link.document] ?: 0L
         val left=Math.subtractExact(total,applied)

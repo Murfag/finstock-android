@@ -21,6 +21,9 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
     var state by remember { mutableStateOf<TradeState?>(null) }
     var mode by remember { mutableStateOf(if(initialBill.isNotBlank()) "invoice" else if(request==null) "list" else "new") }
     var party by remember { mutableStateOf<Party?>(null) }
+    var search by remember {mutableStateOf("")}
+    var through by remember {mutableStateOf("")}
+    var fromHistory by remember {mutableStateOf(false)}
     var advance by remember {mutableStateOf("")}
     var bill by remember { mutableStateOf(initialBill) }
     var role by remember { mutableStateOf("") }
@@ -53,10 +56,13 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
         problem=""
         when(mode) {
             "list"->close()
-            "invoice"->if(initialBill.isNotEmpty() && bill==initialBill) close() else mode="list"
+            "invoice"->if(initialBill.isNotEmpty() && bill==initialBill) close()
+                else mode=if(fromHistory) "supplier" else "list"
             "payment","update"->mode="invoice"
             "allocate","advance"->mode="payments"
-            "party","opening"->mode="contacts"
+            "party"->mode="contacts"
+            "opening"->mode=if(fromHistory) "supplier" else "contacts"
+            "supplier"->{fromHistory=false;mode="contacts"}
             else->mode="list"
         }
     }
@@ -79,16 +85,29 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                     val contact=requireNotNull(party)
                     OpeningEditor(db,s,contact,busy) {action->write("opening",action)}
                 }
+                "supplier" -> SupplierHistoryPanel(s,requireNotNull(party),through,{through=it},
+                    {mode="opening"},{bill=it;mode="invoice"})
                 "contacts" -> {
                     Text("Контрагенты",style=MaterialTheme.typography.titleLarge)
                     Button({party=Party(uid(),"");mode="party"}) {Text("Новый контакт")}
-                    for(p in data.directory) {
+                    Field(search,"Имя, телефон, город или адрес") {search=it}
+                    val byParty=remember(data) {
+                        data.latest.flatMap {h->listOfNotNull(h.supplier,h.carrier).distinct().map {it to h}}
+                            .groupBy({it.first},{it.second})
+                    }
+                    val matches=remember(data,search) {data.directory.filter {it.matches(search)}}
+                    if(matches.isEmpty()) Text("Контрагенты не найдены")
+                    for(p in matches) {
                         HorizontalDivider()
                         TextButton({party=p;mode="party"}) {Text(p.name)}
                         TextButton({party=p;mode="opening"}) {Text("Долги до переноса")}
                         Text(listOf(p.city,p.phone,p.channel).filter { it.isNotBlank() }.joinToString(" · "))
-                        for(order in data.latest.filter { it.supplier==p.id || it.carrier==p.id })
-                            TextButton({bill=order.id;mode="invoice"}) {Text(dateLabel(order.day)+" · "+order.id.take(8))}
+                        val bills=byParty[p.id].orEmpty()
+                        if(p.supplier || bills.isNotEmpty()) TextButton({
+                            party=p;fromHistory=true;mode="supplier"
+                        }) {Text("Расчёты по закупкам")}
+                        for(order in bills)
+                            TextButton({bill=order.id;mode="invoice";fromHistory=false}) {Text(dateLabel(order.day)+" · "+order.id.take(8))}
                     }
                 }
                 "party" -> PartyEditor(requireNotNull(party),data.directory) {p->write("contacts") {db.tradeDao().saveParty(p)}}

@@ -640,4 +640,99 @@ class PurchaseDbTest {
             check(closed.receipts.isEmpty() && closed.data.deals.isEmpty())
         }
     }
+
+    private suspend fun supplierFixture(db:PilotDb) {
+        prepareOpening(db)
+        db.catalogDao().createVariant(Variant("v","tape",1,"Лента","200","шт"),emptyMap())
+        db.stockDao().savePlace(Place("s","Ангар"))
+    }
+
+    @Test fun supplierCardSeparatesGoodsFreightOldDebtAndCustomerAdvance()=runBlocking {
+        openingDb().withDatabase {db->
+            supplierFixture(db)
+            val debt=db.addTradeOpening(both,false,"1",cutoff,30000L)
+            db.addTradeOpening(both,true,"1",cutoff,90000L)
+            val purchases=Purchases(db)
+            val line=PurchasePart("v",listOf("5"),80000L,weightKg="2")
+            purchases.receive(Purchase("one",1,both.id,both.id,"s",cutoff,8000L),listOf(line),
+                listOf(SettlementInput("Товар",cutoff,30000L,"card")))
+            Sales(db).receipt(both.id,SettlementInput("",cutoff,12000L,"card"),emptyMap())
+            check(db.journal().commit(debt.tradePayment("card",next,11000L)))
+            purchases.pay("one",SettlementInput("Доставка",next,8000L,"card"))
+            val report=db.analytics()
+            val state=report.sales.trade
+            val march=state.supplierHistory(both.id,cutoff)
+            check(march.goods==50000L && march.freight==8000L && march.prior==30000L)
+            check(march.total==88000L && march.advances==0L && march.debits.single().link.role=="Товар")
+            val april=state.supplierHistory(both.id,next)
+            check(april.total==69000L && april.prior==19000L && april.freight==0L)
+            check(april.debits.size==2 && april.charges.size==2)
+            check(april.goods==report.supplierClosing(next).due.sumKnown())
+            check(report.customerClosing(next,both.id).advances.sumKnown()==12000L)
+        }
+    }
+
+    @Test fun supplierCardKeepsNamesakesAndRevisedCarrierDistinct()=runBlocking {
+        openingDb().withDatabase {db->
+            supplierFixture(db)
+            val other=both.copy(id="other")
+            db.tradeDao().saveParty(other)
+            val p=Purchases(db)
+            p.receive(Purchase("one",1,both.id,other.id,"s",cutoff,5000L),
+                listOf(PurchasePart("v",listOf("5"),80000L,weightKg="2")))
+            val original=db.tradingState()
+            check(original.supplierHistory(other.id,cutoff).charges.single().role=="Доставка")
+            check(original.supplierHistory(both.id,cutoff).charges.single().role=="Товар")
+            p.revise("one",1,listOf(83000L),listOf("2"),6000L,both.id,"Новая накладная")
+            val updated=db.tradingState()
+            check(updated.supplierHistory(other.id,cutoff).charges.isEmpty())
+            val result=updated.supplierHistory(both.id,cutoff)
+            check(result.total==89000L && result.charges.size==2)
+            check(runCatching {updated.supplierHistory("",cutoff)}.isFailure)
+            check(runCatching {updated.supplierHistory(both.id,"2026-02-30")}.isFailure)
+        }
+    }
+
+    @Test fun supplierCardCountsOnePaymentOnceAcrossGoodsAndShipping()=runBlocking {
+        openingDb().withDatabase {db->
+            supplierFixture(db)
+            val doc=db.supplierAdvance(both.id,SettlementInput(SUPPLIER_CASH,"2026-03-01",70000L,"card"))
+            val p=Purchases(db)
+            val h=Purchase("one",1,both.id,both.id,"s",cutoff,8000L)
+            val line=PurchasePart("v",listOf("5"),50000L,weightKg="2")
+            p.receive(h,listOf(line))
+            p.receive(h.copy(id="two",day=next,freight=0L),listOf(line))
+            db.distributeSupplierPayment(doc,emptyList(),listOf(SupplierShare(doc,"one","Товар",50000L),
+                SupplierShare(doc,"one","Доставка",8000L),SupplierShare(doc,"two","Товар",12000L)))
+            val state=db.tradingState()
+            val before=state.supplierHistory(both.id,"2026-03-01")
+            check(before.charges.isEmpty() && before.advances==70000L)
+            val during=state.supplierHistory(both.id,cutoff)
+            check(during.debits.single().unused==12000L && during.total==0L)
+            val after=state.supplierHistory(both.id,next)
+            check(after.debits.single().unused==0L && after.total==38000L && after.freight==0L)
+            check(db.journal().ledger().live.size==1)
+        }
+    }
+
+    @Test fun supplierCardUsesRublesForForeignPrepaymentAfterRestore()=runBlocking {
+        openingDb().withDatabase {db->
+            supplierFixture(db)
+            val j=db.journal()
+            j.addWallet(Wallet("usd","Валюта","USD",10000L,cutoff,openingRub=830000L))
+            Purchases(db).receive(Purchase("one",1,both.id,null,"s",next,0L),
+                listOf(PurchasePart("v",listOf("5"),81000L,weightKg="2")),
+                listOf(SettlementInput("Товар",cutoff,80000L,"usd",foreign=1000L)))
+            val copy=Exchange.read(Exchange.write(db.exportAll()))
+            openingDb().withDatabase {other->
+                other.replace(other.inspect(copy))
+                val state=other.tradingState()
+                val first=state.supplierHistory(both.id,cutoff)
+                check(first.advances==80000L && first.debits.single().row.amount==-1000L)
+                val last=state.supplierHistory(both.id,next)
+                check(last.advances==0L && last.goods==1000L)
+                check(state.book.balances.getValue("usd")==9000L)
+            }
+        }
+    }
 }

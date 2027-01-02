@@ -3667,4 +3667,40 @@ class JournalScreenTest {
             check(state.receipts.isEmpty() && state.trade.book.live.size==1)
         }
     }
+
+    @Test fun supplierHistoryReturnsToSelectedCutoffAndContactSearch() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.catalogDao().seed()
+            db.catalogDao().createVariant(Variant("v","tape",1,"Лента","200","шт"),emptyMap())
+            db.stockDao().savePlace(Place("s","Ангар"))
+            db.tradeDao().saveParty(Party("p","Поставщик",address="Береговая"))
+            db.tradeDao().saveParty(Party("q","Другой контакт"))
+            val p=Purchases(db)
+            p.receive(Purchase("one",1,"p","p","s","2026-03-31",8000L),
+                listOf(PurchasePart("v",listOf("5"),80000L,weightKg="2")))
+            p.pay("one",SettlementInput("Доставка","2026-04-01",8000L,"card"))
+        }
+        click("Настройки")
+        tapBatch("Закупки")
+        tapBatch("Контрагенты")
+        val search="Имя, телефон, город или адрес"
+        ui.onNode(hasText(search) and hasSetTextAction()).performTextReplacement("Береговая")
+        tapBatch("Расчёты по закупкам")
+        revealBatch("Наш долг · 800,00 ₽")
+        ui.onNode(hasText("На конец дня · ДД.ММ.ГГГГ") and hasSetTextAction()).performTextReplacement("31.03.2026")
+        revealBatch("Наш долг · 880,00 ₽")
+        tapBatch("31.03.2026 · Доставка · № one")
+        revealBatch("31.03.2026 · № one · версия 1")
+        tapBatch("Назад")
+        revealBatch("За доставку до склада · 80,00 ₽")
+        tapBatch("Долги до переноса")
+        revealBatch("Добавить остаток")
+        tapBatch("Назад")
+        revealBatch("Наш долг · 880,00 ₽")
+        tapBatch("Назад")
+        revealBatch("Контрагенты")
+        ui.onNode(hasText(search) and hasSetTextAction()).assertTextContains("Береговая")
+        ui.onNodeWithText("Другой контакт").assertDoesNotExist()
+    }
 }
