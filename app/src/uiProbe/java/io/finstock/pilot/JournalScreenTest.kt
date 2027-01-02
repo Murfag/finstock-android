@@ -3498,4 +3498,35 @@ class JournalScreenTest {
                 .remove("copy_2026-02-09").remove("acceptedAt_2026-02-09").remove("accepted").commit()
         }
     }
+
+    @Test fun customerFileConsentIsIndependentOfFullWorkbookAndClearsOnChange() {
+        val db=(ui.activity.application as PilotApplication).db
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(Party("limited","Учебный покупатель",customer=true))
+        }
+        fun approveReport() {
+            ui.onAllNodes(isToggleable()).onLast()
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            ui.onNodeWithText("Отчёт PDF").assertIsEnabled()
+            ui.onNodeWithText("Выгрузить полную книгу").assertIsNotEnabled()
+        }
+        click("Настройки")
+        tapBatch("Excel, PDF и полная копия")
+        tapBatch("Клиент для отчёта · Все")
+        tapBatch("Учебный покупатель")
+        revealBatch("Содержание · Внутренний отчёт")
+        approveReport()
+        tapBatch("Содержание · Внутренний отчёт")
+        tapBatch("Только расчёты")
+        revealBatch("Содержание · Только расчёты")
+        ui.onNodeWithText("Отчёт PDF").assertIsNotEnabled()
+        ui.onNodeWithText("Отчёт Excel").assertIsNotEnabled()
+        ui.onNodeWithText("Сверить отчёт Excel с журналом").assertIsEnabled()
+        approveReport()
+        tapBatch("Клиент для отчёта · Учебный покупатель")
+        tapBatch("Все")
+        ui.onNodeWithText("Содержание · Только расчёты").assertDoesNotExist()
+        ui.onNodeWithText("Отчёт Excel").assertIsNotEnabled()
+        ui.onNodeWithText("Выгрузить полную книгу").assertIsNotEnabled()
+    }
 }

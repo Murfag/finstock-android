@@ -1815,4 +1815,95 @@ class ReportDbTest {
             check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
         } finally {db.close()}
     }
+
+    @Test fun buyerStatementIncludesOnlyApprovedFiguresAndAnonymousReferences()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            val revenueSample=customerPaymentsExample(db)
+            val before=db.exportAll()
+            val state=db.salesState()
+            val report=state.buyerStatement("2024-02-01","2024-02-29","one","Первый клиент")
+            check(report.table("Итоги").rows.drop(1).map {it[2]}==
+                listOf("700.00","256.78","0.00","750.00","700.00","0.00","306.78"))
+            check(report.table("Распределение платежей").rows.single().last()=="П2 · С1")
+            val bytes=Exchange.write(report,true)
+            Exchange.checkReport(bytes,report)
+            check(runCatching {Exchange.checkReport(bytes,revenueSample)}.exceptionOrNull() is ImportIssue)
+            check(runCatching {Exchange.read(bytes)}.exceptionOrNull() is ImportIssue)
+            val xml=java.util.zip.ZipInputStream(bytes.inputStream()).use {zip->
+                buildString {
+                    while(zip.nextEntry!=null) append(zip.readBytes().decodeToString())
+                }
+            }
+            for(token in listOf("Первый клиент","Второй клиент","Служебная заметка","sale-one","307.25",
+                "456.78","Прибыль","Себестоимость","handed")+state.receipts.keys) check(token !in xml) {token}
+            check(db.exportAll().sheets==before.sheets)
+        }
+    }
+
+    @Test fun buyerStatementKeepsDebtAndAdvanceSeparateAcrossCutoffs()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0])
+            for(id in listOf("A","B")) db.tradeDao().saveParty(Party(id,"Одинаковое имя",customer=true))
+            val sales=Sales(db)
+            val payment=sales.receipt("A",SettlementInput("","2026-01-30",100000L,"card"),emptyMap())
+            val first=Deal("secret-id","A","2026-02-01",service="Выезд",direct=32789L,freight=17000L,compensation=10000L)
+            val next=Deal("later","A","2026-03-01",service="Монтаж")
+            sales.create(first,listOf(Sold(first.id,"work","1","900","услуга")))
+            sales.create(next,listOf(Sold(next.id,"work","1","400","услуга")))
+            sales.assign(payment,mapOf(first.id to 60000L,next.id to 40000L))
+            sales.receipt("B",SettlementInput("","2026-02-08",56789L,"card"),emptyMap())
+            sales.receipt("A",SettlementInput("","2026-04-10",40000L,"card"),mapOf(first.id to 40000L))
+            val data=db.salesState()
+            val feb=data.buyerStatement("2026-02-01","2026-02-28","A","Одинаковое имя")
+            check(feb.table("Итоги").rows.drop(1).map {it[2]}==
+                listOf("0.00","1000.00","1000.00","0.00","600.00","400.00","400.00"))
+            check(feb.table("На конец").rows.size==2)
+            check(feb.table("Сделки периода").rows.single()[1]!!.contains(rubles(10000L)))
+            check(listOf("secret-id","Монтаж","Выезд","327.89","170.00","567.89","Одинаковое имя").none {it in feb.toString()})
+            val mar=data.buyerStatement("2026-03-01","2026-03-31","A","Одинаковое имя")
+            check(mar.table("Итоги").rows.drop(1).map {it[2]}==
+                listOf("400.00","400.00","400.00","0.00","400.00","400.00","0.00"))
+            check(mar.table("Распределение платежей").rows.single()[0]=="2026-03-01")
+            val other=data.buyerStatement("2026-02-01","2026-02-28","B","Одинаковое имя")
+            check(other.table("Итоги").rows.last()[2]=="567.89")
+            check(runCatching {Exchange.checkReport(Exchange.write(feb,true),other)}.exceptionOrNull() is ImportIssue)
+        }
+    }
+
+    @Test fun buyerStatementRejectsBlankStaleOrUnknownSelection()=runBlocking {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            customerPaymentsExample(db)
+            val state=db.salesState()
+            for((id,name) in listOf("" to "","one" to "","one" to "Второй клиент","missing" to "Первый клиент")) {
+                check(runCatching {state.buyerStatement("2024-01-01","2024-02-29",id,name)}.exceptionOrNull() is ImportIssue)
+            }
+            check(runCatching {state.buyerStatement("2024-02-01","2024-01-01","one","Первый клиент")}.exceptionOrNull() is ImportIssue)
+            val empty=state.buyerStatement("2023-12-01","2023-12-31","one","Первый клиент")
+            check(empty.sheets.single().rows.drop(1).all {it[2]=="0.00"})
+        }
+    }
+
+    @Test fun changedPaymentInvalidatesBuyerCopyAndRemainsConsistentAfterRestore()=runBlocking {
+        val ctx=RuntimeEnvironment.getApplication()
+        fun fresh()=Room.inMemoryDatabaseBuilder(ctx,PilotDb::class.java).build()
+        fun statement(s:SalesState)=s.buyerStatement("2024-02-01","2024-02-29","one","Первый клиент")
+        val (revised,snapshot)=fresh().withDatabase {db->
+            customerPaymentsExample(db)
+            val state=db.salesState()
+            val bytes=Exchange.write(statement(state),true)
+            val doc=state.receipts.keys.single {state.cash.getValue(it).revision.day=="2024-02-04"}
+            Sales(db).correctReceipt(doc,1,"2024-03-01",75000L,mapOf("sale-one" to 70000L),"Изменение даты")
+            val report=statement(db.salesState())
+            check(runCatching {Exchange.checkReport(bytes,report)}.exceptionOrNull() is ImportIssue)
+            check(report.table("Итоги").rows.takeLast(2).map {it[2]}==listOf("700.00","256.78"))
+            report to Exchange.read(Exchange.write(db.exportAll()))
+        }
+        fresh().withDatabase {db->
+            db.replace(db.inspect(snapshot))
+            val after=statement(db.salesState())
+            check(after.sheets==revised.sheets)
+            Exchange.checkReport(Exchange.write(after,true),revised)
+            check(after.size()==revised.size())
+        }
+    }
 }

@@ -153,6 +153,12 @@ suspend fun acceptance(context:Context,device:Boolean,prepaid:Boolean=false) {
                     "Сверкавыручки","Платежипериода","Вневыручки","Изпрежнихоплат","Признанныесделки",
                     "Долипосделкам","750.00","50.00","200.00","900.00","700.00","sale-one"),
                     sampleName="revenue")
+                val limited=test.salesState().buyerStatement("2024-02-01","2024-02-29","one","Первый клиент")
+                Exchange.checkReport(Exchange.write(limited,true),limited)
+                verifyPrintedReport(context,limited,expectedText=listOf("Расчётыспокупателем","Платежипериода",
+                    "Распределениеплатежей","750.00","700.00","256.78","306.78"),
+                    excludedText=listOf("Первыйклиент","Второйклиент","Служебнаязаметка","sale-one","307.25",
+                        "456.78","прибыль","себестоимость"))
             }
             val audit=Room.inMemoryDatabaseBuilder(context,PilotDb::class.java).build()
             try {
@@ -495,7 +501,8 @@ internal suspend fun closingExample(db:PilotDb):Snapshot {
 
 // Only this generated test report may leave the hosted CI sandbox for visual review.
 private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,balances:Boolean=false,
-                                expectedText:List<String> = emptyList(),cards:Boolean=false,sampleName:String="") {
+                                expectedText:List<String> = emptyList(),cards:Boolean=false,sampleName:String="",
+                                excludedText:List<String> = emptyList()) {
     val layout=stage==null && !balances && !cards && expectedText.isEmpty()
     val extra=TableData("Проверка переноса",report.table("Итоги").columns,
         listOf(listOf(report.day,"Проверка суммы","-92233720368547758.08","Пример"),
@@ -590,6 +597,7 @@ private fun verifyPrintedReport(context:Context,report:Snapshot,stage:Int?=null,
                     listOf("32.50","22.50","12.50")[stage],
                     "Втомчислепотерисырья","1миз3м","ужевключено",
                     listOf("20.00","13.33","6.67")[stage])
+                for(hidden in excludedText) check(!compact.contains(hidden,true)) {"Private field in buyer PDF"}
                 if(sampleName=="profit") check("Описаниевизита" !in compact)
                 if(sampleName=="revenue") {
                     for(hidden in listOf("Второйклиент","Служебнаязаметка","456.78","456,78","307.25","307,25"))

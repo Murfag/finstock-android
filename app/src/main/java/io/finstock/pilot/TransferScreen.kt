@@ -49,6 +49,13 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
     var from by remember {mutableStateOf(dateLabel(LocalDate.now().withDayOfYear(1).toString()))}
     var to by remember {mutableStateOf(todayLabel())}
     var client by remember {mutableStateOf("")}
+    var selectedName by remember {mutableStateOf("")}
+    var amountsOnly by remember {mutableStateOf(false)}
+    var bookConsent by remember {mutableStateOf(false)}
+    fun resetConsent() {
+        consent=false
+        bookConsent=false
+    }
     var method by remember {mutableStateOf(methods.first())}
     fun task(block:suspend ()->String) {
         if(busy) return
@@ -121,10 +128,15 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         val end=to
         val valuation=method
         val selected=client
+        val name=selectedName
+        val limited=amountsOnly
         return withContext(Dispatchers.Default) {
+            if(request!=null) return@withContext request.snapshot(db.analytics())
+            if(limited) return@withContext db.salesState().buyerStatement(parseDate(start),parseDate(end),selected,name)
             val model=db.analytics()
-            if(request!=null) request.snapshot(model)
-            else statementRows(model,parseDate(start),parseDate(end),valuation,selected)
+            if(selected.isNotEmpty() && model.sales.clients.none {it.id==selected && it.name==name})
+                throw ImportIssue("Покупатель изменился или недоступен. Выберите его заново.")
+            statementRows(model,parseDate(start),parseDate(end),valuation,selected)
         }
     }
     fun read(uri:Uri)=requireNotNull(resolver.openInputStream(uri)).use {it.bounded()}
@@ -422,7 +434,7 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
                     task {
                         val plan=MailPlan(app)
                         val issues=db.restoreAfterCheck(trial,previous,::read,{plan.active}) {schedule(app,it)}
-                        preview=null;previous=null;client="";form.reset()
+                        preview=null;previous=null;client="";selectedName="";amountsOnly=false;resetConsent();form.reset()
                         "Загружено записей · "+trial.next.size()+
                             if(issues==0) "" else ". Проверьте напоминания. Не удалось обновить в Android · "+issues
                     }
@@ -492,28 +504,53 @@ internal fun TransferScreen(app:PilotApplication,visible:Boolean,reportRequest:R
         }}) {Text("Ведомость текущего профиля")}
         Text("Excel и PDF",style=MaterialTheme.typography.titleLarge)
         Text("Только полная книга FinStock загружается обратно. Отчёт предназначен для просмотра.")
-        ToggleLabel("Файлы Excel и PDF будут доступны без пароля",consent) {consent=it}
-        Button({operation="export";excel.launch("FinStock-"+LocalDate.now()+".xlsx")},enabled=consent) {Text("Выгрузить полную книгу")}
+        ToggleLabel("Полная книга без пароля · все счета, клиенты и личные записи",bookConsent) {bookConsent=it}
+        Button({operation="export";excel.launch("FinStock-"+LocalDate.now()+".xlsx")},enabled=bookConsent) {Text("Выгрузить полную книгу")}
         OutlinedButton({operation="open";input.launch(arrayOf("*/*"))},enabled=!pending) {Text("Проверить полную книгу")}
-        Field(from,"Отчёт с") {from=it}
-        Field(to,"По") {to=it}
-        Choice("Оценка",method,methods,{it}) {method=it}
+        Field(from,"Отчёт с") {from=it;consent=false}
+        Field(to,"По") {to=it;consent=false}
+        if(!amountsOnly) Choice("Оценка",method,methods,{it}) {method=it;consent=false}
         val clients by rememberLoad<Map<String,String>>(db,visible,trial) {
             if(visible) db.tradeDao().parties().filter {it.customer}.associate {it.id to it.name} else emptyMap()
         }
         val names=clients.orEmpty()
-        if(names.isNotEmpty()) Choice("Клиент для отчёта",client,listOf("")+names.keys,
-            {if(it.isEmpty()) "Все" else names[it].orEmpty()}) {client=it}
-        if(client.isNotEmpty()) Text("Только итоги и сделки выбранного клиента. Общие расходы, остатки и другие кошельки не выгружаются.")
-        else Text("Общий отчёт включает личные и предпринимательские операции, остатки и долги. Для отдельного склада выберите «Отчёты» → «Склад» → «Склад в Excel и PDF».")
-        val ready=consent && clients!=null && (client.isEmpty() || client in names)
-        Button({operation="report";excel.launch("Report-"+LocalDate.now()+".xlsx")},enabled=ready) {Text("Отчёт Excel")}
-        Button({operation="pdf";pdf.launch("Report-"+LocalDate.now()+".pdf")},enabled=ready) {Text("Отчёт PDF")}
+        val duplicates=remember(names) {names.values.groupingBy {it.trim().lowercase()}.eachCount()}
+        if(names.isNotEmpty() || client.isNotEmpty()) Choice("Клиент для отчёта",client,listOf("")+names.keys,
+            {id->
+                val name=names[id]
+                when {
+                    id.isEmpty()->"Все"
+                    name==null->"Выберите заново"
+                    duplicates[name.trim().lowercase()]!=1->name+" · "+id
+                    else->name
+                }
+            }) {
+                client=it
+                selectedName=names[it].orEmpty()
+                amountsOnly=false
+                resetConsent()
+            }
+        if(client.isNotEmpty()) {
+            val modes=listOf("Внутренний отчёт","Только расчёты")
+            Choice("Содержание",if(amountsOnly) modes.last() else modes.first(),modes,{it}) {
+                amountsOnly=it==modes.last()
+                resetConsent()
+            }
+            if(amountsOnly) Text("Для покупателя · даты, суммы сделок и платежей, зачёты, остаток к оплате и свободный аванс. Без имён и внутренних цен. Номера С и П действуют только в этом файле.")
+            else Text("Для владельца · видны себестоимость, прибыль и затраты на доставку. Чтобы передать покупателю только суммы, выберите «Только расчёты».")
+        } else Text("Общий отчёт включает личные и предпринимательские операции, остатки и долги. Для отдельного склада выберите «Отчёты» → «Склад» → «Склад в Excel и PDF».")
+        val selected=clients!=null && (if(client.isEmpty()) !amountsOnly else names[client]==selectedName)
+        if(clients!=null && !selected) Text("Покупатель изменился или недоступен. Выберите его заново.")
+        ToggleLabel("Отчёт Excel или PDF будет доступен без пароля",consent) {consent=it}
+        val ready=consent && selected
+        val prefix=if(amountsOnly) "Settlement-" else "Report-"
+        Button({operation="report";excel.launch(prefix+LocalDate.now()+".xlsx")},enabled=ready) {Text("Отчёт Excel")}
+        Button({operation="pdf";pdf.launch(prefix+LocalDate.now()+".pdf")},enabled=ready) {Text("Отчёт PDF")}
         if(trial==null && form.archive.isEmpty()) {
             HorizontalDivider()
             Text("Проверка на этом телефоне",style=MaterialTheme.typography.titleLarge)
-            Text("Для сверки выберите те же даты, оценку и клиента, что при выгрузке. Проверяются значения и числовые ячейки. Файл и журнал не изменятся.")
-            OutlinedButton({reportInput.launch(arrayOf("*/*"))},enabled=!pending && clients!=null && (client.isEmpty() || client in names)) {
+            Text("Для сверки выберите те же даты, содержание и клиента, что при выгрузке. Для внутреннего отчёта нужна та же оценка. Файл и журнал не изменятся.")
+            OutlinedButton({reportInput.launch(arrayOf("*/*"))},enabled=!pending && selected) {
                 Text("Сверить отчёт Excel с журналом")
             }
             Text("Проверяются все клиенты за выбранный период. Сначала применяется выбранная оценка, затем две остальные. Копия восстанавливается во временной базе без сохранения файла и отправки. Для выбранной оценки сверяются также промежуточные итоги по неделям. До 84 дней проверяется весь период, дальше берётся выборка из 12 недель. Проверка может занять несколько минут.")
