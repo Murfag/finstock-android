@@ -350,6 +350,8 @@ class TransferInstrumentation : Instrumentation() {
                     try {
                         plan.create()
                         check(plan.label(plan.files().single())=="Только на устройстве")
+                        val localRecord=plan.inventory().single()
+                        check(localRecord.createdAt!=null && localRecord.acceptedAt==null && !localRecord.previousSchedule)
                         val weekly=plan.files().single().readBytes()
                         check(plan.readForExport(plan.files().single()).first.contentEquals(weekly))
                         check(FullBackup.open(weekly,scheduleKey).sheets==original.sheets)
@@ -364,6 +366,8 @@ class TransferInstrumentation : Instrumentation() {
                         plan.enable(JournalBackup.recoveryCode(),"","")
                         plan.create()
                         check(plan.currentWeekExists && plan.files().single().readBytes().contentEquals(weekly))
+                        val previous=plan.inventory().single()
+                        check(previous.previousSchedule && previous.createdAt==localRecord.createdAt && previous.acceptedAt==null)
                         val oldFile=plan.files().single()
                         check(plan.readForExport(oldFile).first.contentEquals(weekly))
                         check(runCatching {plan.rehearse(oldFile,"")}.exceptionOrNull() is ImportIssue)
@@ -425,6 +429,7 @@ private suspend fun offlineQueue(app:PilotApplication) {
         plan.create()
         val file=plan.files().single()
         val prior=file.readBytes()
+        val creation=requireNotNull(plan.inventory().single().createdAt)
         check(plan.label(file)=="В очереди на отправку")
         check(FullBackup.open(prior,code).sheets==initial.sheets)
         val scheduled=app.getSystemService(android.app.job.JobScheduler::class.java).allPendingJobs
@@ -568,6 +573,8 @@ private suspend fun offlineQueue(app:PilotApplication) {
         check(plan.retryTicket(extra[0])==null && plan.retryTicket(extra[1])?.state=="uncertain")
         check(plan.retryTicket(damaged)==null)
         val restart=MailPlan(app)
+        check(restart.inventory().all {it.acceptedAt==null && !it.accepted})
+        check(restart.inventory().single {it.file==file}.createdAt==creation)
         check(app is QueueProbeApplication)
         val network=app.getSystemService(android.net.ConnectivityManager::class.java)
         check(network.activeNetwork==null)
@@ -589,6 +596,9 @@ private suspend fun offlineQueue(app:PilotApplication) {
         }
         check(!restart.deliverUsing {error("Already accepted")})
         check(requests==2 && restart.label(file).startsWith("Принято сервером"))
+        val receipt=MailPlan(app).inventory().single {it.accepted}
+        check(receipt.file==file && receipt.acceptedAt!=null && receipt.createdAt==creation)
+        check(!receipt.previousSchedule && restart.inventory().filter {it.file!=file}.all {it.acceptedAt==null})
         check(rejectedWrites==2)
         check(restart.retryTicket(earlier.first())==refused && restart.retryTicket(earlier.last())==secondHold)
         check(earlier.all {it.readBytes().contentEquals(prior)})
@@ -598,6 +608,7 @@ private suspend fun offlineQueue(app:PilotApplication) {
         val savedHistory=holdPrefs.all.toMap()
         val missing=MailPlan(app).inventory(true).single {it.file==file}
         check(missing.local==LocalCopy.MISSING && !missing.local.usable)
+        check(missing.acceptedAt==receipt.acceptedAt && missing.createdAt==creation)
         check(missing.digest==backupDigest(prior) && "Принято сервером" in missing.delivery)
         val downloaded=restart.reviewAttachment(prior,code,requireNotNull(missing.digest))
         check(downloaded.digest==missing.digest && !file.exists())
@@ -617,6 +628,8 @@ private suspend fun offlineQueue(app:PilotApplication) {
         check(journal.commit(journal.history(expense.document).first().edit(),cancel=true))
         plan.disable()
         check(plan.retryTicket(earlier.last())==null && "отключена" in plan.label(earlier.last()))
+        val disabled=MailPlan(app).inventory().single {it.file==file}
+        check(disabled.previousSchedule && disabled.acceptedAt==receipt.acceptedAt && disabled.createdAt==creation)
         check(runCatching {plan.retry(secondHold)}.isFailure)
     } finally {if(plan.active) plan.disable()}
 }

@@ -125,4 +125,55 @@ class MailTest {
             check(row.digest==null && "В очереди" !in row.delivery && "not-a-reference" !in row.toString())
         }
     }
+
+    @Test fun delayedMailKeepsSeparateCreationAndReceiptTimesPerWeek()=historyFixture {dir->
+        val data=mapOf("enabled" to true,"config" to "new",
+            "copy_2026-01-05" to "sent:receipt","owner_2026-01-05" to "new",
+            "createdAt_2026-01-05" to "2026-01-06T08:02:03+03:00",
+            "acceptedAt_2026-01-05" to "2026-01-14T18:05:06+07:00",
+            "copy_2026-01-12" to "queue:new","owner_2026-01-12" to "new",
+            "createdAt_2026-01-12" to "2026-01-12T12:14Z")
+        val rows=weeklyHistory(dir,data,false)
+        val old=rows.last()
+        check(old.accepted && !old.previousSchedule && old.local==LocalCopy.MISSING)
+        check(old.creationLine()=="Создана · 06.01.2026 08:02:03 UTC+03:00")
+        check(old.acceptanceLine()=="Gmail принял · 14.01.2026 18:05:06 UTC+07:00")
+        check(rows.first().creationLine()=="Создана · 12.01.2026 12:14:00 UTC+00:00")
+        check(rows.first().acceptanceLine()==null && rows.first().acceptedAt==null)
+    }
+
+    @Test fun oldSummaryAndFileModificationNeverSupplyWeeklyDates()=historyFixture {dir->
+        dir.resolve("2026-01-05.fsb").writeText("legacy")
+        val data=mapOf("created" to "2026-01-05T14:32Z","accepted" to "2026-01-05T14:33Z",
+            "copy_2026-01-05" to "sent:hidden","createdAt_2026-01-12" to "2026-01-12T09:31Z",
+            "acceptedAt_2026-01-12" to "2026-01-12T09:32Z")
+        val row=weeklyHistory(dir,data,true).single()
+        check(row.accepted && row.createdAt==null && row.acceptedAt==null)
+        check(row.creationLine()=="Дата создания не сохранена" && row.acceptanceLine()=="Время приёма Gmail не сохранено")
+        check("hidden" !in row.toString())
+    }
+
+    @Test fun receiptTimeRequiresConfirmedAcceptanceAndNeverDisplaysArbitraryMetadata()=historyFixture {dir->
+        val base=mapOf("createdAt_2026-01-05" to "hidden-address","acceptedAt_2026-01-05" to "2026-01-09T15:19Z")
+        for(slot in listOf("uncertain","denied","paused","queue:c","sent:  ","tooLarge","damaged","local")) {
+            val row=weeklyHistory(dir,base+("copy_2026-01-05" to slot),false).single()
+            check(!row.accepted && row.acceptedAt==null && row.acceptanceLine()==null)
+            check(row.createdAt==null && "hidden" !in row.toString())
+        }
+        for(bad in listOf("2026-02-30T12:00Z","2026-01-06T17:00","hidden-key",23)) {
+            val row=weeklyHistory(dir,mapOf("copy_2026-01-05" to "sent:id","acceptedAt_2026-01-05" to bad),true).single()
+            check(row.accepted && row.acceptedAt==null && "hidden" !in row.toString())
+        }
+    }
+
+    @Test fun changedScheduleRetainsTheOldReceiptWithoutClaimingANewSend()=historyFixture {dir->
+        val original=mapOf("owner_2026-01-05" to "first","enabled" to true,"config" to "first",
+            "copy_2026-01-05" to "sent:hidden","acceptedAt_2026-01-05" to weeklyTimestamp())
+        val first=weeklyHistory(dir,original,false).single()
+        check(first.acceptedAt!=null && !first.previousSchedule)
+        for(other in listOf(original+("config" to "second"),original+("enabled" to false))) {
+            val saved=weeklyHistory(dir,other,true).single()
+            check(saved==first.copy(previousSchedule=true))
+        }
+    }
 }

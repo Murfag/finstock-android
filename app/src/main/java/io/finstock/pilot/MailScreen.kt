@@ -207,7 +207,10 @@ fun MailScreen(app:PilotApplication,code:String,stored:Boolean,visible:Boolean,
         val f=item.file
         HorizontalDivider()
         Text("Неделя с "+dateLabel(f.nameWithoutExtension),style=MaterialTheme.typography.titleSmall)
+        if(item.previousSchedule) Text("Прежнее расписание")
+        Text(item.creationLine())
         Text(item.delivery)
+        item.acceptanceLine()?.let {Text(it)}
         Text(item.local.detail)
         item.digest?.let {digest->
             var expanded by remember(f,digest) {mutableStateOf(false)}

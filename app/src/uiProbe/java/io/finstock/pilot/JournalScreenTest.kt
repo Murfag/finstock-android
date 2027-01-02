@@ -3469,4 +3469,33 @@ class JournalScreenTest {
             check(db.workshopDao().batches().single().version==1)
         }
     }
+
+    @Test fun weeklyHistoryPresentsCreationAndAcceptanceBesideTheCorrectCopy() {
+        val app=ui.activity.application as PilotApplication
+        val prefs=app.getSharedPreferences("schedule",android.content.Context.MODE_PRIVATE)
+        check(prefs.edit().putString("copy_2026-02-02","sent:hidden")
+            .putString("owner_2026-02-02","former")
+            .putString("createdAt_2026-02-02","2026-02-03T11:03:02+03:00")
+            .putString("acceptedAt_2026-02-02","2026-02-10T20:18:19+04:00")
+            .putString("accepted","hidden-receipt")
+            .putString("copy_2026-02-09","uncertain")
+            .putString("acceptedAt_2026-02-09","2026-02-13T18:39:13Z").commit())
+        try {
+            click("Настройки")
+            tapBatch("Excel, PDF и полная копия")
+            tapBatch("Еженедельные копии и Gmail")
+            revealBatch("Неделя с 02.02.2026")
+            revealBatch("Прежнее расписание")
+            revealBatch("Создана · 03.02.2026 11:03:02 UTC+03:00")
+            revealBatch("Gmail принял · 10.02.2026 20:18:19 UTC+04:00")
+            revealBatch("Неделя с 09.02.2026")
+            ui.onNodeWithText("13.02.2026",substring=true).assertDoesNotExist()
+            ui.onNodeWithText("hidden",substring=true).assertDoesNotExist()
+            check(!MailPlan(app).active && prefs.getString("copy_2026-02-09",null)=="uncertain")
+        } finally {
+            prefs.edit().remove("copy_2026-02-02").remove("owner_2026-02-02")
+                .remove("createdAt_2026-02-02").remove("acceptedAt_2026-02-02")
+                .remove("copy_2026-02-09").remove("acceptedAt_2026-02-09").remove("accepted").commit()
+        }
+    }
 }

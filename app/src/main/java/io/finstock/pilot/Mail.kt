@@ -98,7 +98,7 @@ internal fun mailLabel(slot:String?,config:String?):String=when {
     slot=="paused" -> "Отправка приостановлена из-за отказа в доступе Gmail. Подтвердите эту неделю отдельно."
     slot=="denied" -> "Gmail отклонил доступ. Копия осталась на устройстве."
     slot=="tooLarge" -> "Размер превышает лимит Gmail. Выгрузите файл вручную."
-    slot!=null && slot.startsWith("sent:") && slot.substringAfter(':').isNotBlank() -> "Принято сервером Gmail, доставка не проверена"
+    acceptedByGmail(slot) -> "Принято сервером Gmail, доставка не проверена"
     slot!=null && slot.startsWith("queue:") -> if(!config.isNullOrBlank() && slot=="queue:"+config)
         "В очереди на отправку" else "Прежняя очередь отключена. Файл не будет отправлен."
     else -> "Нет подтверждения. Сохраните файл отдельно."
@@ -158,7 +158,8 @@ class MailPlan(val app:PilotApplication) {
     val recipient get()=prefs.getString(RECIPIENT,"").orEmpty()
     val currentWeekExists get()=prefs.contains(name(weekOf(LocalDate.now())))
     val sender get()=prefs.getString(ACCOUNT,"").orEmpty()
-    val summary get()=listOf(prefs.getString(STATUS,"Расписание выключено"),prefs.getString("created",""),prefs.getString("accepted","")).filterNot {it.isNullOrEmpty()}.joinToString("\n")
+    // Dates are displayed next to their week below the schedule controls.
+    val summary get()=prefs.getString(STATUS,"Расписание выключено").orEmpty()
     fun observe(listener:SharedPreferences.OnSharedPreferenceChangeListener) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
     }
@@ -347,7 +348,7 @@ class MailPlan(val app:PilotApplication) {
                 if(config!=prefs.getString("config",null)) return
                 check(prefs.edit().putString(slot,if(recipient.isBlank()) "local" else "queue:"+config)
                     .putString("owner_$week",config).putString("digest_$week",fingerprint(bytes))
-                    .putString("created","Копия "+LocalDateTime.now().withNano(0)+" · "+bytes.size+" байт").commit())
+                    .putString("createdAt_$week",weeklyTimestamp()).remove("acceptedAt_$week").commit())
                 saveStatus(if(recipient.isBlank()) "Хранится на устройстве" else "Ожидает сеть")
             }
             else {
@@ -426,6 +427,9 @@ class MailPlan(val app:PilotApplication) {
                     }
                     val result=mailOutcome(status,id,config)
                     val edit=prefs.edit().putString(slot,result)
+                    // A reply belongs to this file even if the user switched
+                    // schedules while the request was already in flight.
+                    if(acceptedByGmail(result)) edit.putString("acceptedAt_$week",weeklyTimestamp())
                     if(current()) {
                         if(result=="denied") {
                             // Save the rejection and remaining holds together.
@@ -438,8 +442,8 @@ class MailPlan(val app:PilotApplication) {
                                     .putString("attempt_$other",uid())
                             }
                         }
-                        if(result.startsWith("sent:")) edit.putString("accepted","Gmail принял "+LocalDateTime.now().withNano(0))
-                        edit.putString(STATUS,if(status==429) "Ограничение Gmail, повтор позднее" else mailLabel(result,config))
+                        val label=if(status==429) "Ограничение Gmail, повтор позднее" else mailLabel(result,config)
+                        edit.putString(STATUS,"Неделя с "+dateLabel(week)+" · "+label)
                     }
                     check(edit.commit())
                     if(status==401) runCatching {session.invalidate()}

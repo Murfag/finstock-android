@@ -5,6 +5,9 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.Base64
 
 internal enum class LocalCopy(val detail:String,val usable:Boolean=false) {
@@ -19,7 +22,32 @@ internal enum class LocalCopy(val detail:String,val usable:Boolean=false) {
 }
 
 internal data class WeeklyRecord(val file:File,val delivery:String,val local:LocalCopy,
-                                 val size:Long,val digest:String?)
+                                 val size:Long,val digest:String?,
+                                 val createdAt:OffsetDateTime?,val acceptedAt:OffsetDateTime?,
+                                 val accepted:Boolean,val previousSchedule:Boolean) {
+    fun creationLine()=createdAt?.let {"Создана · "+eventLabel.format(it)}
+        ?: "Дата создания не сохранена"
+    fun acceptanceLine()=when {
+        !accepted->null
+        acceptedAt==null->"Время приёма Gmail не сохранено"
+        else->"Gmail принял · "+eventLabel.format(acceptedAt)
+    }
+}
+
+private val eventLabel=DateTimeFormatter.ofPattern("dd.MM.uuuu HH:mm:ss 'UTC'xxx",Locale.ROOT)
+
+// Keep the original device offset. File modification time and global
+// timestamps from older versions cannot be reliably assigned to a week.
+internal fun weeklyTimestamp()=OffsetDateTime.now().withNano(0).toString()
+
+private fun eventTime(value:Any?):OffsetDateTime? {
+    if(value !is String || value.length !in 17..28) return null
+    val stamp=runCatching {OffsetDateTime.parse(value)}.getOrNull() ?: return null
+    return stamp.takeIf {it.year in 1..9999 && it.nano==0 && it.toString()==value}
+}
+
+internal fun acceptedByGmail(slot:String?)=
+    slot!=null && slot.startsWith("sent:") && slot.substringAfter(':').isNotBlank()
 
 // Only keys derived from a Monday are meaningful. Never construct paths
 // from an unchecked preference, a recipient, or a Gmail response.
@@ -58,7 +86,7 @@ private fun deliveryLabel(week:String,settings:Map<String,*>,usable:Boolean):Str
     val config=if(settings["enabled"]==true) settings["config"] as? String else null
     if(slot=="paused" && (config==null || settings["owner_"+week]!=config))
         return "Прежняя очередь отключена. Файл не будет отправлен."
-    if(usable || slot=="uncertain" || slot?.startsWith("sent:")==true && slot.length>5 && slot.substringAfter(':').isNotBlank())
+    if(usable || slot=="uncertain" || acceptedByGmail(slot))
         return mailLabel(slot,config)
     return when(slot) {
         "local" -> "Копия создавалась без отправки."
@@ -99,6 +127,11 @@ internal fun weeklyHistory(dir:File,settings:Map<String,*>,verify:Boolean):List<
             }
         } catch(_:IOException) {LocalCopy.UNREADABLE}
           catch(_:SecurityException) {LocalCopy.UNREADABLE}
-        WeeklyRecord(file,deliveryLabel(week,settings,local.usable),local,size,digest)
+        val accepted=acceptedByGmail(settings["copy_$week"] as? String)
+        val owner=settings["owner_$week"] as? String
+        val previous=!owner.isNullOrBlank() && (settings["enabled"]!=true || settings["config"]!=owner)
+        WeeklyRecord(file,deliveryLabel(week,settings,local.usable),local,size,digest,
+            eventTime(settings["createdAt_$week"]),
+            if(accepted) eventTime(settings["acceptedAt_$week"]) else null,accepted,previous)
     }
 }
