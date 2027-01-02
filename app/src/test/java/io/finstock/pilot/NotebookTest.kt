@@ -256,7 +256,10 @@ class NotebookTest {
     }
 
     @Test fun incompleteSizeHeaderStopsPreviousDimensionsUntilCorrected() {
-        for(bad in listOf("16см","17см8Омк","21cм45мк","12см 40мк 25см 80мк","55мк","0см30мк")) {
+        // cleanNote accepts a Latin c before the Cyrillic unit letter.
+        val normalized=notebook("04.06\n14см45мк\n21cм45мк\n4кг(10шт.20см)",2026)
+        check(normalized.last().type==ARCHIVE && normalized.last().product=="21см45мк")
+        for(bad in listOf("16см","17см8Омк","21cm45мк","12см 40мк 25см 80мк","55мк","0см30мк")) {
             val raw="04.06\n14см45мк\n$bad\n4кг (27шт.20см)\n1кг+2кг\n12см40мк\n4кг(25шт.25см)\n3кг(5шт.25см)"
             val rows=notebook(raw,2026)
             check(rows.subList(2,5).all {it.type==REVIEW && it.product.isEmpty()})
