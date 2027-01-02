@@ -30,7 +30,8 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
     var busy by remember {mutableStateOf(false)}
     var problem by remember {mutableStateOf("")}
     var correcting by remember {mutableStateOf("")}
-    fun go(next:String) {page=next;problem=""}
+    var notice by remember {mutableStateOf("")}
+    fun go(next:String) {page=next;problem="";notice=""}
     fun write(next:String,action:suspend ()->Unit) {
         if(busy) return
         busy=true
@@ -38,12 +39,22 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
             try {
                 action()
                 val before=data?.data?.notices.orEmpty()
-                data=db.salesState()
+                val updated=db.salesState()
+                // The final receipt may have been the only reason to show an inactive buyer.
+                // Check all dates, including orders and opening balances outside the visible year.
+                val leaveCard=next=="client" && updated.historyClients.none {it.id==client}
+                val lastPayment=leaveCard && page=="unlink"
+                if(leaveCard) {
+                    client=""
+                    correcting=""
+                }
+                data=updated
+                go(if(leaveCard) "list" else next)
+                if(lastPayment) notice="Платёж отвязан. Деньги остались на счёте, контакт сохранён."
                 var failed=false
-                for(n in data?.data?.notices.orEmpty()) if(n !in before) {
+                for(n in updated.data.notices) if(n !in before) {
                     try {schedule(context,n)} catch(_:Exception) {failed=true}
                 }
-                go(next)
                 if(failed) problem="Изменения сохранены. Проверьте напоминания в приложении, Android не обновил расписание."
             } catch(_:ReceiptChanged) {
                 problem="Платёж, зачёты или напоминания изменились. Заново откройте продажи и проверьте данные."
@@ -95,6 +106,7 @@ fun SalesScreen(db:PilotDb,initial:String="",close:()->Unit) {
             when(page) {
                 "list"-> {
                     Text("Продажи и услуги",style=MaterialTheme.typography.headlineSmall)
+                    if(notice.isNotEmpty()) Text(notice)
                     for(n in s.data.notices.filterNot {it.closed}) {
                         val h=s.data.deals.firstOrNull {it.id==n.deal} ?: continue
                         TextButton({client=h.customer;deal=h.id;go("deal")}) {Text(n.due.replace("T"," ")+" · "+n.note)}

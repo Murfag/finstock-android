@@ -163,6 +163,12 @@ internal fun EditReceipt(s:SalesState,doc:String,unlink:Boolean,busy:Boolean,
     Text("Было "+display(old.amount)+" ₽ · "+dateLabel(old.revision.day)+" · № "+doc.takeLast(8))
     if(unlink) {
         Text("Деньги останутся на счёте. Платёж больше не будет связан с клиентом. Для повторного зачёта выберите доход из журнала.")
+        val available=s.advance(doc)
+        if(available>0L) {
+            Text("Свободный аванс по этому платежу уменьшится на "+rubles(available))
+            val buyer=s.receipts.getValue(doc).party
+            if(s.clients.none {it.id==buyer}) Text("Чтобы снова записать эту сумму как аванс, верните контакту роль покупателя.")
+        }
     } else {
         Field(day,"Дата оплаты") {day=it}
         Field(amount,"Поступило, ₽") {amount=it}

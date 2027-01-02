@@ -680,4 +680,71 @@ class SalesDbTest {
             }
         }
     }
+
+    private suspend fun onlyAdvance(block:suspend (PilotDb,Sales,Party,SettlementInput,String)->Unit) {
+        Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build().withDatabase {db->
+            db.journal().setup(Profile(),legacyWallets[0].copy(opening=0))
+            val p=Party("only","Партнёр",customer=true)
+            db.tradeDao().saveParty(p)
+            val sales=Sales(db)
+            val input=SettlementInput("","2026-03-15",2500L,"card")
+            val doc=sales.receipt(p.id,input,emptyMap())
+            block(db,sales,p,input,doc)
+        }
+    }
+
+    @Test fun unlinkThenRelinkExistingIncomeNeverDuplicatesMoney()=runBlocking {
+        onlyAdvance {db,sales,p,input,doc->
+            db.tradeDao().saveParty(p.copy(customer=false))
+            val before=db.salesState()
+            sales.changeReceipt(before.reviewUnlink(doc),"",emptySet())
+            val state=db.salesState()
+            check(state.historyClients.isEmpty() && db.reportBuyers().isEmpty())
+            check(state.cash==before.cash && state.trade.book.balances.getValue("card")==2500L)
+            val link=input.copy(existing=doc)
+            check(runCatching {sales.receipt(p.id,link,emptyMap())}.isFailure)
+            db.tradeDao().saveParty(p)
+            check(sales.receipt(p.id,link,emptyMap())==doc)
+            check(runCatching {sales.receipt(p.id,link,emptyMap())}.isFailure)
+            val again=db.salesState()
+            check(again.cash==before.cash && again.advance(doc)==2500L)
+            check(again.historyFor(p.id,input.day..input.day).figures.received.single().value==2500L)
+            check(again.trade.book.balances.getValue("card")==2500L)
+        }
+    }
+
+    @Test fun unlinkKeepsActiveBuyerAndRejectsObsoletePreviewAfterReassignment()=runBlocking {
+        onlyAdvance {db,sales,p,input,doc->
+            val other=p.copy(id="other")
+            db.tradeDao().saveParty(other)
+            val preview=db.salesState().reviewUnlink(doc)
+            sales.changeReceipt(preview,"",emptySet())
+            val state=db.salesState()
+            check(state.historyFor(p.id,input.day..input.day).figures.received.isEmpty())
+            check(db.reportBuyers().keys==setOf(p.id,other.id))
+            sales.receipt(other.id,input.copy(existing=doc),emptyMap())
+            check(runCatching {sales.changeReceipt(preview,"",emptySet())}.exceptionOrNull() is ReceiptChanged)
+            val after=db.salesState()
+            check(after.cash==state.cash && after.receipts.getValue(doc).party==other.id)
+            check(after.historyFor(other.id,input.day..input.day).figures.advances.single().value==2500L)
+        }
+    }
+
+    @Test fun unlinkDoesNotConfuseOpeningBuyerAndSupplierBalances()=runBlocking {
+        onlyAdvance {db,sales,p,input,doc->
+            val other=p.copy(id="dual")
+            db.tradeDao().saveParty(other)
+            db.addTradeOpening(p,false,"S",input.day,4500L)
+            db.addTradeOpening(other,true,"B",input.day,3500L)
+            val second=sales.receipt(other.id,input,emptyMap())
+            for(person in listOf(p,other)) db.tradeDao().saveParty(person.copy(customer=false))
+            for(id in listOf(doc,second)) sales.changeReceipt(db.salesState().reviewUnlink(id),"",emptySet())
+            val after=db.salesState()
+            check(after.receipts.isEmpty() && after.cash.keys==setOf(doc,second))
+            check(after.historyClients.single().id==other.id && db.reportBuyers().keys==setOf(other.id))
+            check(after.historyFor(other.id,input.day..input.day).figures.carried.sumKnown()==3500L)
+            check(after.trade.supplierHistory(p.id,input.day).total==4500L)
+            check(after.trade.book.balances.getValue("card")==5000L)
+        }
+    }
 }

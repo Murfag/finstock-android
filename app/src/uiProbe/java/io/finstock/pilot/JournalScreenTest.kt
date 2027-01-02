@@ -3830,4 +3830,66 @@ class JournalScreenTest {
             check(db.journal().ledger().live.isEmpty() && db.salesDao().deals().single().id=="old")
         }
     }
+
+    @Test fun unlinkOnlyAdvanceReturnsToListAndPreservesContactAndMoney() {
+        val db=(ui.activity.application as PilotApplication).db
+        val day=java.time.LocalDate.now().toString()
+        val p=Party("only","Партнёр",city="Город",customer=true)
+        val doc=kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(p)
+            val id=Sales(db).receipt(p.id,SettlementInput("",day,2500L,"card"),emptyMap())
+            db.tradeDao().saveParty(p.copy(customer=false))
+            id
+        }
+        click("Настройки")
+        tapBatch("Продажи и услуги")
+        tapBatch("Партнёр · История покупателя · Город")
+        tapBatch("Снять зачёты и отвязать")
+        revealBatch("Свободный аванс по этому платежу уменьшится на "+rubles(2500L))
+        revealBatch("Чтобы снова записать эту сумму как аванс, верните контакту роль покупателя.")
+        tapBatch("Назад")
+        revealBatch("Свободный аванс · "+dateLabel(day)+" · "+rubles(2500L))
+        tapBatch("Снять зачёты и отвязать")
+        tapBatch("Снять зачёты")
+        revealBatch("Платёж отвязан. Деньги остались на счёте, контакт сохранён.")
+        tapBatch("Партнёр · Добавить роль покупателя")
+        tapBatch("Назад")
+        revealBatch("Добавить клиента")
+        ui.onNodeWithText("Партнёр · История покупателя · Город").assertDoesNotExist()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val state=db.salesState()
+            check(state.trade.data.directory.single()==p.copy(customer=false))
+            check(state.historyClients.isEmpty() && state.receipts.isEmpty())
+            check(state.cash.keys==setOf(doc) && state.cash.getValue(doc).amount==2500L)
+        }
+    }
+
+    @Test fun unlinkLastVisiblePaymentKeepsInactiveBuyerWithEarlierAdvance() {
+        val db=(ui.activity.application as PilotApplication).db
+        val today=java.time.LocalDate.now()
+        val old=today.minusYears(1).toString()
+        val p=Party("two","Партнёр",city="Город",customer=true)
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            db.tradeDao().saveParty(p)
+            val sales=Sales(db)
+            sales.receipt(p.id,SettlementInput("",old,3500L,"card"),emptyMap())
+            sales.receipt(p.id,SettlementInput("",today.toString(),2500L,"card"),emptyMap())
+            db.tradeDao().saveParty(p.copy(customer=false))
+        }
+        click("Настройки")
+        tapBatch("Продажи и услуги")
+        tapBatch("Партнёр · История покупателя · Город")
+        tapBatch("Снять зачёты и отвязать")
+        tapBatch("Снять зачёты")
+        revealBatch("Вернуть роль покупателя")
+        revealBatch("На конец периода · долг "+rubles(0L)+" · аванс "+rubles(3500L))
+        ui.onNodeWithText("Снять зачёты и отвязать").assertDoesNotExist()
+        tapBatch("Назад")
+        revealBatch("Партнёр · История покупателя · Город")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val state=db.salesState()
+            check(state.receipts.size==1 && state.cash.size==2)
+            check(state.advance(state.receipts.keys.single())==3500L && state.clients.isEmpty())
+        }
+    }
 }
