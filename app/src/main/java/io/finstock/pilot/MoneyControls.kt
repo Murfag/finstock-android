@@ -28,22 +28,57 @@ fun WalletSettings(wallet: Wallet, dao:Journal) {
     var name by remember(wallet) { mutableStateOf(wallet.name) }
     var rub by remember(wallet) { mutableStateOf(wallet.openingRub?.let(::display).orEmpty()) }
     var feedback by remember(wallet) { mutableStateOf("") }
-    fun save(archive:Boolean) {
+    var review by remember(wallet) {mutableStateOf<OpeningReview?>(null)}
+    var busy by remember(wallet) {mutableStateOf(false)}
+    val foreign=wallet.currency!="RUB" && wallet.opening>0
+    fun save(archive:Boolean,confirmed:OpeningReview?=null) {
+        if(busy) return
+        val proposedName=name
+        val entered=rub
+        busy=true
+        feedback=""
         scope.launch {
-            feedback=try {
-                dao.changeWallet(wallet.id,name,archive,rub.takeIf { it.isNotBlank() }?.let(::minor))
-                "Сохранено"
-            } catch (_:Exception) { "Проверьте название и сумму. Должен остаться хотя бы один активный счёт." }
+            try {
+                val amount=entered.takeIf {it.isNotBlank()}?.let(::minor)
+                review=dao.reviewWalletChange(wallet.id,proposedName,archive,amount,confirmed,wallet)
+                if(review==null) feedback="Сохранено"
+            } catch(e:kotlinx.coroutines.CancellationException) {throw e}
+              catch(_:OpeningReviewChanged) {
+                  review=null
+                  feedback="Счёт или операции изменились. Проверьте пересчёт заново."
+              } catch(_:ArithmeticException) {
+                  review=null
+                  feedback="Сумма после пересчёта слишком велика. Проверьте начальную стоимость."
+              } catch(_:Exception) {
+                  review=null
+                  feedback="Проверьте название и сумму. Должен остаться хотя бы один активный счёт."
+              } finally {busy=false}
         }
     }
     HorizontalDivider()
     Text(wallet.type+" · "+wallet.currency+if(wallet.archived) " · В архиве" else "")
-    Field(name,"Название счёта") { name=it }
-    if(wallet.currency!="RUB" && wallet.opening>0)
-        Field(rub,"Стоимость начального остатка, ₽") { rub=it }
+    Field(name,"Название счёта") {if(!busy) {name=it;feedback=""}}
+    if(foreign) {
+        Field(rub,"Стоимость начального остатка, ₽") {if(!busy) {rub=it;feedback=""}}
+        Text("Укажите стоимость всех "+display(wallet.opening)+" "+wallet.currency+
+            " при открытии счёта. Пустое поле сохраняет прежнюю оценку.")
+    }
     Row {
-        TextButton({save(wallet.archived)}) { Text("Сохранить") }
-        TextButton({save(!wallet.archived)}) { Text(if(wallet.archived) "Вернуть" else "В архив") }
+        TextButton({save(wallet.archived)},enabled=!busy) { Text("Сохранить") }
+        TextButton({save(!wallet.archived)},enabled=!busy) { Text(if(wallet.archived) "Вернуть" else "В архив") }
+    }
+    if(busy) LinearProgressIndicator()
+    review?.let {seen->
+        AlertDialog(onDismissRequest={if(!busy) review=null},
+            title={Text("Пересчёт в рублях")},
+            text={
+                Column {
+                    Text("Изменится оценка операций · "+seen.actions.size)
+                    ImpactList(seen.lines)
+                }
+            },
+            confirmButton={TextButton({save(seen.proposed.archived,seen)},enabled=!busy) {Text("Подтвердить пересчёт")}},
+            dismissButton={TextButton({review=null},enabled=!busy) {Text("Назад")}})
     }
     if(feedback.isNotEmpty()) Text(feedback)
 }

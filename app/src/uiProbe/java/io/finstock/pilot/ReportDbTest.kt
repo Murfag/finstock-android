@@ -1791,4 +1791,28 @@ class ReportDbTest {
             check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
         }
     }
+
+    @Test fun confirmedOpeningRepricingFlowsToReportAndWorkbookWithoutTransferIncome()=runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+        try {
+            val j=db.journal()
+            val usd=legacyWallets[1].copy(opening=10000,openingRub=830000)
+            j.setup(Profile(),legacyWallets[0],usd)
+            j.addWallet(Wallet("eur","Евро","EUR",0,"2026-01-01"))
+            val day="2026-03-02"
+            j.commit(Draft(kind=2,wallet="cash",target="eur",amount="50",received="40",fee="1",business=true,day=day))
+            val review=requireNotNull(j.reviewWalletChange("cash",usd.name,false,860000))
+            val method=methods.first()
+            check(db.analytics().report(day,day,method).net == -8300L)
+            check(j.reviewWalletChange("cash",usd.name,false,860000,review)==null)
+            val after=db.analytics()
+            val movements=after.book.cashLines(day..day)
+            check(movements.map {it.signed().value}==listOf(-430000L,430000L,-8600L))
+            check(after.report(day,day,method).net == -8600L)
+            val report=statementRows(after,day,day,method)
+            check(report.table("Движения").rows.map {it[2]}==listOf("-4300.00","4300.00","-86.00"))
+            Exchange.checkReport(Exchange.write(report,true),report)
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        } finally {db.close()}
+    }
 }

@@ -279,7 +279,9 @@ class LedgerTest {
             val euro=Wallet("eur","Дорожные","EUR",10000,"2001-01-01")
             dao.addWallet(euro)
             check(dao.ledger().valuation.state["eur"]?.rub==null)
-            dao.changeWallet("eur","Евро",false,1000000)
+            val preview=requireNotNull(dao.reviewWalletChange("eur","Евро",false,1000000))
+            check(dao.ledger().valuation.state["eur"]?.rub==null)
+            check(dao.reviewWalletChange("eur","Евро",false,1000000,preview)==null)
             check(dao.ledger().valuation.state["eur"]?.rub==1000000L)
         }
     }
@@ -1903,6 +1905,99 @@ class LedgerTest {
             check(after.variance==50L && c.depositCutoff(paid,"2026-03-01")==after)
             check(c.depositView(paid,c.end).atEnd==3652000L)
             check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun openingBasisPreviewFollowsFeesAndSpendingAcrossWallets()=runBlocking {
+        open("opening-chain").use {db->
+            val j=db.journal()
+            val usd=legacyWallets[1].copy(opening=10000,openingRub=830000)
+            j.setup(Profile(),legacyWallets[0],usd)
+            j.addWallet(Wallet("eur","Евро","EUR",0,"2026-01-01"))
+            val purchase=exchange().copy(amount="9300",day="2026-03-01")
+            val transfer=Draft(kind=2,wallet="cash",target="eur",amount="40",received="32",fee="1",day="2026-03-02")
+            val expense=Draft(kind=0,wallet="eur",amount="8",day="2026-03-02",label="Дорога")
+            for(row in listOf(purchase,transfer,expense)) check(j.commit(row))
+            val before=j.ledger()
+            val seen=requireNotNull(j.reviewWalletChange("cash","Касса",false,850000,expected=usd))
+            check(j.ledger()==before)
+            check(seen.actions==listOf(expense.action,transfer.action))
+            check(seen.lines.any {"Комиссия" in it && "88,00 ₽ → 89,00 ₽" in it})
+            check(seen.lines.any {"Дорога" in it && "880,00 ₽ → 890,00 ₽" in it})
+            check(seen.lines.count {"На конец журнала" in it}==2)
+            check(j.reviewWalletChange("cash","Касса",false,850000,seen,usd)==null)
+            val after=j.ledger()
+            check(after.balances==before.balances && after.rows==before.rows)
+            check(after.valuation.state["cash"]==CurrencyState(15900,1415100))
+            check(after.valuation.state["eur"]==CurrencyState(2400,267000))
+            check(after.wallets.single {it.id=="cash"}.name=="Касса")
+            check(db.inspect(Exchange.read(Exchange.write(db.exportAll()))).same)
+        }
+    }
+
+    @Test fun staleOpeningReviewRejectsSameAmountRevisionAndWalletChanges()=runBlocking {
+        open("opening-stale").use {db->
+            val j=db.journal()
+            val usd=legacyWallets[1].copy(opening=10000,openingRub=800000)
+            j.setup(Profile(),legacyWallets[0],usd)
+            val spend=Draft(kind=0,wallet="cash",amount="10",label="Обед")
+            j.commit(spend)
+            val first=requireNotNull(j.reviewWalletChange("cash","Архив",true,810000))
+            val edit=j.history(spend.document).first().edit().copy(note="Уточнение")
+            j.commit(edit)
+            check(runCatching {j.reviewWalletChange("cash","Архив",true,810000,first)}.exceptionOrNull() is OpeningReviewChanged)
+            val next=requireNotNull(j.reviewWalletChange("cash","Архив",true,810000))
+            check(first.lines==next.lines && first.actions!=next.actions)
+            check(runCatching {j.reviewWalletChange("cash","Архив",true,820000,next)}.exceptionOrNull() is OpeningReviewChanged)
+            check(runCatching {j.reviewWalletChange("cash","Архив",false,810000,next)}.exceptionOrNull() is OpeningReviewChanged)
+            check(j.wallets().single {it.id=="cash"}==usd)
+            j.changeWallet("cash","Новое имя",false)
+            check(runCatching {j.reviewWalletChange("cash","Архив",true,810000,next,usd)}.exceptionOrNull() is OpeningReviewChanged)
+            check(j.wallets().single {it.id=="cash"}==usd.copy(name="Новое имя"))
+        }
+    }
+
+    @Test fun unknownOpeningCostRemainsUnknownUntilApprovedAndStopsAtZero()=runBlocking {
+        open("opening-reset").use {db->
+            val j=db.journal()
+            val usd=legacyWallets[1].copy(opening=300)
+            j.setup(Profile(),legacyWallets[0],usd)
+            val a=Draft(kind=0,wallet="cash",amount="1",label="Первый",day="2026-02-01")
+            val b=a.copy(action="other",document="other",amount="2",label="Второй")
+            val buy=exchange().copy(day="2026-02-02")
+            val later=Draft(kind=0,wallet="cash",amount="5",label="Следующий",day="2026-02-03")
+            for(row in listOf(a,b,buy,later)) j.commit(row)
+            val preview=requireNotNull(j.reviewWalletChange("cash",usd.name,false,25001))
+            check(preview.actions==listOf(b.action,a.action))
+            check(preview.lines.any {"Первый" in it && "неизвестно → 83,34 ₽" in it})
+            check(preview.lines.none {"Следующий" in it || "На конец журнала" in it})
+            val old=j.ledger().valuation.costs
+            check(old.getValue(a.document).rub==null)
+            check(j.reviewWalletChange("cash",usd.name,false,25001,preview)==null)
+            val now=j.ledger().valuation.costs
+            check(now.getValue(b.document).rub==16667L)
+            check(now[later.document]==old[later.document])
+            check(j.reviewWalletChange("cash",usd.name,false,null)==null)
+            check(j.wallets().single {it.id=="cash"}.openingRub==25001L)
+        }
+    }
+
+    @Test fun openingRepricingSkipsCancelledOperationsAndNeverInventsCostForOverdraft()=runBlocking {
+        open("opening-cancel").use {db->
+            val j=db.journal()
+            val usd=legacyWallets[1].copy(opening=200,openingRub=17000)
+            j.setup(Profile(),legacyWallets[0],usd)
+            val spend=Draft(kind=0,wallet="cash",amount="1",label="Отмена")
+            j.commit(spend)
+            j.commit(j.history(spend.document).single().edit(),true)
+            val over=Draft(kind=0,wallet="cash",amount="3",label="Овердрафт")
+            j.commit(over)
+            val seen=requireNotNull(j.reviewWalletChange("cash",usd.name,false,17500))
+            check(seen.actions.isEmpty() && seen.lines.none {"Отмена" in it})
+            check(j.reviewWalletChange("cash",usd.name,false,17500,seen)==null)
+            check(j.ledger().valuation.costs.getValue(over.document).rub==null)
+            check(runCatching {j.reviewWalletChange("card","Карта",false,100)}.isFailure)
+            check(runCatching {j.reviewWalletChange("cash","Наличные",false,0)}.isFailure)
         }
     }
 }

@@ -382,10 +382,17 @@ abstract class Journal {
         writeCategory(value)
     }
 
+    suspend fun changeWallet(id:String,name:String,archived:Boolean) {
+        check(reviewWalletChange(id,name,archived,null)==null)
+    }
+
+    // A non-null result is a preview only. The next call must still match it.
     @Transaction
-    open suspend fun changeWallet(id: String, name: String, archived: Boolean, openingRub: Long? = null) {
+    open suspend fun reviewWalletChange(id:String,name:String,archived:Boolean,openingRub:Long?,
+                                        reviewed:OpeningReview?=null,expected:Wallet?=null):OpeningReview? {
         val all=wallets()
         val wallet=all.first { it.id==id }
+        if(expected!=null && wallet!=expected) throw OpeningReviewChanged()
         val clean=name.trim()
         require(clean.length in 1..80 && all.none { it.id!=id && it.name.equals(clean,true) })
         if(wallet.archived && !archived) require(ledger().payment(id,"CLOSE")==null)
@@ -394,7 +401,14 @@ abstract class Journal {
             require(draft()?.let { it.wallet==id || it.target==id } != true)
         }
         if(openingRub!=null) require(wallet.currency!="RUB" && wallet.opening>0 && openingRub>0)
-        updateWallet(wallet.copy(name=clean,archived=archived,openingRub=openingRub ?: wallet.openingRub))
+        val proposed=wallet.copy(name=clean,archived=archived,openingRub=openingRub ?: wallet.openingRub)
+        // Recreate the preview under the same Room transaction as the update.
+        val review=if(proposed.openingRub!=wallet.openingRub)
+            reviewOpening(all,current(),wallet,proposed) else null
+        if(reviewed==null && review!=null) return review
+        if(reviewed!=review) throw OpeningReviewChanged()
+        updateWallet(proposed)
+        return null
     }
 
     @Insert protected abstract suspend fun addDocument(document: Document)
