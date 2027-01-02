@@ -154,7 +154,7 @@ private fun Editor(initial: Draft, ledger: Ledger, dao: Journal, writer: DraftWr
             TextButton({browsing=true}) { Text("Выбрать или создать категорию") }
         }
         if(from.isLoanSettlement || to?.isLoanSettlement==true)
-            Text("Возврат займа проводится переводом в рублях в пределах остатка. Комиссию запишите отдельным расходом по карте.")
+            Text("Погашение проводится переводом в рублях в пределах остатка. Для долга до переноса выберите дату после среза. Комиссию запишите отдельным расходом по карте.")
         if(fx && to!=null) {
             val credit=runCatching { transferCredit(draft,false) }.getOrNull()
             Field(if(draft.rate.isEmpty()) draft.received else credit?.let(::display).orEmpty(),"Зачислить, ${to.unit()}") {

@@ -260,7 +260,17 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                     current.valuation?.let {Text(it.label(applied[2]))}
                     if(current.stockMove.isNotEmpty()) StockProofDetails(a,current,applied[2])
                     else if(current.materialMove.isNotEmpty()) MaterialMovementDetails(a,current,applied[2],parseDate(applied[1]))
-                    else if(current.settlement.isNotBlank()) LoanDetails(a,current)
+                    else if(current.settlement.isNotBlank()) {
+                        val w=a.book.wallets.single {it.id==current.settlement}
+                        if(w.isTradeOpening) {
+                            val key=w.checkPrincipal()
+                            Text(a.sales.trade.name(key.party)+" · "+key.reference)
+                            Text("На конец "+dateLabel(w.since)+" · "+rubles(Math.abs(w.opening)))
+                            for(r in a.book.live.filter {it.revision.day<=current.day && (it.wallet==w.id || it.target==w.id)}) {
+                                Text(dateLabel(r.revision.day)+" · погашено "+rubles(-r.amount))
+                            }
+                        } else LoanDetails(a,current)
+                    }
                     else if(current.lot!=null) LotDetails(a,current,applied[2])
                     else if(current.purchaseRole.isNotBlank()) PurchaseDetails(a,current) {creditEntry=it}
                     else when(current.origin) {
@@ -501,7 +511,7 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                     }
                     if(filter!=CashSelection()) TextButton({cashFilter=CashSelection()}) {Text("Сбросить отбор денег")}
                     if(client.isNotBlank()) Text("Выбор клиента действует на сделки и доходность. В этом разделе действуют только фильтры денег и период.")
-                    if(accounts.size!=wallets.size) Text("Займы из FinancePM вынесены в раздел «Долги». В переводах учтена только сторона денежного счёта.")
+                    if(accounts.size!=wallets.size) Text("Займы и долги до переноса вынесены в раздел «Долги». В переводах учтена только сторона денежного счёта.")
                     if(view.balances.isEmpty()) {
                         Text("Нет доступных денежных счетов на эту дату.")
                         return@Sheet
@@ -787,19 +797,29 @@ internal fun ReportScreen(db:PilotDb,resume:ReportExport?=null,exportReport:((Re
                         }
                     }
                     if(a.book.wallets.any {it.isLoanSettlement}) {
-                        Text("Займы из FinancePM на "+last,style=MaterialTheme.typography.titleMedium)
                         // The visible field is DD.MM.YYYY. Ledger boundaries and source
                         // drill-downs must use the parsed date, just like the workbook.
                         val cutoff=range.endInclusive
                         val loans by accountRows.read(cutoff) {
-                            withContext(Dispatchers.Default) {a.book.walletPeriods(cutoff..cutoff).loanAccounts()}
+                            withContext(Dispatchers.Default) {a.book.walletPeriods(cutoff..cutoff).filter {it.wallet.isLoanSettlement}}
                         }
                         val cut=loans
                         if(cut==null) LinearProgressIndicator()
                         else {
-                            metric("Мне должны",cut.loanDues(true))
-                            metric("Я должен",cut.loanDues(false))
-                            Text("Закрыто или без остатка · "+cut.count {it.end.quantity==0L})
+                            val prior=cut.filter {it.wallet.isTradeOpening}
+                            if(prior.isNotEmpty()) {
+                                Text("Долги до переноса на "+last,style=MaterialTheme.typography.titleMedium)
+                                metric("Мне должны · с фильтром покупателя",prior.tradeDues(true,client))
+                                metric("Я должен · все поставщики",prior.tradeDues(false))
+                                Text("Документы до переноса показаны отдельно от сделок, закупок и займов.")
+                            }
+                            val pm=cut.loanAccounts()
+                            if(pm.isNotEmpty()) {
+                                Text("Займы из FinancePM на "+last,style=MaterialTheme.typography.titleMedium)
+                                metric("Мне должны",pm.loanDues(true))
+                                metric("Я должен",pm.loanDues(false))
+                                Text("Закрыто или без остатка · "+pm.count {it.end.quantity==0L})
+                            }
                         }
                         HorizontalDivider()
                     }

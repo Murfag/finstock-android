@@ -54,7 +54,7 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
             "invoice"->if(initialBill.isNotEmpty() && bill==initialBill) close() else mode="list"
             "payment","update"->mode="invoice"
             "allocate","advance"->mode="payments"
-            "party"->mode="contacts"
+            "party","opening"->mode="contacts"
             else->mode="list"
         }
     }
@@ -73,12 +73,21 @@ fun TradeScreen(db:PilotDb,request:SupplyRequest?=null,initialBill:String="",clo
                 "allocate"->AllocatePayment(s,advance,busy,
                     {old,parts->write("payments") {db.distributeSupplierPayment(advance,old,parts)}},
                     {link->write("payments") {db.unlinkAdvance(link)}})
+                "opening" -> {
+                    val contact=requireNotNull(party)
+                    key(s.book.wallets,s.book.balances) {
+                        TradeOpeningPanel(s,contact,busy,
+                            {customer,ref,day,amount->write("opening") {db.addTradeOpening(contact,customer,ref,day,amount)}},
+                            {row->write("opening") {db.journal().commit(row)}})
+                    }
+                }
                 "contacts" -> {
                     Text("Контрагенты",style=MaterialTheme.typography.titleLarge)
                     Button({party=Party(uid(),"");mode="party"}) {Text("Новый контакт")}
                     for(p in data.directory) {
                         HorizontalDivider()
                         TextButton({party=p;mode="party"}) {Text(p.name)}
+                        TextButton({party=p;mode="opening"}) {Text("Долги до переноса")}
                         Text(listOf(p.city,p.phone,p.channel).filter { it.isNotBlank() }.joinToString(" · "))
                         for(order in data.latest.filter { it.supplier==p.id || it.carrier==p.id })
                             TextButton({bill=order.id;mode="invoice"}) {Text(dateLabel(order.day)+" · "+order.id.take(8))}

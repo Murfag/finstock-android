@@ -15,9 +15,15 @@ internal fun Ledger.verifyLoans() {
     val loans=wallets.filter {it.isLoanSettlement}.associateBy {it.id}
     if(loans.isEmpty()) return
     require(wallets.any {!it.archived && !it.isLoanSettlement})
-    require(loans.values.all {it.currency=="RUB" && it.opening==0L && it.type in listOf(LOAN,"Другое")})
+
     val byId=wallets.associateBy {it.id}
     val balances=mutableMapOf<String,Long>()
+    for(w in loans.values) {
+        if(w.isTradeOpening) {
+            w.checkPrincipal()
+            balances[w.id]=w.opening
+        } else require(w.currency=="RUB" && w.opening==0L && w.type in listOf(LOAN,"Другое"))
+    }
     for(p in live.sortedWith(compareBy<Posted> {it.revision.day}.thenBy {it.creation})) {
         val from=loans[p.wallet]
         val to=p.target?.let {loans[it]}
@@ -28,8 +34,9 @@ internal fun Ledger.verifyLoans() {
         val change=if(from==null) requireNotNull(p.received) else p.amount
         val old=balances[loan.id]
         val next=Math.addExact(old ?: 0L,change)
-        val lent=loan.type!=LOAN
+        val lent=if(loan.isTradeOpening) loan.opening>0 else loan.type!=LOAN
         val increase=p.revision.document.startsWith(INCREASE)
+        if(loan.isTradeOpening) require(!increase && p.revision.day>loan.since)
         if(increase) require(old!=null && p.revision.source=="FinancePM" && p.revision.version==1)
         require((change>0)==(if(old==null || increase) lent else !lent))
         require(if(lent) next>=0 else next<=0)

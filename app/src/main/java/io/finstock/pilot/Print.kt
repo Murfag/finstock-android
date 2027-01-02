@@ -91,6 +91,10 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         }
         if(rows.isNotEmpty()) table("Сводка · "+group,rows)
     }
+    if(client.isNotEmpty() && a.book.wallets.any {it.isTradeOpening}) {
+        val prior=a.book.walletPeriods(last..last).tradeDues(true,client)
+        if(prior.isNotEmpty()) table("До переноса · мне должны",prior)
+    }
     if(client=="") {
         for(group in listOf("Деятельность","Товар или услуга","Заказ")) {
             val rows=a.compareWork(r,group).flatMap {g->
@@ -129,10 +133,16 @@ fun statementRows(a:Analytics,first:String,last:String,method:String,client:Stri
         val accounts=a.book.walletPeriods(first..last,cash)
         table("Движения",cash.filterNot {it.wallet.isLoanSettlement}.map {it.signed()})
         table("Остатки денег",accounts.moneyAccounts().map {it.balance()})
+        val prior=accounts.filter {it.wallet.isTradeOpening}
+        if(prior.isNotEmpty()) {
+            table("До переноса · мне должны",prior.tradeDues(true))
+            table("До переноса · я должен",prior.tradeDues(false))
+            table("Погашения старых долгов",cash.filter {it.wallet.isTradeOpening}.map {it.signed()})
+        }
         if(accounts.loanAccounts().isNotEmpty()) {
             table("Займы · мне должны",accounts.loanDues(true))
             table("Займы · я должен",accounts.loanDues(false))
-            table("Расчёты по займам",cash.filter {it.wallet.isLoanSettlement}.map {it.signed()})
+            table("Расчёты по займам",cash.filter {it.wallet.isLoanSettlement && !it.wallet.isTradeOpening}.map {it.signed()})
         }
         val values=a.closing(method,last).movements
         val materials=a.materialPeriod(first,last,method)

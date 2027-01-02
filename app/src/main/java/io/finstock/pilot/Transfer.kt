@@ -354,7 +354,11 @@ private suspend fun PilotDb.verifyState(rules:RuleBook) {
         require((r.revision.kind==2)==(r.target!=null) && r.fee>=0)
         if(r.target!=null) require(r.wallet!=r.target && requireNotNull(r.received)>0)
     }
-    checkImport(runCatching {book.verifyLoans()}.isSuccess,"Wallet · проверьте валюту, направление и сумму возвратов по займу")
+    checkImport(runCatching {book.verifyLoans()}.isSuccess,"Wallet · проверьте валюту, направление и погашения займов и входящих долгов")
+    val contacts=s.trade.data.directory.mapTo(hashSetOf()) {it.id}
+    for(w in book.wallets.filter {it.isTradeOpening}) {
+        checkImport(w.checkPrincipal().party in contacts,"Wallet · не найден контрагент начального долга")
+    }
     val category=Directory(book.categories)
     for(item in book.categories) checkImport(
         runCatching {category.validate(item)}.isSuccess,

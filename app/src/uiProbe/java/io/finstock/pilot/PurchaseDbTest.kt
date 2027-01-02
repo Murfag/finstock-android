@@ -330,4 +330,128 @@ class PurchaseDbTest {
             check(a.book.live.size==3 && a.book.balances.getValue("card")==892000L)
         }
     }
+
+    private fun openingDb()=Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(),PilotDb::class.java).build()
+    private val both=Party("contact:dual","Контрагент А",customer=true,supplier=true)
+    private val cutoff="2026-03-31"
+    private val next="2026-04-01"
+    private suspend fun prepareOpening(db:PilotDb) {
+        db.journal().setup(Profile(),legacyWallets.first(),legacyWallets.last())
+        db.tradeDao().saveParty(both)
+        db.catalogDao().seed()
+    }
+
+    @Test fun openingTradeDebtsSeparateRolesWithoutRecreatingSalesPurchasesOrCash()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val income=db.addTradeOpening(both,true,"А  71",cutoff,30000L)
+            val cost=db.addTradeOpening(both,false,"А 71",cutoff,70000L)
+            check(income.id!=cost.id && income.checkPrincipal()==TradeKey(both.id,true,"А 71"))
+            check(runCatching {db.addTradeOpening(both,true," а 71 ",next,20000L)}.isFailure)
+            check(runCatching {db.addTradeOpening(both.copy(name="Другой"),true,"2",next,100L)}.isFailure)
+            val a=db.analytics()
+            check(a.book.live.isEmpty() && a.book.balances.getValue("card")==1000000L)
+            check(a.sales.trade.tender==a.sales.trade.tender.filterNot {it.isTradeOpening})
+            check(a.sales.data.deals.isEmpty() && a.sales.trade.data.purchases.isEmpty() && db.stockDao().items().isEmpty())
+            check(a.book.walletPeriods("2026-03-30".."2026-03-30").tradeDues(true).isEmpty())
+            val at=a.book.walletPeriods(cutoff..cutoff)
+            check(at.moneyAccounts().size==2 && at.loanAccounts().isEmpty())
+            check(at.tradeDues(true,both.id).single().value==30000L && at.tradeDues(false).single().value==70000L)
+            check(at.tradeDues(true,"other").isEmpty())
+        }
+    }
+
+    @Test fun openingSettlementsRollBackInvalidTransfersAndSupportCancellation()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val j=db.journal()
+            val debt=db.addTradeOpening(both,true,"1",cutoff,30000L)
+            val supplier=db.addTradeOpening(both,false,"1",cutoff,70000L)
+            val row=debt.tradePayment("card",next,11000L)
+            for(bad in listOf(row.copy(day=cutoff),row.copy(fee="1"),row.copy(target=supplier.id),
+                row.copy(amount="301"),row.copy(wallet="card",target=debt.id),row.copy(kind=0,target="",label="Еда"),
+                row.copy(target="cash",received="110"))) {
+                check(runCatching {j.commit(bad)}.isFailure)
+                check(j.ledger().live.isEmpty() && j.ledger().balances.getValue(debt.id)==30000L)
+            }
+            check(j.commit(row) && !j.commit(row))
+            val edited=j.history(row.document).first().edit()
+            check(runCatching {j.commit(edited.copy(amount="401",received="401"))}.isFailure)
+            check(j.ledger().balances.getValue(debt.id)==19000L)
+            check(j.commit(edited,cancel=true))
+            check(j.ledger().balances.getValue(debt.id)==30000L && j.ledger().balances.getValue("card")==1000000L)
+        }
+    }
+
+    @Test fun openingDebtReportsReconcileAcrossPartialAndFinalPayments()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val c=db.addTradeOpening(both,true,"A1",cutoff,30000L)
+            val s=db.addTradeOpening(both,false,"A1",cutoff,70000L)
+            val j=db.journal()
+            check(j.commit(c.tradePayment("card",next,11000L)))
+            check(j.commit(s.tradePayment("card",next,20000L)))
+            val last="2026-04-02"
+            check(j.commit(c.tradePayment("card",last,19000L)))
+            check(j.commit(s.tradePayment("card",last,50000L)))
+            val a=db.analytics()
+            check(a.book.balances.getValue("card")==960000L && a.book.live.all {it.revision.kind==2})
+            val partial=statementRows(a,next,next,methods.first())
+            check(partial.table("До переноса · мне должны").rows.single()[2]=="190.00")
+            check(partial.table("До переноса · я должен").rows.single()[2]=="500.00")
+            check(partial.table("Погашения старых долгов").rows.size==2)
+            check(partial.table("Движения").rows.size==2 && partial.sheets.none {it.name.startsWith("Займы")})
+            val report=statementRows(a,next,last,methods.first())
+            check(report.table("До переноса · мне должны").rows.isEmpty())
+            check(report.table("До переноса · я должен").rows.isEmpty())
+            check(report.table("Погашения старых долгов").rows.size==4)
+            check(a.report(next,last,methods.first(),"").revenue.isEmpty())
+            check(Exchange.write(report,true).isNotEmpty())
+        }
+    }
+
+    @Test fun buyerSeesOnlyOwnPriorDebtWithAnonymousNumbers()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val other=both.copy(id="second",name="Другой покупатель")
+            db.tradeDao().saveParty(other)
+            val c=db.addTradeOpening(both,true,"СЕКРЕТ",cutoff,30201L)
+            db.addTradeOpening(both,false,"СЕКРЕТ",cutoff,70000L)
+            db.addTradeOpening(other,true,"СЕКРЕТ",cutoff,90000L)
+            check(db.journal().commit(c.tradePayment("card",next,11000L)))
+            val a=db.analytics()
+            val snapshot=a.sales.buyerStatement(next,next,both.id,both.name)
+            val lines=snapshot.table("Отдельно · долги до переноса").rows
+            check(lines.map {it[2]}==listOf("302.01","110.00","192.01") && lines.all {it[3]=="Д1"})
+            check(listOf("СЕКРЕТ",both.name,other.name,both.id,"700.00","900.00","Карта").none {it in snapshot.toString()})
+            val internal=statementRows(a,next,next,methods.first(),both.id)
+            check(internal.table("До переноса · мне должны").rows.single()[2]=="192.01")
+            check(internal.sheets.none {it.name=="До переноса · я должен"})
+        }
+    }
+
+    @Test fun tradeOpeningRoundTripRejectsOrphanAndWrongPrincipal()=runBlocking {
+        openingDb().withDatabase {db->
+            prepareOpening(db)
+            val c=db.addTradeOpening(both,false,"Т-1",cutoff,75000L)
+            check(db.journal().commit(c.tradePayment("card",next,15000L)))
+            val raw=db.exportAll()
+            val code=JournalBackup.recoveryCode()
+            val copy=FullBackup.open(FullBackup.seal(Exchange.read(Exchange.write(raw)),code),code)
+            openingDb().withDatabase {target->
+                target.replace(target.inspect(copy))
+                check(target.journal().ledger().balances.getValue(c.id)==-60000L)
+                for(broken in listOf("Party","Wallet")) {
+                    val changed=copy.copy(sheets=copy.sheets.map {t->
+                        if(t.name!=broken) t else if(broken=="Party") t.copy(rows=emptyList()) else
+                            t.copy(rows=t.rows.map {r->if(c.id !in r) r else r.toMutableList().apply {
+                                set(t.columns.indexOf("opening"),"75000")
+                            }})
+                    })
+                    check(runCatching {target.inspect(changed)}.isFailure)
+                    check(target.exportAll().sheets==raw.sheets)
+                }
+            }
+        }
+    }
 }

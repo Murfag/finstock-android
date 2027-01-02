@@ -76,5 +76,37 @@ internal fun SalesState.buyerStatement(first:String,last:String,buyer:String,exp
             payNo.getValue(part.document)+" · "+dealNo.getValue(part.deal))
     })
     balances("На конец",closing)
+    // Keep legacy principal and repayments separate from current sales and advances.
+    // No internal reference, counterparty or wallet name goes to the buyer.
+    val prior=trade.book.wallets.filter {w->
+        w.isTradeOpening && w.since<=last && w.checkPrincipal().let {it.customer && it.party==buyer}
+    }.sortedWith(compareBy<Wallet> {it.since}.thenBy {it.id})
+    if(prior.isNotEmpty()) {
+        val transfers=trade.book.live.filter {it.revision.day<=last}.groupBy {it.wallet}
+        val events=mutableListOf<List<String>>()
+        var count=0
+        for(w in prior) {
+            val rows=transfers[w.id].orEmpty()
+            val carried=rows.filter {it.revision.day<first}.fold(w.opening) {sum,r->Math.addExact(sum,r.amount)}
+            if(carried==0L) continue
+            val ref="Д"+(++count)
+            events.add(if(w.since<first) row(first,"Долг на начало",carried,ref)
+                else row(w.since,"Перенесён остаток",carried,ref))
+            var left=carried
+            for(r in rows.filter {it.revision.day>=first}.sortedBy {it.revision.day}) {
+                left=Math.addExact(left,r.amount)
+                events.add(row(r.revision.day,"Погашено",Math.negateExact(r.amount),ref))
+            }
+            require(left>=0)
+            events.add(row(last,"Долг на конец",left,ref))
+        }
+        if(events.isNotEmpty()) {
+            val summary=sheets.first()
+            sheets[0]=summary.copy(rows=summary.rows.map {line->
+                if(line[3]=="" && line[2]!="") line.toMutableList().apply {set(1,"Сделки · "+line[1])} else line
+            })
+            add("Отдельно · долги до переноса",events)
+        }
+    }
     return Snapshot(sheets)
 }

@@ -510,7 +510,7 @@ internal data class WalletPeriod(
 // is a claim or a liability, never a cash wallet. Use its immutable ID,
 // since an owner can rename an account or archive it after the period.
 internal fun List<WalletPeriod>.moneyAccounts()=filterNot {it.wallet.isLoanSettlement}
-internal fun List<WalletPeriod>.loanAccounts()=filter {it.wallet.isLoanSettlement}
+internal fun List<WalletPeriod>.loanAccounts()=filter {it.wallet.isLoanSettlement && !it.wallet.isTradeOpening}
 internal fun List<WalletPeriod>.loanDues(lent:Boolean):List<Figure> =
     loanAccounts().mapNotNull {p->
         val amount=p.end.quantity
